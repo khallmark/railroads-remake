@@ -31,6 +31,12 @@ pub struct Options {
     /// How far the camera goes out: as in the original, twice as far, or until the whole map is seen.
     pub zoom_out: u8,
     pub full_screen: bool,
+    pub ui_scale: u16,
+    pub lighting: bool,
+    pub daylight: usize,
+    pub weather: usize,
+    pub intensity: f32,
+    pub lamps: bool,
     /// Straight to the main menu (the original's SkipOpeningMovies, which only its Settings.ini has).
     pub skip_opening: bool,
     /// Since 1.1 (SkipEraIntro, CopyConsists, CloudsDisabled).
@@ -92,6 +98,12 @@ impl Default for Options {
             key_scroll: 1.0 / 7.0,
             zoom_out: 0,
             full_screen: false,
+            ui_scale: 0,
+            lighting: true,
+            daylight: 0,
+            weather: 0,
+            intensity: 0.65,
+            lamps: true,
             skip_opening: false,
             skip_era: false,
             copy_consists: true,
@@ -249,7 +261,7 @@ fn sizes(o: &Options) -> Vec<(u32, u32)> {
     let screen = screen::for_list();
     // the game takes the whole screen as it is
     if o.full_screen {
-        return vec![screen];
+        return vec![screen::pixels()];
     }
     let mut all: Vec<_> =
         screen::COMMON.into_iter().filter(|s| s.0 <= screen.0 && s.1 <= screen.1).chain([screen::window_size()]).collect();
@@ -341,7 +353,7 @@ const NAME_LEN: usize = 20;
 
 type Section = (&'static str, &'static [Row]);
 
-const SECTIONS: [Section; 7] = [
+const SECTIONS: [Section; 8] = [
     (
         "Game",
         &[
@@ -393,8 +405,16 @@ const SECTIONS: [Section; 7] = [
             ),
             Row::Choice(
                 "Screen Resolution",
-                "Determines the screen resolution.  Changes to this setting will take place immediately.",
-                |o| sizes(o).iter().map(|s| format!("{} x {}", s.0, s.1)).collect(),
+                "Full screen uses the display’s native drawable pixels. Window sizes are in points on Mac.",
+                |o| {
+                    sizes(o)
+                        .iter()
+                        .map(|s| {
+                            let (w, h) = *s;
+                            if o.full_screen { format!("Native ({w} x {h})") } else { format!("{w} x {h}") }
+                        })
+                        .collect()
+                },
                 |o| sizes(o).iter().position(|s| *s == screen::window_size()).unwrap_or(0),
                 |o, k| {
                     let new = sizes(o)[k];
@@ -452,6 +472,14 @@ const SECTIONS: [Section; 7] = [
                 |o| o.shaders.into(),
                 |o, k| o.shaders = k as u8,
             ),
+            Row::Choice(
+                "Interface Scale",
+                "Auto adapts to the window. Larger sizes are limited to keep menus on screen.",
+                |_| screen::SCALES.map(|s| if s == 0 { "Auto".into() } else { format!("{s}%") }).to_vec(),
+                |o| screen::SCALES.iter().position(|&s| s == o.ui_scale).unwrap_or(0),
+                |o, k| o.ui_scale = screen::SCALES[k],
+            ),
+            Row::Check("Water Reflections", "Mirror the shoreline in water with Medium or High shader quality.", |o| &mut o.reflections),
         ],
     ),
     (
@@ -480,6 +508,28 @@ const SECTIONS: [Section; 7] = [
             Row::Check("Fastest Train", "If selected, game will show alerts for the fastest train.", |o| &mut o.alerts[2]),
             Row::Check("Scenario Objective", "If selected, game will show alerts for each objective.", |o| &mut o.alerts[3]),
             Row::Check("Auctions", "If selected, game will show alerts for each auction.", |o| &mut o.alerts[AUCTIONS]),
+        ],
+    ),
+    (
+        "Atmosphere",
+        &[
+            Row::Check("Dynamic Lighting", "Move the sun and cast directional shadows with the time of day.", |o| &mut o.lighting),
+            Row::Choice(
+                "Time of Day",
+                "Choose a fixed sky or the time for one full day in real minutes.",
+                |_| names(&["Noon", "Dawn", "Sunset", "Night", "Cycle (3 min)", "Cycle (10 min)", "Cycle (30 min)"]),
+                |o| o.daylight.min(6),
+                |o, k| o.daylight = k,
+            ),
+            Row::Check("Town Lights", "Warm lights appear over towns after sunset.", |o| &mut o.lamps),
+            Row::Choice(
+                "Weather",
+                "Changing weather fades between clear skies, mist, rain and snow.",
+                |_| names(&["Clear", "Mist", "Rain", "Snow", "Changing"]),
+                |o| o.weather.min(4),
+                |o, k| o.weather = k,
+            ),
+            Row::Slider("Weather Intensity", "Adjust haze and precipitation density.", |o| &mut o.intensity),
         ],
     ),
     // its rows are the commands of the key map
@@ -634,6 +684,12 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
         "Graphics" => {
             let wide = 300.0 + more(700.0) * 0.5;
             let step = LINE + LIST + 20.0;
+            if i == 9 {
+                return check(100.0 + wide, 46.0, wide);
+            }
+            if i == 8 {
+                return list(50.0, 26.0, wide);
+            }
             // two columns alike: a check box over three lists
             let (x, y) = (if i < 4 { 50.0 } else { 100.0 + wide }, 100.0 + 2.0 * LINE + 20.0);
             match i % 4 {
@@ -641,6 +697,13 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
                 n => list(x, y + BOX + 20.0 + (n as f32 - 1.0) * step, wide),
             }
         }
+        "Atmosphere" => match i {
+            0 => check(50.0, 82.0, 300.0),
+            1 => list(50.0, 140.0, 300.0),
+            2 => check(50.0, 222.0, 300.0),
+            3 => list(400.0, 140.0, 300.0),
+            _ => slider(400.0, 222.0, 300.0),
+        },
         "Sound" => {
             let wide = 300.0 + more(680.0) * 0.5;
             let step = LINE + BOX + 50.0;
@@ -984,7 +1047,7 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
 /// `--options-tab N`: the section a picture shows, and `--options-list N` the list let down.
 pub fn show_tab(o: &Options, tab: usize, open: Option<usize>) {
     let open = open.filter(|_| tab < KEYBOARD);
-    UI.set(State { tab: tab.min(SECTIONS.len() - 1), at: open, ..UI.get() });
+    UI.set(State { tab: tab.min(SECTIONS.len() - 1), top: 0, key_top: 0, at: open, ..UI.get() });
     let mut ui = UI.get();
     if let Some((r, all, now)) = open.and_then(|i| boxes(o).get(i).copied().flatten()) {
         ui.list.let_down(r, all, now, Vec2::NEG_ONE);
@@ -1126,6 +1189,8 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
     let mut o = opts.clone();
     if SECTIONS[ui.tab].0 == "Graphics" {
         let (card, driver) = screen::card();
+        let scale = screen::ui_scale(opts.ui_scale) * 100.0;
+        label(&format!("Current scale {scale:.0}%"), vec2(place(9).1.x, page().y + 34.0));
         let at = vec2(page().x + 158.0, page().y + 108.0);
         label(&format!("Graphics Card Type: {card}"), at);
         label(&format!("Driver Version: {driver}"), at + vec2(0.0, LINE));
@@ -1185,6 +1250,31 @@ mod tests {
         let folder = folder_told();
         assert!(folder.ends_with("mods") && !std::path::Path::new(&folder).is_absolute(), "{folder}");
         UI.set(State { tab: 0, ..UI.get() });
+    }
+
+    #[test]
+    fn keyboard_and_mods_do_not_share_scroll_positions_or_dropdowns() {
+        let opts = Options::default();
+        for tab in [KEYBOARD, MODS, KEYBOARD] {
+            UI.set(State { top: 5, key_top: 5, ..UI.get() });
+            show_tab(&opts, tab, Some(0));
+            let ui = UI.get();
+            assert_eq!((ui.tab, ui.top, ui.key_top, ui.at), (tab, 0, 0, None));
+        }
+        show_tab(&opts, 0, None);
+    }
+
+    #[test]
+    fn display_and_atmosphere_round_trip() {
+        let mut o = Options::read(b"{}").unwrap();
+        assert_eq!((o.ui_scale, o.weather, o.daylight), (0, 0, 0));
+        o.ui_scale = 250;
+        o.daylight = 6;
+        o.weather = 4;
+        o.lamps = false;
+        o.lighting = false;
+        o.intensity = 0.75;
+        assert!(Options::read(&serde_json::to_vec(&o).unwrap()).unwrap() == o);
     }
 
     #[test]

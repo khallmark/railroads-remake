@@ -30,6 +30,7 @@ pub struct MacosDisplay {
     angle: Option<super::angle::Surface>,
     fullscreen: bool,
     hidden: bool,
+    windowed: Option<(NSRect, u64, u64)>,
     occluded: bool,
     // [NSCursor hide]/unhide calls should be balanced
     // hide/hide/unhide will keep cursor hidden
@@ -106,7 +107,33 @@ impl MacosDisplay {
         if self.fullscreen != fullscreen {
             self.fullscreen = fullscreen;
             unsafe {
-                let () = msg_send![self.window, toggleFullScreen: nil];
+                let app: ObjcId = msg_send![class!(NSApplication), sharedApplication];
+                if fullscreen {
+                    // A native fullscreen Space reserves the entire camera strip.
+                    // A borderless, resizable window remains key and uses the panel.
+                    let screen: ObjcId = msg_send![self.window, screen];
+                    if screen == nil {
+                        self.fullscreen = false;
+                        return;
+                    }
+                    let frame: NSRect = msg_send![screen, frame];
+                    self.windowed = Some((
+                        msg_send![self.window, frame],
+                        msg_send![self.window, styleMask],
+                        msg_send![app, presentationOptions],
+                    ));
+                    // NSApplicationPresentationAutoHideDock | AutoHideMenuBar
+                    let () = msg_send![app, setPresentationOptions: 5u64];
+                    let style = NSWindowStyleMask::NSResizableWindowMask as u64;
+                    let () = msg_send![self.window, setStyleMask: style];
+                    let () = msg_send![self.window, setFrame:frame display:YES];
+                } else if let Some((frame, style, presentation)) = self.windowed.take() {
+                    let () = msg_send![app, setPresentationOptions: presentation];
+                    let () = msg_send![self.window, setStyleMask: style];
+                    let () = msg_send![self.window, setFrame:frame display:YES];
+                } else {
+                    let () = msg_send![self.window, toggleFullScreen: nil];
+                }
             }
         }
     }
@@ -1353,6 +1380,7 @@ where
         angle: None,
         fullscreen: false,
         hidden: conf.hidden,
+        windowed: None,
         occluded: false,
         cursor_shown: true,
         current_cursor: CursorIcon::Default,

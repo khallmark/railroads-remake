@@ -570,7 +570,7 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
         if check.is_some() && crate::quit::take() {
             return Choice::Exit;
         }
-        crate::screen::fill(opts.full_screen && !crate::monkey::on(), opts.window);
+        crate::screen::fill(opts.full_screen && !crate::monkey::on(), opts.window, opts.ui_scale);
         let mouse = Vec2::from(mouse_position());
         let reel = film.get_or_insert_with(|| {
             let film = Reel::new(smr_game::files::file(install, "Assets/Cinematics/RR_Menu.bik"), true, &opts);
