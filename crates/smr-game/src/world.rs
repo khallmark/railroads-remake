@@ -1215,6 +1215,14 @@ mod tests {
         let cities = ScenarioFiles::find(&install, "Santa").unwrap().cities.unwrap();
         let models = crate::cities::CityModels::load(&install, &cities).unwrap();
         assert!(models.models.iter().any(|m| m.nif.eq_ignore_ascii_case("SantaTree.nif")));
+        let mut game = crate::game::Game::new(w);
+        game.start_depot(0, workshop).unwrap();
+        for _ in 0..1500 {
+            game.step();
+        }
+        let (waiting, per_car) = game.people(0);
+        assert!(waiting > 0 && per_car > 0);
+        assert!(crate::files::map(&install).is_none());
     }
 
     #[test]
