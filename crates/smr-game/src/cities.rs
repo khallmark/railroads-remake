@@ -55,7 +55,7 @@ pub struct CityType {
 /// The kinds of cities of a scenario, in the order of the original's table: the common
 /// list (Village, Town, City, Metropolis) under the scenario's own, which leaves only its kinds.
 pub fn types(install: &Path, scenario_cities: &Path) -> Result<Vec<CityType>> {
-    let common = crate::lists::tree(install, "RRT_Cities.xml")?;
+    let common = crate::lists::city_defaults(install)?;
     let own = read_xml(scenario_cities)?.tree;
     let mut all: Vec<CityType> = Vec::new();
     let mut listed: Vec<String> = Vec::new();
