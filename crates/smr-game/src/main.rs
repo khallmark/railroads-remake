@@ -2340,7 +2340,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                 }
                 Some(RouteHit::Delete) => d.drop_stop(),
                 Some(RouteHit::Cancel) => close = true,
-                None if d.popup && (is_key_pressed(KeyCode::Delete) || is_key_pressed(keys::REMOVE)) => d.drop_stop(),
+                None if !picking && !no_buy => d.delete_by_key(
+                    is_key_pressed(KeyCode::Delete) || is_key_pressed(keys::REMOVE),
+                    is_ctrl_key_pressed(KeyCode::Backspace),
+                ),
                 _ => {}
             }
             // (the hall has a sound of its own)
@@ -2392,7 +2395,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         if on_map && (!laying || ctrl) {
             let speed_key = |k| {
                 is_ctrl_key_pressed(k)
-                    || ctrl && is_own_key_pressed(k) && keys::bound(k, true).is_some_and(|c| c.key == k && c.held == [false; 3])
+                    || ctrl
+                        && is_own_key_pressed(k)
+                        && !keys::occupied(keys::Chord { key: k, held: mods }, train_selected, track)
+                        && keys::bound(k, true).is_some_and(|c| c.key == k && c.held == [false; 3])
             };
             if speed_key(KeyCode::Equal) || speed_key(KeyCode::KpAdd) {
                 time_scale = (time_scale * 2.0).min(16.0);
@@ -2583,11 +2589,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         button |= sold == Some(true);
         failed |= sold == Some(false);
         if let Some(d) = buy.as_mut().filter(|d| !asked && d.picking.is_none()) {
-            if is_ctrl_key_pressed(KeyCode::Backspace) {
-                d.stops.pop();
-                d.plan.pop();
-                d.edit = d.edit.min(d.stops.len().saturating_sub(1));
-            }
             if is_ctrl_key_pressed(KeyCode::Tab) && !d.stops.is_empty() {
                 d.edit = (d.edit + 1) % d.stops.len();
             }
@@ -5346,6 +5347,20 @@ impl BuyDialog {
         self.plan.push(smr_game::train::StopPlan { wait_full: false, ..last });
     }
 
+    /// A single press can match both Delete Selected and Remove Last Stop.
+    fn delete_by_key(&mut self, selected: bool, last: bool) {
+        if self.popup && selected {
+            self.drop_stop();
+        } else if last && !self.stops.is_empty() {
+            let edit = self.edit;
+            let popup = self.popup && edit < self.stops.len() - 1;
+            self.edit = self.stops.len() - 1;
+            self.drop_stop();
+            self.edit = edit.min(self.stops.len().saturating_sub(1));
+            self.popup = popup;
+        }
+    }
+
     /// The open stop goes, with its panel.
     fn drop_stop(&mut self) {
         if self.edit < self.spots.len() {
@@ -6136,6 +6151,26 @@ mod tests {
         cam.see(None);
         assert!(!cam.manual_pitch);
         assert_eq!(cam.pitch, camera_pitch(cam.dist));
+    }
+
+    #[test]
+    fn one_route_shortcut_removes_at_most_one_stop() {
+        for (popup, selected, last, expected) in [
+            (true, true, true, vec![1, 2]),
+            (true, true, false, vec![1, 2]),
+            (false, true, true, vec![0, 1]),
+            (false, true, false, vec![0, 1, 2]),
+            (true, false, true, vec![0, 1]),
+        ] {
+            let mut d = NO_ROUTE;
+            for i in 0..3 {
+                d.add_stop(i, false);
+            }
+            (d.edit, d.popup) = (0, popup);
+            d.delete_by_key(selected, last);
+            assert_eq!(d.stops, expected);
+            assert_eq!(d.plan.len(), d.stops.len());
+        }
     }
 
     #[test]

@@ -555,7 +555,7 @@ fn actions(group: usize) -> Vec<usize> {
                 || matches!(name, "TurnLeft" | "TurnRight" | "ZoomIn" | "ZoomOut" | "ResetCameraPosition" | "ToggleFlyingCamera")
             {
                 1
-            } else if place == keys::Place::Track
+            } else if matches!(place, keys::Place::Track | keys::Place::Endpoint)
                 || name.starts_with("Tool")
                 || name.starts_with("TurnStation")
                 || matches!(

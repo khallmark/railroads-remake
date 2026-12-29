@@ -149,6 +149,8 @@ pub enum Place {
     Train,
     /// While laying track.
     Track,
+    /// Active even before the start of a track has been chosen.
+    Endpoint,
     /// In the hall where the engine is chosen.
     Roundhouse,
     /// Route planner, where Tab and Backspace have their own meanings.
@@ -215,8 +217,8 @@ pub const COMMANDS: [(&str, &str, KeyCode, bool, Place); 93] = {
         ("ToolSignal", "Signal Tool", Key4, false, Global),
         ("TurnStation", "Turn Station", E, false, Global),
         ("TurnStationBack", "Turn Station Back", E, true, Global),
-        ("NextEnd", "Next Track End", X, false, Track),
-        ("PreviousEnd", "Previous Track End", Z, false, Track),
+        ("NextEnd", "Next Track End", X, false, Endpoint),
+        ("PreviousEnd", "Previous Track End", Z, false, Endpoint),
         ("BidSmall", "Bid +10,000", K, false, Global),
         ("BidLarge", "Bid +50,000", L, false, Global),
         ("ToggleSound", "Toggle Sound", F8, false, Global),
@@ -490,7 +492,9 @@ fn read(xml: &str) -> Bindings {
             out.remove(&(id, false));
             // Roundhouse commands never run on the map.
             let taken = |chord| {
-                COMMANDS.iter().any(|&(_, _, key, ctrl, place)| overlaps(Place::Global, place) && out.get(&(key, ctrl)) == Some(&chord))
+                COMMANDS
+                    .iter()
+                    .any(|&(_, _, key, ctrl, place)| overlaps(Place::Global, place, chord) && out.get(&(key, ctrl)) == Some(&chord))
             };
             if taken(new) {
                 let fallback = if taken(old) { KeyCode::Unknown } else { id };
@@ -501,7 +505,9 @@ fn read(xml: &str) -> Bindings {
     // An older file may already use a new shortcut. Keep the user's assignment.
     for &(_, _, id, ctrl, context) in &COMMANDS {
         if !present.contains(&(id, ctrl))
-            && COMMANDS.iter().any(|&(_, _, k, c, other)| overlaps(context, other) && out.get(&(k, c)) == Some(&start(id, ctrl)))
+            && COMMANDS
+                .iter()
+                .any(|&(_, _, k, c, other)| overlaps(context, other, start(id, ctrl)) && out.get(&(k, c)) == Some(&start(id, ctrl)))
         {
             out.insert((id, ctrl), UNBOUND);
         }
@@ -575,17 +581,20 @@ pub fn occupied(c: Chord, train: bool, track: bool) -> bool {
 
 fn occupied_in(map: &Bindings, c: Chord, train: bool, track: bool) -> bool {
     COMMANDS.iter().any(|&(_, _, id, ctrl, place)| {
-        (place == Place::Global || !track && place == Place::Speed || train && place == Place::Train || track && place == Place::Track)
+        (place == Place::Global
+            || !track && place == Place::Speed
+            || train && place == Place::Train
+            || track && matches!(place, Place::Track | Place::Endpoint))
             && map.get(&(id, ctrl)).copied().unwrap_or_else(|| start(id, ctrl)) == c
     })
 }
 
 /// Map actions overlap with selected trains and track tools. Roundhouse input is separate.
-fn overlaps(a: Place, b: Place) -> bool {
+fn overlaps(a: Place, b: Place, chord: Chord) -> bool {
     use Place::*;
     match (a, b) {
         (Roundhouse | Route, _) | (_, Roundhouse | Route) => a == b,
-        (Speed, Track) | (Track, Speed) => false,
+        (Speed, Track) | (Track, Speed) => chord.held[0],
         _ => true,
     }
 }
@@ -606,8 +615,8 @@ fn conflicts(map: &Bindings, i: usize, new: Chord) -> Vec<usize> {
         .enumerate()
         .filter_map(|(j, &(_, _, k, c, context))| {
             // The bell and depot intentionally share B when using their defaults.
-            let shared = matches!((id, k), (BELL, KeyCode::B) | (KeyCode::B, BELL)) && new == start(BELL, false);
-            (i != j && !shared && overlaps(place, context) && binding(k, c) == new).then_some(j)
+            let shared = !ctrl && !c && matches!((id, k), (BELL, KeyCode::B) | (KeyCode::B, BELL)) && new == start(BELL, false);
+            (i != j && !shared && overlaps(place, context, new) && binding(k, c) == new).then_some(j)
         })
         .collect()
 }
@@ -734,6 +743,28 @@ mod tests {
         let legacy = read("<Command><szName>Pause</szName><szKey>W</szKey></Command>");
         assert_eq!(legacy[&(KeyCode::F13, true)], UNBOUND);
         assert_eq!(legacy[&(KeyCode::P, false)].key, KeyCode::W);
+    }
+
+    #[test]
+    fn endpoint_and_report_shortcuts_cannot_shadow_other_actions() {
+        let index = |name| COMMANDS.iter().position(|c| c.0 == name).unwrap();
+        let mut map = Bindings::new();
+        let speed = index("Faster");
+        let equal = start(KeyCode::Equal, true);
+        assert!(conflicts(&map, index("NextEnd"), equal).contains(&speed));
+        assert!(!overlaps(Place::Speed, Place::Track, equal));
+        let modified = Chord { held: [true, false, false], ..equal };
+        replace(&mut map, speed, modified);
+        assert!(conflicts(&map, index("NextEnd"), modified).contains(&speed));
+        assert!(conflicts(&map, index("IncreaseTrackElevation"), modified).contains(&speed));
+        let b = start(BELL, false);
+        let report = index("ReportBug");
+        assert_eq!(conflicts(&map, report, b), [index("ActivateBell"), index("BuildDepot")]);
+        replace(&mut map, report, b);
+        assert_eq!(map[&(BELL, false)], UNBOUND);
+        assert_eq!(map[&(KeyCode::B, false)], UNBOUND);
+        replace(&mut map, index("BuildDepot"), b);
+        assert!(conflicts(&map, index("ActivateBell"), b).is_empty());
     }
 
     #[test]
