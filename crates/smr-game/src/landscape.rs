@@ -30,18 +30,27 @@ pub struct Layout {
     /// Older saves rebuild their stations and industries around the original New Jersey site.
     #[serde(default)]
     pub manhattan: bool,
+    /// Rebuild pre-audit saves with their original city sites and generated towns.
+    #[serde(default)]
+    pub regional: bool,
 }
 
 impl Layout {
+    /// Reference fixtures recorded with the original 1.0 game.
+    #[cfg(test)]
+    pub(crate) fn original(seed: u32) -> Self {
+        Self { seed, apart: false, manhattan: false, regional: false, ..Self::default() }
+    }
+
     /// What a save that does not say was played on.
     pub fn old() -> Self {
-        Self { exact: false, apart: false, last_try: false, manhattan: false, ..Self::default() }
+        Self { exact: false, apart: false, last_try: false, manhattan: false, regional: false, ..Self::default() }
     }
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { seed: 1830, land: false, cities: false, size: 0, exact: true, apart: true, last_try: true, manhattan: true }
+        Self { seed: 1830, land: false, cities: false, size: 0, exact: true, apart: true, last_try: true, manhattan: true, regional: true }
     }
 }
 

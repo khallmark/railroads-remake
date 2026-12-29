@@ -6054,7 +6054,7 @@ pub(crate) mod tests {
         if !install.exists() {
             return;
         }
-        let layout = crate::landscape::Layout { seed: 0x29E1_300E, apart: false, ..Default::default() };
+        let layout = crate::landscape::Layout::original(0x29E1_300E);
         let mut g = Game::new(World::load_layout(&install, "US_East", layout).unwrap());
         g.set_difficulty(1);
         g.start_cities(g.world.cities.iter().position(|c| c.name == "Dover"));
