@@ -25,3 +25,10 @@ nanomp3 = { version = "0.2", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 lzma-rust2 = { version = "0.19", default-features = false, features = ["std", "encoder"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+matroska-demuxer = "0.8.3"
+sk-vpx-sys = "0.16"
+oxideav-core = "0.3"
+oxideav-vp8 = "0.2.3"
+lewton = { version = "0.10", default-features = false }

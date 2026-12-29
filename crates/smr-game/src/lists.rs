@@ -27,12 +27,12 @@ pub(crate) const LISTS: [(&str, &str, &[&str], &str); 11] = [
 
 /// The common list of that name with what the mods and a player's map say in it.
 pub fn tree(install: &Path, common: &str) -> Result<XmlElement> {
-    joined(install, common, true)
+    joined(install, common, true, true)
 }
 
 /// The same without the mods, for what must not change when one comes or goes.
 pub fn without_mods(install: &Path, common: &str) -> Result<XmlElement> {
-    joined(install, common, false)
+    joined(install, common, false, true)
 }
 
 /// The list that a player's map brings in the place of a common one.
@@ -55,11 +55,17 @@ pub fn layers(install: &Path, path: &str) -> Vec<PathBuf> {
     std::iter::once(file(&files::base(install), path)).chain(files::lists(install, name)).chain(own).collect()
 }
 
-fn joined(install: &Path, common: &str, mods: bool) -> Result<XmlElement> {
+/// City types inherit missing fields by name in cities::types. Applying the scenario
+/// here as well would replace the entire RRTCityTypes section and lose those defaults.
+pub(crate) fn city_defaults(install: &Path) -> Result<XmlElement> {
+    joined(install, "RRT_Cities.xml", true, false)
+}
+
+fn joined(install: &Path, common: &str, mods: bool, scenario: bool) -> Result<XmlElement> {
     let mut all = read_xml(&file(install, &format!("Assets/XML/{common}")))?.tree;
     let Some((_, tag, things, name)) = LISTS.iter().find(|l| l.0 == common) else { return Ok(all) };
     let mut more = if mods { added(install, common) } else { Vec::new() };
-    if map(install).is_some() {
+    if scenario && map(install).is_some() {
         let own = ScenarioFiles::find(install, "")?.list(tag);
         more.extend(own.filter(|own| !own.file_name().is_some_and(|n| n.eq_ignore_ascii_case(common))));
     }
@@ -71,7 +77,7 @@ fn joined(install: &Path, common: &str, mods: bool) -> Result<XmlElement> {
     }
     // the engines of the game and the mods are on every map, and so is what they pull
     if brought(install, common).is_some() && matches!(common, "RRT_Trains.xml" | "RRT_TrainCars.xml") {
-        add(&mut all, &joined(&files::base(install), common, mods)?, things, name);
+        add(&mut all, &joined(&files::base(install), common, mods, scenario)?, things, name);
     }
     Ok(all)
 }

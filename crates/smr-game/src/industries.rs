@@ -453,7 +453,13 @@ fn place_fixed(world: &World, types: &[IndustryType], rng: &mut Lcg) -> Vec<Indu
             let called = draw_name(rng, t);
             out.push(Industry {
                 ty: ti,
-                pos: at.map(|v| v * k),
+                pos: if let Some(delta) =
+                    city.and_then(|id| crate::geography::region(&world.files.folder)?.factory_offset(&world.cities[id], k))
+                {
+                    [(at[0] + delta[0]) * k, (at[1] + delta[1]) * k]
+                } else {
+                    at.map(|v| v * k)
+                },
                 yaw: -turn.to_radians(),
                 level: *level,
                 city,
@@ -875,7 +881,7 @@ mod tests {
             return;
         }
         // (by the rule of 1.0, which made it)
-        let layout = crate::landscape::Layout { seed: 0xA5C8_2CBC, apart: false, ..Default::default() };
+        let layout = crate::landscape::Layout::original(0xA5C8_2CBC);
         let world = World::load_layout(&install, "US_East", layout).unwrap();
         let want = [
             ("Furniture Plant", 0, [-3488.0, -3600.0]),
@@ -904,7 +910,7 @@ mod tests {
             return;
         }
         // (by the rule of 1.0, which made it)
-        let layout = crate::landscape::Layout { seed: 0x1B2C_3D4E, apart: false, ..Default::default() };
+        let layout = crate::landscape::Layout::original(0x1B2C_3D4E);
         let levels = |layout| {
             let world = World::load_layout(&install, "Multiplayer_01", layout).unwrap();
             world.industries.iter().filter(|i| i.city.is_none()).map(|i| i.level).collect::<Vec<_>>()

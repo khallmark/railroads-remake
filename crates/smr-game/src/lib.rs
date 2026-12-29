@@ -31,6 +31,7 @@ mod fuzz;
 pub mod fx;
 pub mod gait;
 pub mod game;
+mod geography;
 pub mod goals;
 pub mod health;
 pub mod industries;

@@ -241,7 +241,7 @@ pub struct World {
     /// Year of the oldest engine of the game, whatever the map: prices and
     /// production count their years from it.
     pub first_year: u32,
-    /// Scenario goods (RRT_Goods.xml): Passengers 0, Mail 1, then freight.
+    /// Goods in RRT_Goods.xml order. Santa carries Elves in the passenger car.
     pub goods: Vec<Good>,
     /// Scenario car types, one per good they carry.
     pub car_types: Vec<CarType>,
@@ -305,6 +305,13 @@ pub struct Good {
     pub place: usize,
     /// Its number in older saves: the scenario's list gave the order then.
     pub before: usize,
+}
+
+impl Good {
+    /// Santa uses Elves for passenger service.
+    pub fn is_passenger(&self) -> bool {
+        self.class == 1
+    }
 }
 
 /// The pictures of a good, by the bare names of their files.
@@ -429,9 +436,8 @@ fn load_ages(install: &Path, scenario: Option<&Path>) -> Vec<Age> {
     years.tree.named("Era").filter_map(age).collect()
 }
 
-/// Scenario goods: Passengers and Mail (some players' maps do without one of them) and those of the
-/// scenario's list, all of the common list without one, in the order of RRT_Goods.xml
-/// (the scenario's file only picks).
+/// The scenario selects goods from the common list. Without a selection, use the whole list.
+/// Passengers and Mail have priority only when listed.
 fn load_goods(install: &Path, scenario_goods: Option<&Path>) -> Result<Vec<Good>> {
     let common = tree(install, "RRT_Goods.xml")?;
     let theirs = scenario_goods.filter(|p| p.exists()).map(read_xml).transpose()?;
@@ -520,6 +526,8 @@ impl World {
 
     /// The same with a game's own industries, buildings and, if chosen, land and city places.
     pub fn load_layout(install: &Path, folder: &str, layout: Layout) -> Result<Self> {
+        let place = crate::maps::builtin(install, folder)?;
+        let install = place.as_path();
         let files = ScenarioFiles::find(install, folder)?;
         let scenario = read_xml(&files.xml)?;
         let name = scenario.tree.value("szMapName").unwrap_or(folder).to_string();
@@ -555,7 +563,18 @@ impl World {
         let names = Names::load(install, files.names.as_deref());
         let cities_file = files.cities.as_ref().ok_or_else(|| anyhow::anyhow!("{folder}: no cities"))?;
         let cities_xml = read_xml(cities_file)?;
-        let city_types = crate::cities::types(install, cities_file)?;
+        let city_types = crate::cities::types_for_layout(install, cities_file, layout.inherit_city_types)?;
+        let region = if layout.regional
+            && layout.manhattan
+            && !layout.land
+            && !layout.cities
+            && grid == GRID
+            && crate::files::map(install).is_none()
+        {
+            crate::geography::region(folder)
+        } else {
+            None
+        };
         let mut cities = Vec::new();
         for node in cities_xml.tree.named("City") {
             let Some(tag) = node.value("szName") else {
@@ -564,7 +583,21 @@ impl World {
             let (Some(x), Some(y)) = (node.number::<i32>("StartX")?, node.number::<i32>("StartY")?) else {
                 continue;
             };
-            let Ok(pos) = smr_map::city_world_xy_single([x, y], SPACING) else { continue };
+            let Ok(mut pos) = smr_map::city_world_xy_single([x, y], SPACING) else { continue };
+            if let Some(grid) = region.and_then(|r| r.site(tag, [x, y])) {
+                pos = crate::geography::position(grid);
+            } else if !layout.regional
+                && layout.manhattan
+                && !layout.land
+                && !layout.cities
+                && folder.eq_ignore_ascii_case("US_East")
+                && grid == GRID
+                && tag == "TAG_US_NORTHEAST_NAME_NEW_YORK"
+                && [x, y] == [299, 45]
+            {
+                // Saves between the Manhattan correction and the regional audit.
+                pos = crate::geography::position([448, 156]);
+            }
             // (a kind that is not listed counts as the smallest)
             let level = node.value("Type").and_then(|k| city_types.iter().find(|t| t.name.eq_ignore_ascii_case(k))).map_or(0, |t| t.size);
             cities.push(City {
@@ -574,7 +607,7 @@ impl World {
                 first_level: level,
                 pos,
                 landmark: node.value("szLandmark").filter(|s| !s.is_empty()).map(str::to_string),
-                start: node.value("bIsStartLocation").is_some_and(|v| v.trim() == "true" || v.trim() == "1"),
+                start: node.value("bIsStartLocation").is_some_and(|v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1"),
                 // the original's rotation matrix turns clockwise
                 turn: -node.number::<f32>("Rotation").ok().flatten().unwrap_or(0.0).to_radians(),
                 songs: node
@@ -654,6 +687,11 @@ impl World {
         }
         let listed = world.cities.len();
         if layout.size > 0 {
+            let region = region.filter(|r| r.has_regional_towns());
+            let mut towns = crate::cities::Lcg(layout.seed ^ 0xB166);
+            if let Some(r) = region {
+                r.populate(&mut world, &mut towns);
+            }
             let grid = crate::bigmap::grid_of(layout.size);
             crate::bigmap::stretch(&mut world, grid);
             world.rebuild_heights()?;
@@ -661,7 +699,12 @@ impl World {
             for c in &mut world.cities {
                 c.pos = [c.pos[0] * k, c.pos[1] * k];
             }
-            crate::bigmap::add_cities(&mut world, install, &mut crate::cities::Lcg(layout.seed ^ 0xB166));
+            if region.is_none() {
+                // Santa overlays its own scenario files. Read spare towns from the other maps,
+                // keeping the old overlay lookup for games saved before regional placement.
+                let base = (layout.regional && folder.eq_ignore_ascii_case("Santa")).then(|| crate::files::base(install));
+                crate::bigmap::add_cities(&mut world, base.as_deref().unwrap_or(install), &mut towns);
+            }
         }
         if layout.cities {
             crate::landscape::randomize_cities(&mut world, &mut rng);
@@ -1109,7 +1152,7 @@ mod tests {
             return;
         }
         let all = scenarios(&install);
-        assert_eq!(all.len(), 16, "{all:?}");
+        assert_eq!(all.iter().filter(|s| s.0 != "Santa").count(), 16, "{all:?}");
         for (folder, name) in &all {
             let w = World::load_scenario(&install, folder).unwrap_or_else(|e| panic!("{folder}: {e:#}"));
             let g = crate::game::Game::new(w);
@@ -1125,6 +1168,56 @@ mod tests {
             );
             assert!(!g.world.cities.is_empty() && !g.world.engines.is_empty() && !g.world.goods.is_empty(), "{folder}");
         }
+    }
+
+    #[test]
+    #[ignore = "needs the Mac game"]
+    fn old_random_holiday_saves_keep_their_city_sites() {
+        let install = install_dir();
+        if !crate::locate::mac_version(&install) {
+            return;
+        }
+        let old: Layout = serde_json::from_str(
+            r#"{"seed":1830,"land":false,"cities":true,"exact":true,"apart":true,"last_try":true,"manhattan":true,"regional":true}"#,
+        )
+        .unwrap();
+        assert!(!old.inherit_city_types);
+        for (layout, expected) in [(old, [-716.8, -460.8]), (Layout { cities: true, ..Layout::default() }, [-460.8, -768.0])] {
+            let w = World::load_layout(&install, "Santa", layout).unwrap();
+            let city = w.cities.iter().find(|c| c.tag == "TAG_SANTA_NAME_JULEMANDEN").unwrap();
+            assert!((city.pos[0] - expected[0]).abs() < 0.01 && (city.pos[1] - expected[1]).abs() < 0.01, "{:?}", city.pos);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the Mac game"]
+    fn holiday_scenario_uses_its_own_lists() {
+        let install = install_dir();
+        if !crate::locate::mac_version(&install) {
+            return;
+        }
+        assert!(scenarios(&install).iter().any(|(id, name)| id == "Santa" && name == "A Tycoon's Tale"));
+        let w = World::load_scenario(&install, "Santa").unwrap();
+        let workshop = w.cities.iter().position(|c| c.name == "Santa's Workshop").unwrap();
+        assert_eq!(w.cities[workshop].level, 3);
+        assert_eq!(w.cities.iter().filter(|c| c.start).count(), 7);
+        assert!(!w.cities[workshop].start);
+        assert!(w.goods.iter().any(|g| g.name == "Toy Soldiers"));
+        assert!(w.goods.iter().any(|g| g.name == "Elves" && g.is_passenger()));
+        assert!(w.industry_types.iter().any(|i| i.kfm.eq_ignore_ascii_case("CookieFactory.kfm")));
+        assert!(w.engines[..w.own_engines].iter().any(|e| e.title.contains("Holiday Special")));
+        let mut game = crate::game::Game::new(w);
+        for name in ["Wooden Horses", "Dolls"] {
+            let good = game.world.goods.iter().position(|g| g.name == name).unwrap();
+            assert!(game.producers[workshop].accepts(good), "{name}");
+        }
+        game.start_depot(0, workshop).unwrap();
+        for _ in 0..1500 {
+            game.step();
+        }
+        let (waiting, per_car) = game.people(0);
+        assert!(waiting > 0 && per_car > 0);
+        assert!(crate::files::map(&install).is_none());
     }
 
     #[test]
@@ -1224,6 +1317,7 @@ mod tests {
             return;
         }
         for (folder, _) in scenarios(&install) {
+            let install = crate::maps::builtin(&install, &folder).unwrap();
             let load = || {
                 let files = ScenarioFiles::find(&install, &folder).unwrap();
                 let goods = load_goods(&install, files.goods.as_deref()).unwrap();
@@ -1531,7 +1625,7 @@ impl ScenarioFiles {
 
 /// The Mac version has its folders in small letters; saved games and the menu know them like this.
 fn as_known(folder: String) -> String {
-    const KNOWN: [&str; 8] = ["France", "Germany", "Tutorial", "UK", "US_East", "US_Midwest", "US_Northwest", "US_Southwest"];
+    const KNOWN: [&str; 9] = ["France", "Germany", "Santa", "Tutorial", "UK", "US_East", "US_Midwest", "US_Northwest", "US_Southwest"];
     let several = (1..=8).map(|n| format!("Multiplayer_{n:02}"));
     KNOWN.iter().map(|k| k.to_string()).chain(several).find(|k| k.eq_ignore_ascii_case(&folder)).unwrap_or(folder)
 }
@@ -1544,8 +1638,6 @@ pub fn scenarios(install: &Path) -> Vec<(String, String)> {
         .list()
         .into_iter()
         .filter_map(|p| Some(p.file_name()?.to_str()?.to_string()))
-        // the holiday map, which only the Mac version brings, is not supported yet
-        .filter(|f| !f.eq_ignore_ascii_case("Santa"))
         .filter_map(|f| {
             let name = read_xml(&scenario_file(install, &f).ok()?).ok()?.tree.value("szMapName")?.to_string();
             Some((as_known(f), name))

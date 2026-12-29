@@ -580,7 +580,7 @@ mod tests {
         // (the patch has another terminal)
         let _version = crate::files::First::version();
         // (and its industries stand by the rule of 1.0)
-        let world = World::load_layout(&install, "US_East", Layout { seed: 0x29e1_300e, apart: false, ..Layout::default() }).unwrap();
+        let world = World::load_layout(&install, "US_East", Layout::original(0x29e1_300e)).unwrap();
         let count = |m: u8, g: &Game| g.world.material.iter().filter(|&&x| x == MATERIALS[m as usize].0).count();
         let mut g = Game::new(world);
         let home = g.world.cities.iter().position(|c| c.name == "Dover").unwrap();

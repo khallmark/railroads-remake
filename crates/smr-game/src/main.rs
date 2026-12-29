@@ -177,6 +177,7 @@ struct Cam {
     dist: f32,
     yaw: f32,
     pitch: f32,
+    manual_pitch: bool,
     /// Where it glides to: point, distance, heading.
     goal: (Vec2, f32, f32),
     /// Set by hand for scripted screenshots: no limits, no gliding.
@@ -198,11 +199,14 @@ impl Cam {
     }
 
     /// As a saved game left it, at once.
-    fn see(&mut self, v: &View) {
+    fn see(&mut self, view: Option<&View>) {
+        self.manual_pitch = false;
+        self.free = false;
+        self.pitch = camera_pitch(self.dist);
+        let Some(v) = view else { return };
         self.target = Vec2::from(v.place[0]).extend(LOOK_Z);
         (self.dist, self.yaw, self.pitch) = (v.dist[0], v.yaw[0], camera_pitch(v.dist[0]));
         self.goal = (v.place[1].into(), v.dist[1], v.yaw[1]);
-        self.free = false;
     }
 
     /// x y z distance yaw pitch, as bug reports keep it.
@@ -236,7 +240,9 @@ impl Cam {
         let k = (dt * 2.0).min(1.0);
         self.dist += (d - self.dist) * k;
         self.yaw += (yaw - self.yaw) * k;
-        self.pitch = camera_pitch(self.dist);
+        if !self.manual_pitch {
+            self.pitch = camera_pitch(self.dist);
+        }
         self.clear_ground(world);
     }
 
@@ -250,10 +256,22 @@ impl Cam {
     fn ride(&mut self, p: Vec3, main: &mut Cam, world: &smr_game::world::World, dt: f32) {
         self.target = p;
         self.dist += (self.goal.1 - self.dist) * (dt.min(0.5) * 2.0).min(1.0);
-        self.pitch = camera_pitch(self.dist);
+        if !self.manual_pitch {
+            self.pitch = camera_pitch(self.dist);
+        }
         self.clear_ground(world);
         (main.target, main.dist, main.free) = (p, self.dist.max(DIST[0]), false);
         (main.goal.0, main.goal.1) = (p.truncate(), main.dist);
+    }
+
+    fn tilt(&mut self, by: f32) {
+        self.manual_pitch = true;
+        self.pitch = (self.pitch + by).clamp(12f32.to_radians(), 85f32.to_radians());
+    }
+
+    fn north(&mut self) {
+        self.yaw = PI / 2.0;
+        self.goal.2 = self.yaw;
     }
 
     /// Turned by hand, which does not glide.
@@ -619,6 +637,16 @@ enum Tool {
     Signal,
     /// Double track: click beside your track, then click where it should end.
     Parallel(Option<smr_game::parallel::Start>),
+}
+
+impl Tool {
+    fn track_stage(self) -> keys::TrackStage {
+        match self {
+            Tool::Track(None) => keys::TrackStage::ChoosingStart,
+            Tool::Track(Some(_)) | Tool::TrackFree(_) | Tool::TrackCut(..) => keys::TrackStage::Laying,
+            _ => keys::TrackStage::Off,
+        }
+    }
 }
 
 fn color_u8(c: Color) -> [u8; 4] {
@@ -1230,6 +1258,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         target: vec3(0.0, 0.0, 0.0),
         dist: 30_000.0,
         yaw: PI / 2.0,
+        manual_pitch: false,
         pitch: 55f32.to_radians(),
         goal: (Vec2::ZERO, START_DIST, PI / 2.0),
         free: false,
@@ -1250,7 +1279,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     cam.pitch = camera_pitch(cam.dist);
     cam.settle();
     if let Some(v) = game.view.filter(|_| saved) {
-        cam.see(&v);
+        cam.see(Some(&v));
     }
     // the camera locked to a train keeps its own distance and heading for the whole game
     let mut ride = Cam { dist: RIDE_START, yaw: PI / 2.0, ..cam };
@@ -1792,7 +1821,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if !cam.free {
             cam.goal.1 = cam.goal.1.min(out);
         }
-        ride.goal.1 = ride.goal.1.min(RIDE_DIST[1] * out / DIST[1]);
+        let ride_out = RIDE_DIST[1] * out / DIST[1];
+        ride.goal.1 = ride.goal.1.min(ride_out);
         // dragging with the wheel held turns the view half a degree a pixel (the right button too: ours)
         let on_alert = alert_rows.iter().any(|r| r.0.contains(mouse));
         if map_seen
@@ -1810,17 +1840,40 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let cmd = keys::MAC && (is_key_down(KeyCode::LeftSuper) || is_key_down(KeyCode::RightSuper));
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
         let ctrl = cmd || is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
-        // Shift + X and Shift + Z come nearer and go away (of version 1.1: 50 a frame)
-        if on_map && !riding {
-            let [near, far] = keys::ZOOM.map(is_key_down);
-            let away = far as i32 - near as i32;
-            cam.goal.1 = (cam.goal.1 + away as f32 * 3_000.0 * (1.0 + 5.0 * beyond(cam.goal.1)) * dt).clamp(DIST[0], out);
-        }
-        // the view turns with Ctrl + arrows; on a Mac those switch desktops, so Option there
-        let turning = if keys::MAC { is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt) || ctrl } else { ctrl };
-        if turning && map_seen {
-            let turn = is_key_down(KeyCode::Right) as i32 - is_key_down(KeyCode::Left) as i32;
-            if riding { &mut ride } else { &mut cam }.turn(turn as f32 * 100f32.to_radians() * dt);
+        // Only the active map or paused free camera receives camera input.
+        let camera_keys = (on_map || free_keys && flying.is_some()) && !painting && !choosing && !log.list.focus && !typing() && !caught();
+        let mods = held();
+        let track = tool.track_stage();
+        let train_selected = sel_train.is_some();
+        let reports_open = !game.level().train_table && !game.players[0].out;
+        let camera_down = |id| {
+            if !camera_keys {
+                return false;
+            }
+            let Some(c) = keys::bound(id, true) else { return false };
+            key_itself(c.key, macroquad::input::is_key_down)
+                && !focus::takes(c.key)
+                && keys::camera_modifiers(id, c, mods, |chord| {
+                    keys::camera_alias(chord, cmd, on_map, free_keys && no_buy && reports_open)
+                        || keys::occupied(chord, train_selected, track)
+                })
+        };
+        let (movement, yaw, tilt, zoom) = camera_input(camera_down);
+        let arrows = camera_down(KeyCode::F24) as i32 - camera_down(KeyCode::F23) as i32;
+        if on_map {
+            let (active, near, far) = if riding { (&mut ride, RIDE_DIST[0], ride_out) } else { (&mut cam, DIST[0], out) };
+            let [closer, farther] = keys::ZOOM.map(is_key_down);
+            let by = (zoom + (closer as i32 - farther as i32) as f32).clamp(-1.0, 1.0);
+            active.goal.1 = (active.goal.1 - by * 3_000.0 * (1.0 + 5.0 * beyond(active.goal.1)) * dt).clamp(near, far);
+            if camera_keys && is_key_pressed(KeyCode::N) {
+                active.north();
+            }
+            if yaw != 0.0 || arrows != 0 {
+                active.turn((yaw + arrows as f32) * 100f32.to_radians() * dt);
+            }
+            if tilt != 0.0 {
+                active.tilt(tilt * 45f32.to_radians() * dt);
+            }
         }
         // scrolling is up to five times faster from far out, and ten times with Shift or Ctrl
         // held
@@ -1830,10 +1883,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let edge = options::Options::mouse_speed(opts.mouse_scroll) * fast;
         let f = cam.forward2();
         let r = vec2(f.y, -f.x);
-        let mut mv = Vec2::ZERO;
+        let mut mv = r * movement.x + f * movement.y;
         for (key, right, ahead) in SCROLL_KEYS {
             // a drop-down box that was clicked has the keys, that of the cities from the start
-            if is_key_down(key) && !focus::takes(key) && !choosing && !log.list.focus && !(turning && ahead == 0.0) {
+            if camera_down(key) {
                 mv += r * right + f * ahead;
             }
         }
@@ -1867,8 +1920,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 turn = drag.map_or(Vec2::ZERO, |from| mouse - from);
                 drag = Some(mouse);
             }
-            let push = SCROLL_KEYS.iter().take(4).filter(|k| is_key_down(k.0)).fold(Vec2::ZERO, |v, k| v + vec2(k.1, k.2));
-            cam.fly(push, turn, shift || ctrl, dt);
+            let push = SCROLL_KEYS.iter().take(4).filter(|k| camera_down(k.0)).fold(Vec2::ZERO, |v, k| v + vec2(k.1, k.2));
+            turn += vec2((yaw + arrows as f32) * 100.0, tilt * 45.0) * (dt / 0.15);
+            cam.fly(push + movement + Vec2::Y * zoom, turn, shift || ctrl, dt);
         }
 
         // the action bar stands for the number keys and M, G, N; with the menu open only its own button works
@@ -1885,7 +1939,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // an F key, or on a Mac its Command twin; also over the report screen, which they turn (Alt+F4 closes the window)
         let f_key = |f, twin| free_keys && no_buy && (is_key_pressed(f) || cmd && !shift && is_own_key_pressed(twin));
         // the keys of the reports, not in Train Table nor when you are out
-        let reports_open = !game.level().train_table && !game.players[0].out;
         let report_key = |f, twin| reports_open && f_key(f, twin);
         let cmd_shift = |k| cmd && shift && is_own_key_pressed(k);
         // Ctrl+S, Ctrl+L: saved games by name; F9, F12: the quick save
@@ -1895,7 +1948,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // the rules of the game (ours)
         let mut ask_rules = on_map && ctrl && is_own_key_pressed(KeyCode::R);
         //
-        if is_key_released(KeyCode::PrintScreen) {
+        if options_open.is_none() && is_key_released(KeyCode::PrintScreen) {
             snapshot = true;
         }
         if with_ctrl(KeyCode::O) || (cmd && on_map && is_own_key_pressed(KeyCode::Comma)) {
@@ -1918,12 +1971,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if let Some(n) = number("--options-tab").filter(|_| frame == 1) {
             options::show_tab(&opts, n, number("--options-list"));
         }
-        // the list of keys: Cmd + / or Ctrl + /, and closed by anything
+        // Close keyboard help with its current shortcut, Escape or a click.
         if keys_help
-            && (is_mouse_button_pressed(MouseButton::Left) || is_key_pressed(KeyCode::Escape) || (ctrl && is_key_pressed(KeyCode::Slash)))
+            && (is_mouse_button_pressed(MouseButton::Left) || is_key_pressed(KeyCode::Escape) || is_ctrl_key_pressed(KeyCode::Slash))
         {
             (keys_help, options_closed) = (false, true);
-        } else if ctrl && is_key_pressed(KeyCode::Slash) && (on_map || game_menu) && options_open.is_none() {
+        } else if is_ctrl_key_pressed(KeyCode::Slash) && (on_map || game_menu) && options_open.is_none() {
             (keys_help, game_menu) = (true, false);
         }
         if let Some(snap) = &options_open {
@@ -2017,9 +2070,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     clutter_stale = Some(0.0);
                     (sel_train, lock_train) = (None, false);
                     cam = flying.take().unwrap_or(cam);
-                    if let Some(v) = &game.view {
-                        cam.see(v);
-                    } else if let Some(s) = game.net.stations.iter().position(|s| s.owner == 0) {
+                    cam.see(game.view.as_ref());
+                    if game.view.is_none()
+                        && let Some(s) = game.net.stations.iter().position(|s| s.owner == 0)
+                    {
                         let p = game.net.station_centre(s);
                         cam.goal.0 = vec2(p[0], p[1]);
                         cam.target = cam.goal.0.extend(cam.target.z);
@@ -2099,29 +2153,29 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         // F11: debug overlay; F10: our track shaping on/off (off by default = original);
         // not over the options, where a key may be pressed to be a command's
-        let ours = options_open.is_none();
-        if ours && (is_own_key_pressed(KeyCode::F11) || (cmd && !shift && is_own_key_pressed(KeyCode::D))) {
+        let ours = options_open.is_none() && !options_closed && no_buy;
+        if ours && (is_key_pressed(KeyCode::F11) || (cmd && !shift && is_own_key_pressed(KeyCode::D))) {
             debug.level = (debug.level + 1) % 3;
         }
-        if (ours || !options::on_keys()) && ctrl && is_own_key_pressed(KeyCode::B) {
+        if ours && is_ctrl_key_pressed(KeyCode::B) {
             debug.ask = true;
         }
         // test helpers, only with the debug panel open
-        if debug.level > 0 && ctrl && is_own_key_pressed(KeyCode::M) {
+        if ours && debug.level > 0 && is_ctrl_key_pressed(KeyCode::M) {
             game.players[0].cash += 1_000_000;
         }
-        if debug.level > 0 && ctrl && is_own_key_pressed(KeyCode::T) {
+        if ours && debug.level > 0 && is_ctrl_key_pressed(KeyCode::T) {
             for _ in 0..240 {
                 game.step();
             }
             message = "Skipped one minute".into();
         }
-        if ours && (is_own_key_pressed(KeyCode::F10) || cmd_shift(KeyCode::K)) {
+        if ours && (is_key_pressed(KeyCode::F10) || cmd_shift(KeyCode::K)) {
             smr_game::network::set_shaping(!smr_game::network::shaping());
             message = format!("Track follows the land: {}", if smr_game::network::shaping() { "on" } else { "off" });
         }
         // F8: sound and music on/off
-        if ours && (is_own_key_pressed(KeyCode::F8) || cmd_shift(KeyCode::A)) {
+        if ours && (is_key_pressed(KeyCode::F8) || cmd_shift(KeyCode::A)) {
             opts.mute = !opts.mute;
             opts.save();
         }
@@ -2232,7 +2286,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 cam.target = cam.goal.0.extend(cam.target.z);
             }
         }
-        // A locks the camera to the selected train, C repaints it
+        // Option/Alt + A locks the camera to the selected train, C repaints it
         if let Some(i) = sel_train.filter(|&i| i < game.trains.len() && game.trains[i].owner == 0) {
             if key(KeyCode::A) {
                 lock_train = !lock_train;
@@ -2263,8 +2317,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     cam.goal.0 = vec2(p[0], p[1]);
                     let cam = if riding { &mut ride } else { &mut cam };
                     cam.goal.1 = 5000.0;
-                    cam.yaw = PI / 2.0;
-                    cam.goal.2 = cam.yaw;
+                    cam.north();
+                    cam.manual_pitch = false;
                     cam.free = false;
                 }
             }
@@ -2317,7 +2371,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // or a dialogue is open
         let paint_esc = naming.is_none() && !choosing && (tool == Tool::Look || customize.as_ref().is_some_and(|c| c.tool));
         // these have an Esc of their own, and the buyout waits for its answer
-        let own_esc = covered
+        let mut own_esc = covered
             || choosing
             || painting && free_keys && paint_esc
             || route_ask.is_some()
@@ -2426,7 +2480,19 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             d.weigh(&game);
             let sale = d.hall(&game);
             let picking = d.picking.is_some();
-            let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
+            // Route bindings consume the press before panel deletion or Enter confirmation.
+            let handled = !picking
+                && !no_buy
+                && hit.is_none()
+                && d.route_key(
+                    is_ctrl_key_pressed(KeyCode::Tab),
+                    is_key_pressed(KeyCode::F),
+                    is_key_pressed(KeyCode::Delete) || is_key_pressed(keys::REMOVE),
+                    is_ctrl_key_pressed(KeyCode::Backspace),
+                );
+            // A route shortcut can share a chord with the game menu.
+            own_esc |= handled;
+            let enter = !handled && enter_pressed();
             if let Some(e) = d.picking {
                 let k = sale.iter().position(|&x| x == e).unwrap_or(0);
                 let (left, right) = (KeyCode::Left, KeyCode::Right);
@@ -2459,6 +2525,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 }
                 // its key closes the hall even over an engine that can not pull the route's cars
                 let taken = is_key_pressed(keys::SELECT);
+                // The menu must not handle a picker shortcut after the hall closes.
+                own_esc |= keyed || taken;
                 if let Some(s) = sfx.as_mut().filter(|_| taken) {
                     s.play("AS2D_BUTTONCLICK");
                 }
@@ -2512,7 +2580,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 }
                 Some(RouteHit::Delete) => d.drop_stop(),
                 Some(RouteHit::Cancel) => close = true,
-                None if d.popup && (is_key_pressed(KeyCode::Delete) || is_key_pressed(keys::REMOVE)) => d.drop_stop(),
                 _ => {}
             }
             // (the hall has a sound of its own)
@@ -2560,12 +2627,19 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         // + and - set the game speed, but the height of the track end while laying track
         // (the original's "Track" keys); with Ctrl they always set the speed
-        let laying = matches!(tool, Tool::Track(Some(_)) | Tool::TrackFree(_) | Tool::TrackCut(..));
-        if on_map && (!laying || ctrl) {
-            if is_own_key_pressed(KeyCode::Equal) || is_own_key_pressed(KeyCode::KpAdd) {
+        let track = tool.track_stage();
+        if on_map && track.allows_speed(ctrl) {
+            let speed_key = |k| {
+                is_ctrl_key_pressed(k)
+                    || !typing()
+                        && !caught()
+                        && key_itself(k, macroquad::input::is_key_pressed)
+                        && keys::speed_alias(keys::Chord { key: k, held: mods }, train_selected, track)
+            };
+            if speed_key(KeyCode::Equal) || speed_key(KeyCode::KpAdd) {
                 time_scale = (time_scale * 2.0).min(16.0);
             }
-            if is_own_key_pressed(KeyCode::Minus) || is_own_key_pressed(KeyCode::KpSubtract) {
+            if speed_key(KeyCode::Minus) || speed_key(KeyCode::KpSubtract) {
                 time_scale = (time_scale * 0.5).max(0.25);
             }
         }
@@ -2668,9 +2742,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 place = None;
             }
         }
-        if key(KeyCode::E) {
-            let back = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-            station_heading = wrap(station_heading + if back { PI / 12.0 } else { -PI / 12.0 });
+        if on_map {
+            let back = is_ctrl_key_pressed(KeyCode::E);
+            if back || is_key_pressed(KeyCode::E) {
+                station_heading = wrap(station_heading + if back { PI / 12.0 } else { -PI / 12.0 });
+            }
         }
 
         if let Some(m) = models.as_mut() {
@@ -2731,7 +2807,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let clicked = is_mouse_button_pressed(MouseButton::Left) && !ui_click && on_map;
         // Delete or Backspace: sell the selected train or remove the selected track; a station goes only with its last track. It clicks when something went,
         // or else, with anything selected, gives the error sound
-        let laying = matches!(tool, Tool::Track(Some(_)) | Tool::TrackFree(_) | Tool::TrackCut(..));
+        let laying = tool.track_stage() == keys::TrackStage::Laying;
         let delete = on_map && (is_key_pressed(KeyCode::Delete) || (is_key_pressed(keys::REMOVE) && !laying));
         let mut sold = None;
         if delete && let Some(i) = sel_train.filter(|&i| i < game.trains.len()) {
@@ -2753,19 +2829,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         button |= sold == Some(true);
         failed |= sold == Some(false);
-        if let Some(d) = buy.as_mut().filter(|d| !asked && d.picking.is_none()) {
-            if is_key_pressed(KeyCode::Backspace) {
-                d.stops.pop();
-                d.plan.pop();
-                d.edit = d.edit.min(d.stops.len().saturating_sub(1));
-            }
-            if is_key_pressed(KeyCode::Tab) && !d.stops.is_empty() {
-                d.edit = (d.edit + 1) % d.stops.len();
-            }
-            if is_key_pressed(KeyCode::F) && !d.plan.is_empty() {
-                d.plan[d.edit].wait_full = !d.plan[d.edit].wait_full;
-            }
-        }
         // the slide-out panel of the selected train, place or track
         let subject = sel_train
             .filter(|&i| i < game.trains.len())
@@ -2898,7 +2961,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // running auction: K bids +10 000, L +50 000
         if game.auction.is_some() && free_keys && no_buy {
             for (key, step) in [(KeyCode::K, 10_000), (KeyCode::L, 50_000)] {
-                if !ctrl && is_key_pressed(key) {
+                if is_key_pressed(key) {
                     failed |= game.raise_bid(step).is_err();
                 }
             }
@@ -2978,6 +3041,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         button |= log_hit.is_some()
             || matches!(top_hit, Some(TopButton::Plate(_) | TopButton::Buy(_) | TopButton::Sell(_) | TopButton::AuctionSmall(false)));
         match top_hit {
+            Some(TopButton::North) => {
+                if on_map {
+                    if riding { &mut ride } else { &mut cam }.north();
+                }
+            }
             Some(TopButton::Plate(p)) => shares_open[p] = !shares_open[p],
             // a refused purchase says nothing
             Some(TopButton::Buy(c)) => _ = game.buy_share(c),
@@ -3089,7 +3157,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // next / previous open end of your track: first the nearest to the cursor,
         // the camera goes there when it is out of sight
         if matches!(tool, Tool::Track(_) | Tool::TrackFree(_) | Tool::TrackCut(..)) && lay.hold.is_none() && on_map {
-            let step = if shift { 0 } else { is_key_pressed(KeyCode::X) as i32 - is_key_pressed(KeyCode::Z) as i32 };
+            let step = is_key_pressed(KeyCode::X) as i32 - is_key_pressed(KeyCode::Z) as i32;
             let ends = game.net.open_ends(0);
             if step != 0 && !ends.is_empty() {
                 let now = match tool {
@@ -3840,8 +3908,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         top_buttons.clear();
         //
-        if !bare && !game.level().train_table {
-            tradeui::draw_plates(&game, &mut uitex, &shares_open, mouse, &mut top_buttons);
+        let plates_left = if !bare && !game.level().train_table {
+            tradeui::draw_plates(&game, &mut uitex, &shares_open, mouse, &mut top_buttons)
+        } else {
+            screen_width()
+        };
+        if !bare && reports.open.is_none() && buy.is_none() {
+            tradeui::compass(plates_left, view.yaw, mouse, &mut top_buttons);
         }
         let painting = buy.is_none() && customize.as_ref().is_some_and(|c| c.report == reports.open.is_some());
         let covered = reports.open.is_some() && buy.is_none();
@@ -5460,6 +5533,17 @@ fn rail_point(game: &Game, piece: usize, s: f32) -> Vec3 {
     v3(game.net.pieces[piece].curve.point_past(s))
 }
 
+/// Local movement, clockwise turn, tilt toward the ground and zoom in.
+fn camera_input(down: impl Fn(KeyCode) -> bool) -> (Vec2, f32, f32, f32) {
+    let [w, s, a, d, q, e, r, f, z, x, _, _] = keys::CAMERA_IDS;
+    let axis = |plus, minus| (down(plus) as i32 - down(minus) as i32) as f32;
+    let movement = vec2(axis(d, a), axis(w, s));
+    let yaw = axis(e, q);
+    let tilt = axis(r, f);
+    let zoom = axis(x, z);
+    (movement, yaw, tilt, zoom)
+}
+
 /// Keys that scroll the view, with how far right and ahead each takes it; those between the
 /// arrows go slantwise.
 const SCROLL_KEYS: [(KeyCode, f32, f32); 8] = [
@@ -5778,6 +5862,38 @@ impl BuyDialog {
         self.plan.push(smr_game::train::StopPlan { wait_full: false, ..last });
     }
 
+    /// A handled press must not also submit or close the route.
+    fn route_key(&mut self, next: bool, wait: bool, selected: bool, last: bool) -> bool {
+        if next {
+            if !self.stops.is_empty() {
+                self.edit = (self.edit + 1) % self.stops.len();
+            }
+        } else if wait {
+            if let Some(plan) = self.plan.get_mut(self.edit) {
+                plan.wait_full = !plan.wait_full;
+            }
+        } else if last || self.popup && selected {
+            self.delete_by_key(selected, last);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// A single press can match both Delete Selected and Remove Last Stop.
+    fn delete_by_key(&mut self, selected: bool, last: bool) {
+        if self.popup && selected {
+            self.drop_stop();
+        } else if last && !self.stops.is_empty() {
+            let edit = self.edit;
+            let popup = self.popup && edit < self.stops.len() - 1;
+            self.edit = self.stops.len() - 1;
+            self.drop_stop();
+            self.edit = edit.min(self.stops.len().saturating_sub(1));
+            self.popup = popup;
+        }
+    }
+
     /// The open stop goes, with its panel.
     fn drop_stop(&mut self) {
         if self.edit < self.spots.len() {
@@ -6015,7 +6131,7 @@ fn draw_keys() {
             }
         }
     }
-    let close = format!("Esc, a click or {} + / closes. On a Mac the F keys work with fn too.", keys::MODIFIER);
+    let close = keys::help_footer(keys::bound(KeyCode::Slash, true));
     ui::text(&close, x + 16.0, y + h - 8.0, 14.0, LIGHTGRAY);
 }
 
@@ -6491,6 +6607,7 @@ mod tests {
                     target: at.clamp(Vec2::splat(-half), Vec2::splat(half)).extend(LOOK_Z),
                     dist: DIST[k % 2],
                     yaw: k as f32,
+                    manual_pitch: false,
                     pitch: 0.0,
                     goal: (Vec2::ZERO, DIST[0], 1.0),
                     free: false,
@@ -6528,8 +6645,16 @@ mod tests {
             return;
         }
         let world = World::load_us_east(&install).unwrap();
-        let mut main =
-            Cam { target: Vec3::ZERO, dist: 8000.0, yaw: 1.0, pitch: 0.5, goal: (Vec2::ZERO, 8000.0, 1.0), free: false, floor: f32::MIN };
+        let mut main = Cam {
+            target: Vec3::ZERO,
+            dist: 8000.0,
+            yaw: 1.0,
+            pitch: 0.5,
+            manual_pitch: false,
+            goal: (Vec2::ZERO, 8000.0, 1.0),
+            free: false,
+            floor: f32::MIN,
+        };
         let mut ride = Cam { dist: RIDE_START, goal: (Vec2::ZERO, RIDE_DIST[0], PI / 2.0), ..main };
         let train = vec3(300.0, 200.0, 900.0);
         ride.ride(train, &mut main, &world, 0.25);
@@ -6551,6 +6676,80 @@ mod tests {
         assert_eq!([0, 1].map(|k| farthest(k, 13_000.0)), [DIST[1], 2.0 * DIST[1]]);
         assert!(farthest(2, 13_000.0) > 50_000.0 && farthest(2, 26_000.0) > 100_000.0);
         assert_eq!([beyond(6000.0), beyond(DIST[1]), beyond(3.0 * DIST[1])], [0.0, 0.0, 2.0]);
+    }
+
+    #[test]
+    fn camera_keys_combine_and_opposites_cancel() {
+        use KeyCode::*;
+        let input = |keys: &[KeyCode]| {
+            camera_input(|id| keys.contains(&keys::CAMERA_KEYS[keys::CAMERA_IDS.iter().position(|&k| k == id).unwrap()]))
+        };
+        assert_eq!(input(&[W, D, E, R, X]), (Vec2::ONE, 1.0, 1.0, 1.0));
+        assert_eq!(input(&[S, A, Q, F, Z]), (-Vec2::ONE, -1.0, -1.0, -1.0));
+        assert_eq!(input(&[W, A, S, D, Q, E, R, F, Z, X]), (Vec2::ZERO, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn north_cancels_rotation_without_recentering_or_changing_tilt() {
+        let mut cam = Cam {
+            target: Vec3::X,
+            dist: START_DIST,
+            yaw: 0.0,
+            pitch: 0.5,
+            manual_pitch: false,
+            goal: (Vec2::Y, DIST[0], 1.0),
+            free: false,
+            floor: f32::MIN,
+        };
+        cam.tilt(10.0);
+        assert_eq!(cam.pitch, 85f32.to_radians());
+        cam.north();
+        assert!(cam.forward2().distance(Vec2::Y) < 0.00001);
+        assert_eq!(cam.goal, (Vec2::Y, DIST[0], PI / 2.0));
+        assert_eq!((cam.target, cam.dist, cam.pitch), (Vec3::X, START_DIST, 85f32.to_radians()));
+        cam.tilt(-10.0);
+        assert_eq!(cam.pitch, 12f32.to_radians());
+        cam.see(None);
+        assert!(!cam.manual_pitch);
+        assert_eq!(cam.pitch, camera_pitch(cam.dist));
+    }
+
+    #[test]
+    fn route_bindings_consume_delete_and_enter() {
+        let mut d = NO_ROUTE;
+        for i in 0..3 {
+            d.add_stop(i, false);
+        }
+        (d.edit, d.popup) = (0, true);
+        assert!(d.route_key(true, false, true, false));
+        assert_eq!((d.edit, d.stops.as_slice(), d.plan.len()), (1, &[0, 1, 2][..], 3));
+        assert!(d.route_key(false, true, true, false));
+        assert!(d.plan[1].wait_full);
+        let submit = !d.route_key(false, false, false, true) && d.stops.len() > 1;
+        assert!(!submit);
+        assert_eq!(d.stops, [0, 1]);
+        assert_eq!(d.plan.len(), 2);
+        assert!(!d.route_key(false, false, false, false));
+    }
+
+    #[test]
+    fn one_route_shortcut_removes_at_most_one_stop() {
+        for (popup, selected, last, expected) in [
+            (true, true, true, vec![1, 2]),
+            (true, true, false, vec![1, 2]),
+            (false, true, true, vec![0, 1]),
+            (false, true, false, vec![0, 1, 2]),
+            (true, false, true, vec![0, 1]),
+        ] {
+            let mut d = NO_ROUTE;
+            for i in 0..3 {
+                d.add_stop(i, false);
+            }
+            (d.edit, d.popup) = (0, popup);
+            d.delete_by_key(selected, last);
+            assert_eq!(d.stops, expected);
+            assert_eq!(d.plan.len(), d.stops.len());
+        }
     }
 
     #[test]

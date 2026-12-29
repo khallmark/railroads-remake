@@ -55,7 +55,11 @@ pub struct CityType {
 /// The kinds of cities of a scenario, in the order of the original's table: the common
 /// list (Village, Town, City, Metropolis) under the scenario's own, which leaves only its kinds.
 pub fn types(install: &Path, scenario_cities: &Path) -> Result<Vec<CityType>> {
-    let common = crate::lists::tree(install, "RRT_Cities.xml")?;
+    types_for_layout(install, scenario_cities, true)
+}
+
+pub(crate) fn types_for_layout(install: &Path, scenario_cities: &Path, inherit: bool) -> Result<Vec<CityType>> {
+    let common = if inherit { crate::lists::city_defaults(install)? } else { crate::lists::tree(install, "RRT_Cities.xml")? };
     let own = read_xml(scenario_cities)?.tree;
     let mut all: Vec<CityType> = Vec::new();
     let mut listed: Vec<String> = Vec::new();
@@ -108,7 +112,7 @@ pub fn block(install: &Path, scenario_cities: Option<&Path>) -> f32 {
 }
 
 impl CityModels {
-    /// Global RRT_Cities.xml, restricted to the models the scenario lists.
+    /// Load the merged city models, keeping the scenario's selection and any landmarks its cities use.
     pub fn load(install: &Path, scenario_cities: &Path) -> Result<Self> {
         let common = crate::lists::tree(install, "RRT_Cities.xml")?;
         let scenario = read_xml(scenario_cities)?.tree;

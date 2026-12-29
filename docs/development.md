@@ -21,6 +21,16 @@ Add `-- --include-ignored` to also run the tests that need the original game wit
 
 Fixes go to `main`, new features to `next`. Pull requests must not contain files of the original game.
 
+## Super save compatibility
+
+Super reads Extended version 2 saves and early Super saves. It writes version 4
+for all Santa games and for maps using regional placement or inherited city sizes.
+Older builds reject these files. Other original layouts still save as version 2.
+
+For Santa games saved by the early version 3 builds, Super checks town positions
+and levels before restoring stations. The save folder is shared. Open early
+Super saves in Super and save a new copy before switching builds.
+
 ## Metal on macOS
 
 The Apple builds use native Metal by default. The startup log identifies
@@ -40,3 +50,7 @@ cargo test --manifest-path vendor/miniquad/Cargo.toml --lib
 
 Check the scene, reflections and interface at Retina scale. Check the log for shader and framebuffer errors.
 The vendored miniquad tests run separately from workspace tests.
+
+Run `sh packaging/build-macos.sh --super` to build the native app for this
+Mac in `target/super/Railroads-RE Extended (Super).app`. It uses the system
+Metal frameworks and the same shaders as the Cargo build.
