@@ -641,11 +641,41 @@ fn load_shader_internal(
     }
 }
 
+// The game uses desktop GLSL 1.50 with ES-compatible bodies. Macroquad
+// also submits ES 1.00 shaders, which must keep their original version.
+#[cfg(target_os = "macos")]
+fn shader_for_context(source: &str, version: &[u8]) -> String {
+    if version.starts_with(b"OpenGL ES 3") {
+        if let Some(body) = source.strip_prefix("#version 150\n") {
+            return format!("#version 300 es\nprecision highp float;\nprecision highp int;\n{}", body);
+        }
+    }
+    source.to_owned()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn metal_only_converts_desktop_shaders_on_es() {
+    let es = b"OpenGL ES 3.0 (ANGLE)";
+    let desktop = "#version 150\nvoid main() {}";
+    let ui = "#version 100\nvoid main() {}";
+    assert_eq!(shader_for_context(desktop, b"4.1 Metal"), desktop);
+    assert_eq!(shader_for_context(ui, es), ui);
+    assert_eq!(shader_for_context(desktop, es),
+        "#version 300 es\nprecision highp float;\nprecision highp int;\nvoid main() {}");
+}
+
 pub fn load_shader(shader_type: GLenum, source: &str) -> Result<GLuint, ShaderError> {
     unsafe {
         let shader = glCreateShader(shader_type);
         assert!(shader != 0);
 
+        #[cfg(target_os = "macos")]
+        let source = {
+            let version = glGetString(GL_VERSION);
+            assert!(!version.is_null(), "Missing GL context version");
+            shader_for_context(source, std::ffi::CStr::from_ptr(version.cast()).to_bytes())
+        };
         let cstring = CString::new(source)?;
         let csource = [cstring];
         glShaderSource(shader, 1, csource.as_ptr() as *const _, std::ptr::null());

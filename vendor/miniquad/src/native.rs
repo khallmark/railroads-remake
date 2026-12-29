@@ -110,6 +110,8 @@ pub mod apple;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "macos")]
+mod angle;
 
 #[cfg(target_os = "ios")]
 pub mod ios;
