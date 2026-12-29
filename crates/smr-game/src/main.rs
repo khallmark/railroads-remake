@@ -2065,7 +2065,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                 cam.target = cam.goal.0.extend(cam.target.z);
             }
         }
-        // A locks the camera to the selected train, C repaints it
+        // Option/Alt + A locks the camera to the selected train, C repaints it
         if let Some(i) = sel_train.filter(|&i| i < game.trains.len() && game.trains[i].owner == 0) {
             if key(KeyCode::A) {
                 lock_train = !lock_train;
@@ -2485,7 +2485,15 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                 place = None;
             }
         }
-        if on_map && alt_held() && !ctrl && is_own_key_pressed(KeyCode::E) {
+        let map_shortcut = |key, train, track| {
+            mods[2]
+                && !ctrl
+                && !typing()
+                && !caught()
+                && key_itself(key, macroquad::input::is_key_pressed)
+                && !keys::occupied(keys::Chord { key, held: mods }, train, track)
+        };
+        if on_map && map_shortcut(KeyCode::E, sel_train.is_some(), track) {
             let back = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
             station_heading = wrap(station_heading + if back { PI / 12.0 } else { -PI / 12.0 });
         }
@@ -2906,8 +2914,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         // next / previous open end of your track: first the nearest to the cursor,
         // the camera goes there when it is out of sight
         if matches!(tool, Tool::Track(_) | Tool::TrackFree(_) | Tool::TrackCut(..)) && lay.hold.is_none() && on_map {
-            let step = if alt_held() && !ctrl && !shift {
-                let step_key = |key| is_own_key_pressed(key) && !keys::occupied(keys::Chord { key, held: mods }, sel_train.is_some(), true);
+            let step = if !shift {
+                let step_key = |key| map_shortcut(key, sel_train.is_some(), true);
                 step_key(KeyCode::X) as i32 - step_key(KeyCode::Z) as i32
             } else {
                 0

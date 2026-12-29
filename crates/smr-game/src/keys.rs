@@ -376,8 +376,12 @@ fn read(xml: &str) -> Bindings {
                 continue;
             }
             out.remove(&(id, false));
-            if out.values().any(|&c| c == new) {
-                let fallback = if out.values().any(|&c| c == old) { KeyCode::Unknown } else { id };
+            // Roundhouse commands never run on the map.
+            let taken = |chord| {
+                COMMANDS.iter().any(|&(_, _, key, ctrl, place)| place != Place::Roundhouse && out.get(&(key, ctrl)) == Some(&chord))
+            };
+            if taken(new) {
+                let fallback = if taken(old) { KeyCode::Unknown } else { id };
                 out.insert((id, false), Chord { key: fallback, ..old });
             }
         }
@@ -540,6 +544,17 @@ mod tests {
             assert_eq!(map[&(KeyCode::Q, false)], Chord { key: KeyCode::Q, held: [false; 3] });
             assert_eq!(read(&write(&map)), map);
         }
+        let hall = "<Command><szName>SelectCurrentRoundhouseTrain</szName><szKey>Q</szKey><bAlt>true</bAlt></Command>";
+        let map = read(&format!("{hall}{log}"));
+        assert_eq!(map[&(SELECT, false)], alt(KeyCode::Q));
+        assert!(!map.contains_key(&(KeyCode::Q, false)));
+        assert!(!occupied_in(&map, Chord { key: KeyCode::Q, held: [false; 3] }, false, false));
+
+        let map = Bindings::from([((KeyCode::A, false), alt(KeyCode::E))]);
+        assert!(occupied_in(&map, alt(KeyCode::E), true, false));
+        assert!(!occupied_in(&map, alt(KeyCode::E), false, false));
+        assert!(!occupied_in(&map, Chord { key: KeyCode::E, held: [false, true, true] }, true, false));
+
         let map = Bindings::from([((KeyCode::KpAdd, false), alt(KeyCode::X))]);
         assert!(occupied_in(&map, alt(KeyCode::X), false, true));
         assert!(!occupied_in(&map, alt(KeyCode::Z), false, true));
