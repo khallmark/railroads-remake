@@ -412,7 +412,7 @@ pub fn shown(c: Chord) -> String {
         KeyCode::KpAdd => out + "+",
         KeyCode::KpSubtract => out + "-",
         KeyCode::KpMultiply => out + "*",
-        KeyCode::KpDivide => out + "/",
+        KeyCode::Slash | KeyCode::KpDivide => out + "/",
         KeyCode::KpDecimal => out + ".",
         k => out + &name(k).unwrap_or_default(),
     }
@@ -570,23 +570,54 @@ pub fn label(id: KeyCode, ctrl: bool) -> String {
     bound(id, ctrl).map(shown).unwrap_or_default()
 }
 
-/// Does a command that counts everywhere have this key?
-pub fn in_use(c: Chord) -> bool {
-    occupied(c, false, false)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TrackStage {
+    Off,
+    ChoosingStart,
+    Laying,
 }
 
-pub fn occupied(c: Chord, train: bool, track: bool) -> bool {
+impl TrackStage {
+    pub fn allows_speed(self, ctrl: bool) -> bool {
+        self != Self::Laying || ctrl
+    }
+}
+
+/// Does a command that counts everywhere have this key?
+pub fn in_use(c: Chord) -> bool {
+    occupied(c, false, TrackStage::Off)
+}
+
+pub fn occupied(c: Chord, train: bool, track: TrackStage) -> bool {
     occupied_in(&map(), c, train, track)
 }
 
-fn occupied_in(map: &Bindings, c: Chord, train: bool, track: bool) -> bool {
+fn occupied_in(map: &Bindings, c: Chord, train: bool, track: TrackStage) -> bool {
     COMMANDS.iter().any(|&(_, _, id, ctrl, place)| {
         (place == Place::Global
-            || !track && place == Place::Speed
+            || place == Place::Speed && track.allows_speed(c.held[0])
             || train && place == Place::Train
-            || track && matches!(place, Place::Track | Place::Endpoint))
+            || track == TrackStage::Laying && place == Place::Track
+            || track != TrackStage::Off && place == Place::Endpoint)
             && map.get(&(id, ctrl)).copied().unwrap_or_else(|| start(id, ctrl)) == c
     })
+}
+
+/// Shift accelerates camera movement. The original pan keys also accept Ctrl or Cmd.
+/// Give explicit shortcuts (including alternate rotation) priority over acceleration.
+pub fn camera_modifiers(id: KeyCode, binding: Chord, mods: [bool; 3], claimed: impl FnOnce(Chord) -> bool) -> bool {
+    use KeyCode::*;
+    let pan = matches!(id, Up | Down | Left | Right | Home | End | PageUp | PageDown);
+    let accelerate = pan && (mods[0] || mods[1]) && !mods[2] || matches!(id, F13 | F14 | F15 | F16) && mods == [false, true, false];
+    mods == binding.held || binding.held == [false; 3] && accelerate && !claimed(Chord { held: mods, ..binding })
+}
+
+pub fn help_footer(binding: Option<Chord>) -> String {
+    let action = match binding.filter(|c| c.key != KeyCode::Unknown) {
+        Some(c) => format!("Esc, a click or {}", display(c)),
+        None => "Esc or a click".into(),
+    };
+    format!("{action} closes. On a Mac the F keys work with fn too.")
 }
 
 /// Map actions overlap with selected trains and track tools. Roundhouse input is separate.
@@ -743,6 +774,38 @@ mod tests {
         let legacy = read("<Command><szName>Pause</szName><szKey>W</szKey></Command>");
         assert_eq!(legacy[&(KeyCode::F13, true)], UNBOUND);
         assert_eq!(legacy[&(KeyCode::P, false)].key, KeyCode::W);
+    }
+
+    #[test]
+    fn camera_acceleration_yields_to_active_shortcuts() {
+        use KeyCode::*;
+        use TrackStage::*;
+        let mut map = Bindings::new();
+        let ctrl = [true, false, false];
+        let shift = [false, true, false];
+        let active = |map: &Bindings, id, mods, stage| camera_modifiers(id, start(id, true), mods, |c| occupied_in(map, c, false, stage));
+        assert!(active(&map, Up, ctrl, Off));
+        assert!(active(&map, Down, ctrl, Off));
+        for id in [F21, F22] {
+            // Clearing the alternate zoom chord must not leave Shift+X/Z active.
+            assert!(!camera_modifiers(id, start(id, true), shift, |_| false));
+        }
+        map.insert((P, false), Chord { key: Up, held: ctrl });
+        assert!(!active(&map, Up, ctrl, Off));
+        let turn = start(F23, true).held;
+        assert!(active(&map, F23, turn, Off));
+        assert!(!active(&map, Left, turn, Off));
+        map.insert((Equal, true), Chord { key: W, held: shift });
+        assert!(!active(&map, F13, shift, ChoosingStart));
+        assert!(active(&map, F13, shift, Laying));
+        assert!(occupied_in(&map, start(X, false), false, ChoosingStart));
+    }
+
+    #[test]
+    fn help_footer_uses_the_current_shortcut() {
+        assert!(help_footer(Some(start(KeyCode::Slash, true))).contains("+/ closes"));
+        assert!(help_footer(Some(start(KeyCode::J, false))).starts_with("Esc, a click or J closes"));
+        assert!(help_footer(Some(UNBOUND)).starts_with("Esc or a click closes"));
     }
 
     #[test]
