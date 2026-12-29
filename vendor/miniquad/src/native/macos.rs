@@ -27,6 +27,7 @@ pub struct MacosDisplay {
     window: ObjcId,
     view: ObjcId,
     gl_context: ObjcId,
+    display_link: ObjcId,
 
     fullscreen: bool,
     windowed: Option<(NSRect, u64, u64)>,
@@ -448,6 +449,7 @@ pub fn define_cocoa_window_delegate() -> *const Class {
 
     extern "C" fn window_did_change_screen(this: &Object, _: Sel, _: ObjcId) {
         let payload = get_window_payload(this);
+        unsafe { match_display_rate(payload.window, payload.display_link) };
         if let Some((w, h)) = unsafe { payload.update_dimensions() } {
             if let Some(event_handler) = payload.context() {
                 event_handler.resize_event(w as _, h as _);
@@ -975,6 +977,32 @@ pub fn define_opengl_view_class() -> *const Class {
     decl.register()
 }
 
+// QuartzCore's CAFrameRateRange is passed by value.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FrameRateRange {
+    minimum: f32,
+    maximum: f32,
+    preferred: f32,
+}
+
+unsafe fn match_display_rate(window: ObjcId, link: ObjcId) {
+    if link.is_null() {
+        return;
+    }
+    let screen: ObjcId = msg_send![window, screen];
+    if screen.is_null() {
+        return;
+    }
+    let rate: i64 = msg_send![screen, maximumFramesPerSecond];
+    if rate > 0 {
+        let peak = rate as f32;
+        let range = FrameRateRange { minimum: peak, maximum: peak, preferred: peak };
+        let () = msg_send![link, setPreferredFrameRateRange:range];
+        eprintln!("Metal display target: {rate} Hz");
+    }
+}
+
 pub fn define_metal_view_class() -> *const Class {
     let superclass = class!(MTKView);
     let mut decl = ClassDecl::new("RenderViewClass", superclass).unwrap();
@@ -990,7 +1018,17 @@ pub fn define_metal_view_class() -> *const Class {
         }
     }
 
+    extern "C" fn display_tick(this: &Object, _: Sel, _: ObjcId) {
+        unsafe {
+            let () = msg_send![this, draw];
+        }
+    }
+
     unsafe {
+        decl.add_method(
+            sel!(displayTick:),
+            display_tick as extern "C" fn(&Object, Sel, ObjcId),
+        );
         decl.add_method(
             sel!(drawRect:),
             draw_rect as extern "C" fn(&Object, Sel, ObjcId),
@@ -1300,7 +1338,7 @@ unsafe fn perform_redraw(
     }
     unsafe {
         // reduce CPU usage hen window is in background
-        if display.occluded {
+        if display.occluded && display.display_link.is_null() {
             let now = Instant::now();
             let framerate = 60.0;
             let period = (1.0 / framerate * 1000.) as u64;
@@ -1340,6 +1378,7 @@ where
         view: std::ptr::null_mut(),
         window: std::ptr::null_mut(),
         gl_context: std::ptr::null_mut(),
+        display_link: nil,
 
         fullscreen: false,
         windowed: None,
@@ -1460,26 +1499,34 @@ where
 
     let () = msg_send![ns_app, finishLaunching];
 
-    // Found this here: https://github.com/kovidgoyal/kitty/issues/6341#issuecomment-1578348104
     let current_runloop = msg_send_![class!(NSRunLoop), currentRunLoop];
-    let timer = match conf.platform.apple_gfx_api {
-        AppleGfxApi::OpenGl => msg_send_![class!(NSTimer), timerWithTimeInterval:0.016 // ~60FPS
-                                                           target:view
-                                                           selector:sel!(setNeedsDisplayHack)
-                                                           userInfo:nil
-                                                           repeats:YES],
-        AppleGfxApi::Metal => msg_send_![class!(NSTimer), timerWithTimeInterval:0.016 // ~60FPS
-                                                          target:view
-                                                          selector:sel!(draw)
-                                                          userInfo:nil
-                                                          repeats:YES],
-    };
-    msg_send_![current_runloop, addTimer:timer forMode:NSEventTrackingRunLoopMode];
+    // On macOS 14+ the view's link follows its screen and runs during live resize.
+    // Keep just one source of draws, including while tracking the mouse.
+    if conf.platform.apple_gfx_api == AppleGfxApi::Metal && !conf.platform.blocking_event_loop {
+        let supports_link: bool = msg_send![view, respondsToSelector:sel!(displayLinkWithTarget:selector:)];
+        if supports_link {
+            display.display_link = msg_send![view, displayLinkWithTarget:view selector:sel!(displayTick:)];
+        }
+    }
+    let linked = !display.display_link.is_null();
+    if linked {
+        match_display_rate(window, display.display_link);
+        let () = msg_send![display.display_link, addToRunLoop:current_runloop forMode:NSRunLoopCommonModes];
+    } else {
+        // Legacy tracking mode workaround: https://github.com/kovidgoyal/kitty/issues/6341
+        let selector = match conf.platform.apple_gfx_api {
+            AppleGfxApi::OpenGl => sel!(setNeedsDisplayHack),
+            AppleGfxApi::Metal => sel!(draw),
+        };
+        let timer = msg_send_![class!(NSTimer), timerWithTimeInterval:0.016
+            target:view selector:selector userInfo:nil repeats:YES];
+        msg_send_![current_runloop, addTimer:timer forMode:NSEventTrackingRunLoopMode];
+    }
 
     // Basically reimplementing msg_send![ns_app, run] here
     let distant_future: ObjcId = msg_send![class!(NSDate), distantFuture];
     let distant_past: ObjcId = msg_send![class!(NSDate), distantPast];
-    let frame_pacer = if conf.platform.blocking_event_loop {
+    let frame_pacer = if linked || conf.platform.blocking_event_loop {
         None
     } else {
         FramePacer::new()
@@ -1501,6 +1548,21 @@ where
             if d.quit_requested || d.quit_ordered {
                 done = true;
             }
+        }
+
+        if linked {
+            // AppKit services the display link while waiting for input. Bound the
+            // wait so requests (including quit) are handled even with no events.
+            let pool: ObjcId = msg_send![class!(NSAutoreleasePool), new];
+            let until: ObjcId = msg_send![class!(NSDate), dateWithTimeIntervalSinceNow:0.016f64];
+            let event: ObjcId = msg_send![ns_app, nextEventMatchingMask:NSEventMask::NSAnyEventMask
+                untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
+            if event != nil {
+                display.generate_swallowed_key_events(event);
+                let () = msg_send![ns_app, sendEvent:event];
+            }
+            let () = msg_send![pool, drain];
+            continue;
         }
 
         let block_on_wait = conf.platform.blocking_event_loop && !display.update_requested;
@@ -1528,5 +1590,8 @@ where
             perform_redraw(&mut display, conf.platform.apple_gfx_api, false);
         }
 
+    }
+    if linked {
+        let () = msg_send![display.display_link, invalidate];
     }
 }

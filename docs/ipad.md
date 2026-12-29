@@ -79,6 +79,28 @@ targets, the local development fallback is to append `SMR_BUILD_STD=1 RUSTC_BOOT
 to the xcodebuild invocation. This opts into Cargo's unstable build-std for
 that invocation only.
 
+## Check ProMotion on a device
+
+The game requests the current screen’s maximum refresh rate on launch and
+when the scene becomes active. The display link pauses in the background
+and during import. A 120 Hz display gives the renderer about 8.33 ms per
+frame. Power settings, temperature and scene complexity can reduce that rate.
+
+To measure a Release build, set the launch environment variable
+`SMR_REFRESH_TEST=1` in Xcode on a physical iPad. Keep the game in the
+foreground and leave the camera still. The test requests 60 FPS first,
+then the screen maximum. Each pass skips 90 presentations and records
+361 Metal presentation timestamps in seconds, giving 360 frame intervals.
+The app then stays at the maximum and stops recording. Simulator builds
+skip this probe.
+
+Retrieve `Library/Caches/baseline.json` and `Library/Caches/peak.json` from
+the app container. Check the modification dates to avoid reading an earlier
+run. Each file includes the requested rate, drawable dimensions and the
+`presented` array. Divide 360 by the elapsed seconds from first to last
+timestamp for the average displayed FPS. Check consecutive intervals for
+missed refreshes. Unset the variable for normal launches.
+
 ## Verify a full touch session
 
 Install the app once, import the data and close the app. The simulator can

@@ -37,6 +37,15 @@ The Apple builds use native Metal by default. The startup log identifies
 the GPU. The macOS and iPadOS targets share the MSL sources in
 `crates/smr-game/shaders`. Linux and Windows keep their OpenGL paths.
 
+On macOS 14 and later, continuous Metal rendering follows the window’s
+display link, including during live resize. Move the window between screens
+and check that the logged display target follows the new screen’s maximum
+refresh rate. Older systems retain the Core Video fallback. To check frame
+pacing, add `--frames 600` to the screenshot command below. The summary
+measures time between game frames. A 120 Hz screen allows about 8.33 ms
+per frame. See [iPad timing](ipad.md#check-promotion-on-a-device) for
+on-device presentation measurements.
+
 This first version uses single-sample rendering, generates mipmaps from
 decoded DDS images and skips the optional OpenGL depth-resolve effects.
 The smoke scene runs without any game data. Tap or click to pause the train.

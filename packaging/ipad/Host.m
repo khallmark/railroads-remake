@@ -7,11 +7,57 @@ extern bool ipad_valid(const char *);
 extern void ipad_frame(void *, int, int, float);
 extern void ipad_touch(uint64_t, int, float, float);
 
+// Optional on-device A/B test. Use actual presentation times, since display
+// link callbacks include frames the compositor may not have shown.
 @interface RailView : MTKView
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *times;
+@property(nonatomic, weak) CADisplayLink *clock;
+@property(nonatomic) NSUInteger warmup;
+@property(nonatomic) BOOL measuringPeak;
 @end
 @implementation RailView
+- (void)matchScreen {
+    NSInteger peak = self.window.windowScene.screen.maximumFramesPerSecond;
+    if (peak <= 0) return;
+    NSInteger rate = self.times && !self.measuringPeak ? MIN(60, peak) : peak;
+    self.clock.preferredFrameRateRange = CAFrameRateRangeMake(rate, rate, rate);
+    self.preferredFramesPerSecond = rate;
+}
+- (void)sample:(CFTimeInterval)time {
+    if (!self.times || time <= 0) return;
+    if (self.warmup) {
+        self.warmup--;
+        return;
+    }
+    [self.times addObject:@(time)];
+    if (self.times.count < 361) return;
+    NSString *name = self.measuringPeak ? @"peak.json" : @"baseline.json";
+    NSURL *dir = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    NSDictionary *record = @{@"fps": @(self.preferredFramesPerSecond),
+                             @"width": @(self.drawableSize.width), @"height": @(self.drawableSize.height),
+                             @"presented": self.times};
+    NSData *json = [NSJSONSerialization dataWithJSONObject:record options:0 error:nil];
+    [json writeToURL:[dir URLByAppendingPathComponent:name] atomically:YES];
+    if (self.measuringPeak) {
+        self.times = nil;
+    } else {
+        self.measuringPeak = YES;
+        self.warmup = 90;
+        self.times = [NSMutableArray array];
+        [self matchScreen];
+    }
+}
 - (void)drawRect:(CGRect)rect {
-    if (!self.currentDrawable) return;
+    id<CAMetalDrawable> drawable = self.currentDrawable;
+    if (!drawable) return;
+#if !TARGET_OS_SIMULATOR
+    if (self.times && self.accessibilityIdentifier) {
+        [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
+            CFTimeInterval time = frame.presentedTime;
+            dispatch_async(dispatch_get_main_queue(), ^{ [self sample:time]; });
+        }];
+    }
+#endif
     CGSize size = self.drawableSize;
     ipad_frame((__bridge void *)self, (int)size.width, (int)size.height, self.contentScaleFactor);
 }
@@ -85,7 +131,14 @@ void ipad_status(const char *value) {
     }
     self.display = [CADisplayLink displayLinkWithTarget:self selector:@selector(draw:)];
     self.display.paused = YES;
-    self.display.preferredFramesPerSecond = 60;
+    self.game.clock = self.display;
+#if !TARGET_OS_SIMULATOR
+    if ([NSProcessInfo.processInfo.environment[@"SMR_REFRESH_TEST"] isEqualToString:@"1"]) {
+        self.game.times = [NSMutableArray array];
+        self.game.warmup = 90;
+    }
+#endif
+    [self.game matchScreen];
     [self.display addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 - (void)chooseFolder {
@@ -143,7 +196,10 @@ void ipad_status(const char *value) {
 - (void)draw:(CADisplayLink *)sender {
     [self.game draw];
 }
-- (void)sceneDidBecomeActive:(UIScene *)scene { self.display.paused = self.importButton != nil; }
+- (void)sceneDidBecomeActive:(UIScene *)scene {
+    [self.game matchScreen];
+    self.display.paused = self.importButton != nil;
+}
 - (void)sceneWillResignActive:(UIScene *)scene { self.display.paused = YES; ipad_touch(0, 4, 0, 0); }
 - (void)sceneDidDisconnect:(UIScene *)scene { [self.display invalidate]; [self.game removeFromSuperview]; }
 @end
