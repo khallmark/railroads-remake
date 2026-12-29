@@ -7,7 +7,7 @@ use smr_game::direct::Paint;
 pub struct Lens {
     scene: Option<RenderTarget>,
     shader: Option<Paint>,
-    previous: Option<Mat4>,
+    previous: Option<(Mat4, (u32, u32))>,
     failed: bool,
 }
 
@@ -88,6 +88,17 @@ fn resolve(scene: &RenderTarget, w: i32, h: i32, depth: bool) -> bool {
 }
 
 impl Lens {
+    // Motion-only frames can skip target allocation, so track the viewport independently.
+    fn previous_matrix(&mut self, matrix: Mat4, pixels: (u32, u32)) -> Mat4 {
+        match self.previous.replace((matrix, pixels)) {
+            Some((last, size)) if size == pixels => last,
+            _ => {
+                self.scene = None;
+                matrix
+            }
+        }
+    }
+
     pub fn draw(&mut self, o: &Options, camera: &Camera3D, sun: [f32; 3], clouds: &Texture2D, time: f32, dt: f32) {
         let (w, h) = screen::pixels();
         if !enabled(o) || self.failed || w == 0 || h == 0 {
@@ -96,11 +107,7 @@ impl Lens {
             return;
         }
         let matrix = camera.matrix();
-        if self.scene.as_ref().is_some_and(|s| s.texture.size() != vec2(w as f32, h as f32)) {
-            self.previous = None;
-            self.scene = None;
-        }
-        let last = self.previous.replace(matrix).unwrap_or(matrix);
+        let last = self.previous_matrix(matrix, (w, h));
         let depth = needs_depth(o, last != matrix);
         if !depth && !o.fxaa {
             return;
@@ -167,4 +174,18 @@ fn optional_pass_is_idle_by_default() {
     assert!(needs_depth(&o, true));
     o.fog = 0.2;
     assert!(needs_depth(&o, false));
+}
+
+#[test]
+fn motion_only_ignores_resize_then_detects_pan() {
+    let mut o = Options::default();
+    o.motion_blur = 0.5;
+    let mut lens = Lens::default();
+    let first = Mat4::perspective_rh_gl(1., 960. / 640., 1., 1000.);
+    let resized = Mat4::perspective_rh_gl(1., 1000. / 640., 1., 1000.);
+    let pan = resized * Mat4::from_translation(Vec3::X);
+    assert!(!needs_depth(&o, lens.previous_matrix(first, (960, 640)) != first));
+    assert!(lens.scene.is_none());
+    assert!(!needs_depth(&o, lens.previous_matrix(resized, (1000, 640)) != resized));
+    assert!(needs_depth(&o, lens.previous_matrix(pan, (1000, 640)) != pan));
 }
