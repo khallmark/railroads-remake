@@ -19,8 +19,9 @@ targets:
       GENERATE_INFOPLIST_FILE: NO
       LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
     postBuildScripts:
-      - name: Build Rust application and embed ANGLE
+      - name: Build Rust application with Metal
         path: build.sh
+        outputFiles: ["$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"]
         basedOnDependencyAnalysis: false
   TouchTests:
     type: bundle.ui-testing

@@ -84,7 +84,7 @@ fn resolve(scene: &RenderTarget, w: i32, h: i32) -> bool {
 impl Lens {
     pub fn draw(&mut self, o: &Options, camera: &Camera3D, sun: [f32; 3], clouds: &Texture2D, time: f32, dt: f32) {
         let (w, h) = screen::pixels();
-        if !enabled(o) || self.failed || w == 0 || h == 0 {
+        if cfg!(target_vendor = "apple") || !enabled(o) || self.failed || w == 0 || h == 0 {
             self.scene = None;
             self.previous = None;
             return;

@@ -27,7 +27,7 @@ pub struct MacosDisplay {
     window: ObjcId,
     view: ObjcId,
     gl_context: ObjcId,
-    angle: Option<super::angle::Surface>,
+
     fullscreen: bool,
     windowed: Option<(NSRect, u64, u64)>,
     occluded: bool,
@@ -244,10 +244,7 @@ impl MacosDisplay {
         if d.high_dpi {
             let dpi_scale: f64 = msg_send![self.window, backingScaleFactor];
             d.dpi_scale = dpi_scale as f32;
-            if self.angle.is_some() {
-                let layer: ObjcId = msg_send![self.view, layer];
-                let () = msg_send![layer, setContentsScale: dpi_scale];
-            }
+
         } else {
             let bounds: NSRect = msg_send![self.view, bounds];
             let backing_size: NSSize = msg_send![self.view, convertSizeToBacking: NSSize {width: bounds.size.width, height: bounds.size.height}];
@@ -986,11 +983,8 @@ pub fn define_metal_view_class() -> *const Class {
     extern "C" fn draw_rect(this: &Object, _sel: Sel, _: ObjcId) {
         let payload = get_window_payload(this);
         unsafe {
-            let current_runloop = msg_send_![class!(NSRunLoop), currentRunLoop];
-            let current_mode: ObjcId = msg_send![current_runloop, currentMode];
-            // Not checking name, assuming that this is NSEventTrackingRunLoopMode
-            // For metal backend this is nil during regular draw_rect calls
-            if current_mode != nil {
+            let drawable: ObjcId = msg_send![this, currentDrawable];
+            if !drawable.is_null() {
                 perform_redraw(payload, AppleGfxApi::Metal, true);
             }
         }
@@ -1018,9 +1012,8 @@ unsafe fn create_metal_view(_: &mut MacosDisplay, sample_count: i32, _: bool) ->
     let mtl_device_obj = MTLCreateSystemDefaultDevice();
     let view_class = define_metal_view_class();
     let view: ObjcId = msg_send![view_class, alloc];
-    let view: ObjcId = msg_send![view, init];
-
-    let () = msg_send![view, setDevice: mtl_device_obj];
+    let view: ObjcId = msg_send![view, initWithFrame: NSRect::new(0.,0.,1.,1.) device:mtl_device_obj];
+    let () = msg_send![view, setFramebufferOnly:false];
     let () = msg_send![view, setColorPixelFormat: MTLPixelFormat::BGRA8Unorm];
     let () = msg_send![
         view,
@@ -1277,6 +1270,11 @@ unsafe fn perform_redraw(
     apple_gfx_api: AppleGfxApi,
     in_draw_rect: bool,
 ) {
+    // A Metal draw starts and ends inside MTKView's callback. Never tick both here and in drawRect.
+    if apple_gfx_api == AppleGfxApi::Metal && !in_draw_rect {
+        msg_send_!(display.view, draw);
+        return;
+    }
     if display.event_handler.is_none() {
         let f = display.f.take().unwrap();
         display.event_handler = Some(f());
@@ -1318,17 +1316,9 @@ unsafe fn perform_redraw(
         }
         match apple_gfx_api {
             AppleGfxApi::OpenGl => {
-                if let Some(angle) = &display.angle {
-                    angle.present();
-                } else {
-                    msg_send_!(display.gl_context, flushBuffer);
-                }
+                msg_send_!(display.gl_context, flushBuffer);
             }
-            AppleGfxApi::Metal => {
-                if !in_draw_rect {
-                    msg_send_!(display.view, draw);
-                }
-            }
+            AppleGfxApi::Metal => {}
         };
     }
 }
@@ -1350,7 +1340,7 @@ where
         view: std::ptr::null_mut(),
         window: std::ptr::null_mut(),
         gl_context: std::ptr::null_mut(),
-        angle: None,
+
         fullscreen: false,
         windowed: None,
         occluded: false,
@@ -1421,14 +1411,7 @@ where
     //let () = msg_send![window, setReleasedWhenClosed: NO];
     let () = msg_send![window, setTitle: title];
 
-    let angle_dir = std::env::var_os("SMR_ANGLE_DIR");
     let view = match conf.platform.apple_gfx_api {
-        AppleGfxApi::OpenGl if angle_dir.is_some() => {
-            let view: ObjcId = msg_send![define_opengl_view_class(), alloc];
-            let view: ObjcId = msg_send![view, init];
-            let () = msg_send![view, setWantsLayer: YES];
-            view
-        }
         AppleGfxApi::OpenGl => create_opengl_view(&mut display, conf.sample_count, conf.high_dpi),
         AppleGfxApi::Metal => create_metal_view(&mut display, conf.sample_count, conf.high_dpi),
     };
@@ -1447,7 +1430,7 @@ where
     display.view = view;
 
     // cannot place it to create_opengl_view, because it should be called after setContentView
-    if conf.platform.apple_gfx_api == AppleGfxApi::OpenGl && angle_dir.is_none() {
+    if conf.platform.apple_gfx_api == AppleGfxApi::OpenGl {
         msg_send_![display.gl_context, setView:view];
         msg_send_![display.gl_context, makeCurrentContext];
 
@@ -1459,14 +1442,6 @@ where
     }
 
     let () = msg_send![window, setContentView: view];
-    if let (AppleGfxApi::OpenGl, Some(dir)) = (conf.platform.apple_gfx_api, angle_dir) {
-        let layer: ObjcId = msg_send![view, layer];
-        let scale: f64 = msg_send![window, backingScaleFactor];
-        let () = msg_send![layer, setContentsScale: scale];
-        display.angle = Some(super::angle::Surface::new(
-            dir.as_ref(), layer.cast(), conf.sample_count, conf.platform.swap_interval.unwrap_or(1),
-        ));
-    }
     let () = msg_send![window, makeFirstResponder: view];
 
     let _ = display.update_dimensions();

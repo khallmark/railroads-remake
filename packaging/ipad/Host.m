@@ -1,16 +1,20 @@
 #import <UIKit/UIKit.h>
-#import <Metal/Metal.h>
+#import <MetalKit/MetalKit.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 extern bool ipad_valid(const char *);
-extern void ipad_frame(void *, const char *, int, int, float);
+extern void ipad_frame(void *, int, int, float);
 extern void ipad_touch(uint64_t, int, float, float);
 
-@interface RailView : UIView
+@interface RailView : MTKView
 @end
 @implementation RailView
-+ (Class)layerClass { return CAMetalLayer.class; }
+- (void)drawRect:(CGRect)rect {
+    if (!self.currentDrawable) return;
+    CGSize size = self.drawableSize;
+    ipad_frame((__bridge void *)self, (int)size.width, (int)size.height, self.contentScaleFactor);
+}
 - (void)forward:(NSSet<UITouch *> *)changed {
     for (UITouch *t in changed) {
         CGPoint p = [t locationInView:self];
@@ -24,7 +28,7 @@ extern void ipad_touch(uint64_t, int, float, float);
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event { [self forward:touches]; }
 @end
 
-// A scene may reconnect in the same process. ANGLE still owns the original layer.
+// A scene may reconnect in the same process. The renderer still owns the original layer.
 static RailView *activeView;
 
 void ipad_status(const char *value) {
@@ -45,7 +49,11 @@ void ipad_status(const char *value) {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     UIViewController *root = [UIViewController new];
     self.window.rootViewController = root;
-    self.game = activeView ?: [RailView new];
+    self.game = activeView ?: [[RailView alloc] initWithFrame:CGRectZero device:MTLCreateSystemDefaultDevice()];
+    self.game.paused = YES;
+    self.game.enableSetNeedsDisplay = NO;
+    self.game.depthStencilPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    self.game.framebufferOnly = NO;
     activeView = self.game;
     self.game.isAccessibilityElement = YES;
     self.game.accessibilityLabel = @"Railroad map";
@@ -62,7 +70,7 @@ void ipad_status(const char *value) {
     [self.window makeKeyAndVisible];
     NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
     self.data = [documents URLByAppendingPathComponent:@"SMRailroadsData" isDirectory:YES];
-    if (!ipad_valid(self.data.fileSystemRepresentation)) {
+    if (![NSProcessInfo.processInfo.arguments containsObject:@"--metal-smoke"] && !ipad_valid(self.data.fileSystemRepresentation)) {
         root.view.backgroundColor = UIColor.systemBackgroundColor;
         self.importButton = [UIButton buttonWithConfiguration:UIButtonConfiguration.filledButtonConfiguration primaryAction:nil];
         [self.importButton setTitle:@"Import game data from Files" forState:UIControlStateNormal];
@@ -133,13 +141,7 @@ void ipad_status(const char *value) {
 }
 
 - (void)draw:(CADisplayLink *)sender {
-    CAMetalLayer *layer = (CAMetalLayer *)self.game.layer;
-    CGFloat scale = self.game.contentScaleFactor;
-    CGSize points = self.game.bounds.size;
-    CGSize size = CGSizeMake(round(points.width * scale), round(points.height * scale));
-    if (!CGSizeEqualToSize(layer.drawableSize, size)) layer.drawableSize = size;
-    ipad_frame((__bridge void *)layer, NSBundle.mainBundle.privateFrameworksPath.fileSystemRepresentation,
-               (int)size.width, (int)size.height, scale);
+    [self.game draw];
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene { self.display.paused = self.importButton != nil; }
 - (void)sceneWillResignActive:(UIScene *)scene { self.display.paused = YES; ipad_touch(0, 4, 0, 0); }

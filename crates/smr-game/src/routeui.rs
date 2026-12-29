@@ -490,7 +490,13 @@ fn draw_map(game: &Game, d: &BuyDialog, tex: &mut ui::UiTex, map: Option<&Textur
         tile(&t, Rect::new(0.0, 0.0, t.width(), t.height()), Rect::new(0.0, 0.0, frame().w, screen_height()), WHITE);
     }
     if let Some(t) = map {
-        draw_texture_ex(t, r.x, r.y, WHITE, DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), flip_y: true, ..Default::default() });
+        draw_texture_ex(
+            t,
+            r.x,
+            r.y,
+            WHITE,
+            DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), flip_y: !cfg!(target_vendor = "apple"), ..Default::default() },
+        );
     }
     // the track is part of the picture of the ground; without one it is drawn here
     if map.is_none() {
@@ -1026,7 +1032,11 @@ fn draw_picker(
             0.0,
             0.0,
             WHITE,
-            DrawTextureParams { dest_size: Some(vec2(screen_width(), screen_height())), flip_y: true, ..Default::default() },
+            DrawTextureParams {
+                dest_size: Some(vec2(screen_width(), screen_height())),
+                flip_y: !cfg!(target_vendor = "apple"),
+                ..Default::default()
+            },
         ),
         None => draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::from_rgba(22, 20, 18, 255)),
     }

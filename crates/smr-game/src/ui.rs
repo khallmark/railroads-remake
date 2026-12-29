@@ -395,7 +395,13 @@ pub fn draw_minimap(
     let at = |p: [f32; 2]| vec2(r.x + (p[0] / half + 1.0) * 0.5 * r.w, r.y + (1.0 - p[1] / half) * 0.5 * r.h);
     // track shows only as far as the picture itself shows it
     if let Some(t) = ground {
-        draw_texture_ex(t, r.x, r.y, WHITE, DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), flip_y: true, ..Default::default() });
+        draw_texture_ex(
+            t,
+            r.x,
+            r.y,
+            WHITE,
+            DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), flip_y: !cfg!(target_vendor = "apple"), ..Default::default() },
+        );
     }
     // the player's own stations
     for s in (0..game.net.stations.len()).filter(|&s| game.net.stations[s].owner == 0) {
@@ -824,7 +830,7 @@ fn lighten(draw: impl FnOnce()) {
     const VERT: &str = "#version 100\nattribute vec3 position; attribute vec2 texcoord; varying vec2 uv; uniform mat4 Model; uniform mat4 Projection;\nvoid main() { gl_Position = Projection * Model * vec4(position, 1.0); uv = texcoord; }";
     const FRAG: &str = "#version 100\nprecision mediump float; varying vec2 uv; uniform sampler2D Texture;\nvoid main() { gl_FragColor = vec4(texture2D(Texture, uv).rgb, 0.0); }";
     thread_local!(static ADD: Option<Material> = load_material(
-        ShaderSource::Glsl { vertex: VERT, fragment: FRAG },
+        if cfg!(target_vendor="apple"){ShaderSource::Msl{program:concat!(include_str!("../shaders/common.metal"),include_str!("../shaders/quad.metal"))}}else{ShaderSource::Glsl { vertex: VERT, fragment: FRAG }},
         MaterialParams {
             pipeline_params: PipelineParams { color_blend: Some(BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::One)), ..Default::default() },
             ..Default::default()

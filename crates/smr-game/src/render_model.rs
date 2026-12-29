@@ -586,11 +586,18 @@ struct InstUniforms {
     chosen: f32,
 }
 
+// The Metal shader reads these rows as a packed array of floats.
+#[cfg(target_vendor = "apple")]
+const _: () = {
+    assert!(std::mem::offset_of!(InstUniforms, weights) == 19 * size_of::<f32>());
+    assert!(std::mem::offset_of!(InstUniforms, chosen) == 28 * size_of::<f32>());
+};
+
 struct InstDraw {
     mesh: Mesh,
     /// Of fewer corners, to be seen from far out.
     far: Option<Mesh>,
-    pictures: [u32; 9],
+    pictures: [crate::direct::Picture; 9],
     group: usize,
     weights: [f32; 4],
 }

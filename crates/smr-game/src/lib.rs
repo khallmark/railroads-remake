@@ -15,6 +15,7 @@ mod curve;
 pub mod dds;
 pub mod decor;
 pub mod depots;
+#[cfg_attr(target_vendor = "apple", path = "direct_metal.rs")]
 pub mod direct;
 pub mod draws;
 pub mod earthworks;

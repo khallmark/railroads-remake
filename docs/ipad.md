@@ -1,8 +1,8 @@
 # Play Extended on iPad
 
 This is a landscape, single-window development build for arm64 iPads. The UIKit
-host gives the Metal renderer a CAMetalLayer. The game uses the same ANGLE ES 3
-surface, Rust simulation and JSON save format as the Metal branch on macOS.
+host drives an MTKView. Both Apple platforms use the same Metal shaders,
+Rust simulation and JSON save format.
 The iPad app contains no game data. Use the files from your own installation.
 
 ## First run
@@ -55,18 +55,9 @@ xcodegen generate --spec packaging/ipad/project.yml
 open packaging/ipad/Railroads.xcodeproj
 ```
 
-Supply libEGL.xcframework and libGLESv2.xcframework built with ANGLE's Metal
-backend. Set the Xcode build setting `SMR_ANGLE_XCFRAMEWORKS` to their parent
-directory. The expected slices are `ios-arm64` and `ios-arm64_x86_64-simulator`.
-The simulator and unsigned device builds here used prebuilt frameworks from
-[ANGLESwiftUI at 3a8cd23](https://github.com/levinli303/ANGLESwiftUI/tree/3a8cd236db963e294474ac996827835e0ab97b6d).
-To reproduce that local dependency in the default location, run the following
-in a fresh checkout. The build itself never downloads frameworks.
-
-```sh
-git clone https://github.com/levinli303/ANGLESwiftUI.git target/ANGLESwiftUI
-git -C target/ANGLESwiftUI checkout --detach 3a8cd236db963e294474ac996827835e0ab97b6d
-```
+Xcode links Metal and MetalKit from the SDK. The game compiles its embedded
+Metal Shading Language sources on the device. The optional launch argument
+`--metal-smoke` exercises a textured train and touch input without a scenario.
 
 Select the Railroads scheme and an iPad destination. For hardware, configure
 your signing team and a unique bundle identifier. The deployment target is

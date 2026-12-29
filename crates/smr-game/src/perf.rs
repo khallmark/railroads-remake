@@ -225,6 +225,9 @@ mod clock {
 
     pub fn card(_: usize, _: usize, _: impl FnMut(usize, usize, f64)) {
         // SAFETY: render thread.
-        unsafe { macroquad::miniquad::gl::glFinish() };
+        #[cfg(not(target_vendor = "apple"))]
+        unsafe {
+            macroquad::miniquad::gl::glFinish()
+        };
     }
 }

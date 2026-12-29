@@ -90,7 +90,20 @@ fn asked_size() -> Option<(u32, u32)> {
     Some((w.parse().ok()?, h.parse().ok()?))
 }
 
+#[cfg(target_vendor = "apple")]
+mod metal_smoke;
+
 fn conf() -> macroquad::conf::Conf {
+    #[cfg(target_vendor = "apple")]
+    if std::env::args().any(|arg| arg == "--metal-smoke") {
+        let mut cfg = macroquad::conf::Conf::default();
+        cfg.miniquad_conf.platform.apple_gfx_api = macroquad::miniquad::conf::AppleGfxApi::Metal;
+        cfg.miniquad_conf.high_dpi = true;
+        cfg.miniquad_conf.window_title = "Railroads • Metal".into();
+        cfg.miniquad_conf.window_width = 1040;
+        cfg.miniquad_conf.window_height = 720;
+        return cfg;
+    }
     monkey::start();
     let opts = options::Options::load();
     let (window_width, window_height) = asked_size().unwrap_or_else(|| screen::fitting(opts.window, screen::size()));
@@ -100,14 +113,19 @@ fn conf() -> macroquad::conf::Conf {
             window_width: window_width as i32,
             window_height: window_height as i32,
             high_dpi: true,
-            sample_count: opts.samples.max(1),
+            sample_count: if cfg!(target_vendor = "apple") { 1 } else { opts.samples.max(1) },
             window_resizable: true,
             icon: Some(macroquad::miniquad::conf::Icon {
                 small: *include_bytes!("../icon/16.rgba"),
                 medium: *include_bytes!("../icon/32.rgba"),
                 big: *include_bytes!("../icon/64.rgba"),
             }),
-            platform: macroquad::miniquad::conf::Platform { swap_interval: pace::SWAP_INTERVAL, ..Default::default() },
+            platform: macroquad::miniquad::conf::Platform {
+                #[cfg(target_vendor = "apple")]
+                apple_gfx_api: macroquad::miniquad::conf::AppleGfxApi::Metal,
+                swap_interval: pace::SWAP_INTERVAL,
+                ..Default::default()
+            },
             ..Default::default()
         },
         // the most one shape may have. Every part of the screen drawn on its own gets buffers of
@@ -791,6 +809,10 @@ fn train_meshes(t: &Train, net: &smr_game::network::Network, out: &mut Vec<Mesh>
 
 #[macroquad::main(conf)]
 async fn main() {
+    #[cfg(target_vendor = "apple")]
+    if std::env::args().any(|arg| arg == "--metal-smoke") {
+        return metal_smoke::run().await;
+    }
     #[cfg(target_os = "ios")]
     ipad::start();
     #[cfg(windows)]
@@ -5466,7 +5488,16 @@ fn autosave_path() -> std::path::PathBuf {
 
 /// A picture of the window's inside. What was drawn there half through is not so in it.
 fn screen_picture() -> Image {
+    #[cfg(not(target_vendor = "apple"))]
     let mut picture = get_screen_data();
+    #[cfg(target_vendor = "apple")]
+    let mut picture = {
+        // SAFETY: render thread, flush all queued batches before the readback.
+        let mut gl = unsafe { get_internal_gl() };
+        gl.flush();
+        let (width, height, bytes) = gl.quad_context.capture_rgba();
+        Image { width: width as _, height: height as _, bytes }
+    };
     picture.bytes.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
     picture
 }
@@ -5904,9 +5935,13 @@ fn draw_feature(game: &Game, e: usize, time: f32, models: Option<&mut Models>, t
     let eng = &game.world.engines[e];
     let (w, h) = (screen_width(), screen_height());
     match models.and_then(|m| m.roundhouse_view(eng, time)) {
-        Some(v) => {
-            draw_texture_ex(&v, 0.0, 0.0, WHITE, DrawTextureParams { dest_size: Some(vec2(w, h)), flip_y: true, ..Default::default() })
-        }
+        Some(v) => draw_texture_ex(
+            &v,
+            0.0,
+            0.0,
+            WHITE,
+            DrawTextureParams { dest_size: Some(vec2(w, h)), flip_y: !cfg!(target_vendor = "apple"), ..Default::default() },
+        ),
         None => draw_rectangle(0.0, 0.0, w, h, Color::from_rgba(24, 20, 16, 255)),
     }
     let maker = if eng.manufacturer.is_empty() { eng.name.clone() } else { eng.manufacturer.clone() };
@@ -6275,8 +6310,8 @@ fn draw_customize(game: &Game, c: &Customize, mouse: Vec2, tex: &mut ui::UiTex, 
             WHITE,
             DrawTextureParams {
                 dest_size: Some(vec2(view.w, view.h)),
-                source: Some(Rect::new(0.0, h - top - rows, w, rows)),
-                flip_y: true,
+                source: Some(Rect::new(0.0, if cfg!(target_vendor = "apple") { top } else { h - top - rows }, w, rows)),
+                flip_y: !cfg!(target_vendor = "apple"),
                 ..Default::default()
             },
         );

@@ -115,7 +115,11 @@ impl Mosaic {
 pub fn scene_picture(w: u32, h: u32, samples: i32) -> RenderTarget {
     use macroquad::miniquad::{RawId, gl::*};
     const GL_TEXTURE_BINDING_2D: u32 = 0x8069;
-    let to = render_target_ex(w, h, RenderTargetParams { depth: true, sample_count: samples.max(1) });
+    let samples = if cfg!(target_vendor = "apple") { 1 } else { samples.max(1) };
+    let to = render_target_ex(w, h, RenderTargetParams { depth: true, sample_count: samples });
+    if cfg!(target_vendor = "apple") {
+        return to;
+    }
     let (w, h) = (w as i32, h as i32);
     let depth = to.render_pass.depth_texture.as_ref().map(Texture2D::raw_miniquad_id);
     // SAFETY: render thread; nothing is in the depth buffer yet. With samples it was made last and is

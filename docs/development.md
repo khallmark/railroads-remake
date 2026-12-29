@@ -23,26 +23,18 @@ Fixes go to `main`, new features to `next`. Pull requests must not contain files
 
 ## Metal on macOS
 
-Extended can run the same terrain, models, post-processing and scaled interface through ANGLE's Metal backend.
-The game issues OpenGL ES 3 calls and ANGLE translates them and the shaders to Metal at runtime. Apple OpenGL
-remains the default.
+The Apple builds use native Metal by default. The startup log identifies
+the GPU. The macOS and iPadOS targets share the MSL sources in
+`crates/smr-game/shaders`. Linux and Windows keep their OpenGL paths.
 
-Use matching `libEGL.dylib` and `libGLESv2.dylib` from a trusted Metal-enabled ANGLE build for the architecture
-of the running game. The libraries are loaded as executable code. They are not included in the macOS package.
-Set the absolute directory for one launch.
-
-```sh
-SMR_ANGLE_DIR=/absolute/path/to/angle cargo run --release -p smr-game
-```
-
-The startup log should identify `ANGLE Metal Renderer` and the GPU. An explicit Metal request fails at startup
-if the libraries or required device capabilities are missing. Unset `SMR_ANGLE_DIR` to return to Apple OpenGL.
-A saved multisample count above the GPU's limit is reduced for the session.
-
-For a smoke test with installed game data, enable the desired effects in Options, then run
+This first version uses single-sample rendering, generates mipmaps from
+decoded DDS images and skips the optional OpenGL depth-resolve effects.
+The smoke scene runs without any game data. Tap or click to pause the train.
+The screenshot command needs a local game installation.
 
 ```sh
-SMR_ANGLE_DIR=/absolute/path/to/angle cargo run --release -p smr-game -- --screenshot /tmp/metal.png
+cargo run --release -p smr-game -- --metal-smoke --exit-after-smoke
+cargo run --release -p smr-game -- --scenario US_East --screenshot /tmp/metal.png
 cargo test --manifest-path vendor/miniquad/Cargo.toml --lib
 ```
 

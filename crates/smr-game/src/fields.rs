@@ -156,6 +156,13 @@ struct Uniforms {
     least: f32,
 }
 
+// The Metal shader reads these rows as a packed array of floats.
+#[cfg(target_vendor = "apple")]
+const _: () = {
+    assert!(std::mem::offset_of!(Uniforms, right) == 32 * size_of::<f32>());
+    assert!(std::mem::offset_of!(Uniforms, least) == 39 * size_of::<f32>());
+};
+
 /// The shader, and its pipelines for the solid stalks and for their soft edges.
 fn pipelines(ctx: &mut dyn mq::RenderingBackend) -> Result<(mq::ShaderId, [mq::Pipeline; 2])> {
     let fs = [crate::light::FS_HEAD, FS].concat();
@@ -171,7 +178,16 @@ fn pipelines(ctx: &mut dyn mq::RenderingBackend) -> Result<(mq::ShaderId, [mq::P
         images: ["Grain", "Shadow"].map(String::from).to_vec(),
         uniforms: mq::UniformBlockLayout { uniforms: uniforms.map(|(name, kind)| mq::UniformDesc::new(name, kind)).to_vec() },
     };
-    let shader = ctx.new_shader(mq::ShaderSource::Glsl { vertex: VS, fragment: &fs }, meta).map_err(|e| anyhow!("grain: {e:?}"))?;
+    let shader = ctx
+        .new_shader(
+            if cfg!(target_vendor = "apple") {
+                mq::ShaderSource::Msl { program: concat!(include_str!("../shaders/common.metal"), include_str!("../shaders/fields.metal")) }
+            } else {
+                mq::ShaderSource::Glsl { vertex: VS, fragment: &fs }
+            },
+            meta,
+        )
+        .map_err(|e| anyhow!("grain: {e:?}"))?;
     let mut pipeline = |params| {
         ctx.new_pipeline(
             &[mq::BufferLayout::default(), mq::BufferLayout { step_func: mq::VertexStep::PerInstance, ..Default::default() }],
@@ -188,7 +204,7 @@ fn pipelines(ctx: &mut dyn mq::RenderingBackend) -> Result<(mq::ShaderId, [mq::P
         pipeline(mq::PipelineParams { depth_test: mq::Comparison::LessOrEqual, depth_write: true, ..Default::default() }),
         pipeline(mq::PipelineParams {
             depth_test: mq::Comparison::Less,
-            depth_write: true,
+            depth_write: false,
             color_blend: Some(over(mq::BlendFactor::Value(mq::BlendValue::SourceAlpha))),
             alpha_blend: Some(over(mq::BlendFactor::One)),
             ..Default::default()
@@ -303,11 +319,7 @@ impl Fields {
                 ctx.apply_bindings(&bindings);
                 uniforms.least = least;
                 ctx.apply_uniforms(mq::UniformsSource::table(&uniforms));
-                // SAFETY: render thread; soft edges hide nothing behind them, and the mask is put
-                // back at once.
-                unsafe { mq::gl::glDepthMask((least > 1.0) as u8) };
                 ctx.draw(0, 6, l.count);
-                unsafe { mq::gl::glDepthMask(1) };
             }
         }
         ctx.end_render_pass();

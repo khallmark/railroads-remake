@@ -340,6 +340,9 @@ pub fn fill(full: bool, window: (u32, u32), percent: u16) {
 
 /// One of the card's numbers.
 pub fn card_number(which: u32) -> i32 {
+    if cfg!(target_vendor = "apple") {
+        return 1;
+    }
     let mut n = 0;
     // SAFETY: render thread; writes one number
     unsafe { gl::glGetIntegerv(which, &mut n) };
@@ -348,6 +351,9 @@ pub fn card_number(which: u32) -> i32 {
 
 /// The graphics card and the version of its driver.
 pub fn card() -> (String, String) {
+    if cfg!(target_vendor = "apple") {
+        return ("Apple GPU".into(), "Metal".into());
+    }
     const GL_RENDERER: u32 = 0x1F01;
     let read = |what| {
         // SAFETY: render thread; the driver's own string, which stays
@@ -358,14 +364,6 @@ pub fn card() -> (String, String) {
 }
 
 fn card_details(renderer: String, version: &str) -> (String, String) {
-    // ANGLE wraps the GPU name in vendor and OS build information that
-    // overflows the Graphics panel. The full renderer stays in the startup log.
-    if let Some((_, details)) = renderer.split_once("ANGLE Metal Renderer: ") {
-        let gpu = details.split(',').next().unwrap_or_default().trim_end_matches(')');
-        let angle = version.split_once("ANGLE ").and_then(|(_, v)| v.split_whitespace().next());
-        let driver = angle.map_or_else(|| "ANGLE".into(), |v| format!("ANGLE {}", v.trim_end_matches([')', ','])));
-        return (format!("{gpu} (Metal)"), driver);
-    }
     (renderer, driver(version))
 }
 
@@ -379,12 +377,7 @@ mod tests {
     use super::fitting;
 
     #[test]
-    fn angle_metal_fits_the_graphics_panel() {
-        let card = "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Max, Version 27.4 (Build 26D5036g))";
-        assert_eq!(
-            super::card_details(card.into(), "OpenGL ES 3.0 (ANGLE 2.1 git hash: abc)"),
-            ("Apple M2 Max (Metal)".into(), "ANGLE 2.1".into())
-        );
+    fn graphics_panel_reports_the_driver_version() {
         assert_eq!(super::card_details("Apple M2 Max".into(), "4.1 Metal - 88"), ("Apple M2 Max".into(), "88".into()));
     }
 

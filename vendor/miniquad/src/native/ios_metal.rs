@@ -1,15 +1,11 @@
 //! Single-window UIKit host. UIKit calls these functions on its main thread.
-//! Keep Miniquad's GL backend so the existing ES shaders and depth passes use ANGLE.
-use super::{angle::Surface, Clipboard, NativeDisplayData, Request};
+//! UIKit calls draw on a paused MTKView from one display link.
+use super::{Clipboard, NativeDisplayData, Request};
 use crate::{
     conf::Conf,
     event::{EventHandler, TouchPhase},
 };
-use std::{
-    cell::RefCell,
-    ffi::{c_char, c_void, CStr},
-    sync::mpsc,
-};
+use std::{cell::RefCell, ffi::c_void, sync::mpsc};
 
 struct Empty;
 impl Clipboard for Empty {
@@ -22,7 +18,6 @@ impl Clipboard for Empty {
 type Factory = Box<dyn FnOnce() -> Box<dyn EventHandler>>;
 struct Window {
     handler: Box<dyn EventHandler>,
-    surface: Surface,
     requests: mpsc::Receiver<Request>,
 }
 
@@ -44,8 +39,7 @@ where
 }
 
 #[no_mangle]
-unsafe extern "C" fn ipad_frame(layer: *mut c_void, frameworks: *const c_char, width: i32, height: i32, scale: f32) {
-    use std::os::unix::ffi::OsStrExt;
+unsafe extern "C" fn ipad_frame(view: *mut c_void, width: i32, height: i32, scale: f32) {
     if width <= 0 || height <= 0 {
         return;
     }
@@ -54,14 +48,14 @@ unsafe extern "C" fn ipad_frame(layer: *mut c_void, frameworks: *const c_char, w
         let window = slot.get_or_insert_with(|| {
             let (sender, requests) = mpsc::channel();
             crate::set_display(NativeDisplayData {
+                gfx_api: crate::conf::AppleGfxApi::Metal,
+                view: view.cast(),
                 high_dpi: true,
                 dpi_scale: scale,
                 ..NativeDisplayData::new(width, height, sender, Box::new(Empty))
             });
-            let path = std::ffi::OsStr::from_bytes(CStr::from_ptr(frameworks).to_bytes());
-            let surface = Surface::new(path.as_ref(), layer, 1, 1);
             let factory = START.with(|slot| slot.take().unwrap());
-            Window { handler: factory(), surface, requests }
+            Window { handler: factory(), requests }
         });
         let resized = {
             let mut d = crate::native_display().lock().unwrap();
@@ -77,7 +71,6 @@ unsafe extern "C" fn ipad_frame(layer: *mut c_void, frameworks: *const c_char, w
         while window.requests.try_recv().is_ok() {}
         window.handler.update();
         window.handler.draw();
-        window.surface.present();
     });
 }
 
