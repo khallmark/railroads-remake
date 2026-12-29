@@ -25,6 +25,15 @@ impl Default for Sight {
 }
 
 impl Sight {
+    pub fn resolution(&mut self, quality: usize) {
+        let side = 512 << quality.min(2);
+        if self.picture.width() as u32 != side {
+            let to = scene_picture(side, side, 1);
+            to.texture.set_filter(FilterMode::Linear);
+            *self = Self { picture: to.texture.clone(), to, view: NOWHERE };
+        }
+    }
+
     /// Draw anew what water at `level` mirrors for a camera that sees by `view_proj`; `what` is told
     /// the mirrored view.
     pub fn over(&mut self, view_proj: Mat4, level: f32, what: impl FnOnce(Mat4)) {

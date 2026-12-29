@@ -1248,6 +1248,10 @@ pub trait RenderingBackend {
     }
     /// For depth-only render pass returns empty slice.
     fn render_pass_color_attachments(&self, render_pass: RenderPass) -> &[TextureId];
+    /// Borrow the depth attachment. It stays owned by the render pass.
+    fn render_pass_depth_attachment(&self, _render_pass: RenderPass) -> Option<TextureId> {
+        None
+    }
     fn delete_render_pass(&mut self, render_pass: RenderPass);
     fn new_pipeline(
         &mut self,
