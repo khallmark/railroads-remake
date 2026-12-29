@@ -2307,6 +2307,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                 }
                 // its key closes the hall even over an engine that can not pull the route's cars
                 let taken = is_key_pressed(keys::SELECT);
+                // The menu must not handle a picker shortcut after the hall closes.
+                own_esc |= keyed || taken;
                 if let Some(s) = sfx.as_mut().filter(|_| taken) {
                     s.play("AS2D_BUTTONCLICK");
                 }
