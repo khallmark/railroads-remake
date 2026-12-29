@@ -873,7 +873,7 @@ impl Game {
     /// People on the platform of a city's station, and how many of them fill a car: all there is room for when the town has as many as it can hold.
     pub fn people(&self, s: usize) -> (usize, usize) {
         let st = &self.net.stations[s];
-        let good = self.world.goods.iter().position(|g| g.name == "Passengers");
+        let good = self.world.goods.iter().position(|g| g.is_passenger());
         let (Serves::City(c), Some(good)) = (st.serves, good) else { return (0, 0) };
         let town = &self.producers[c];
         let holds: f32 = town.recipes.iter().filter(|r| r.output == Some(good)).map(|r| r.max).sum();

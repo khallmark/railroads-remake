@@ -337,6 +337,13 @@ impl Pictures {
     }
 }
 
+impl Good {
+    /// The passenger car carries Elves on the holiday map.
+    pub fn is_passenger(&self) -> bool {
+        self.class == 1
+    }
+}
+
 /// A train car type (RRT_TrainCars.xml).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CarType {
@@ -1139,6 +1146,8 @@ mod tests {
         let w = World::load_scenario(&install, "Santa").unwrap();
         assert!(w.cities.iter().any(|c| c.name == "Santa's Workshop"));
         assert!(w.goods.iter().any(|g| g.name == "Toy Soldiers"));
+        assert!(w.goods.iter().any(|g| g.name == "Elves" && g.is_passenger()));
+        assert!(w.goods.iter().any(|g| g.name == "Mail" && !g.is_passenger()));
         assert!(w.industry_types.iter().any(|i| i.kfm.eq_ignore_ascii_case("CookieFactory.kfm")));
         assert!(w.engines[..w.own_engines].iter().any(|e| e.title.contains("Holiday Special")));
         assert!(crate::files::map(&install).is_none());
@@ -1209,6 +1218,8 @@ mod tests {
         }
         for folder in ["France", "UK", "Germany", "US_East"] {
             let w = World::load_scenario(&install, folder).unwrap();
+            assert!(w.goods.iter().any(|g| g.name == "Passengers" && g.is_passenger()));
+            assert!(w.goods.iter().any(|g| g.name == "Mail" && !g.is_passenger()));
             for (n, class) in [("Mail", 0), ("Passengers", 1), ("Food", 2), ("Wool", 2), ("Grain", 3), ("Nitrates", 3), ("Coal", 4)] {
                 assert!(w.goods.iter().find(|g| g.name == n).is_none_or(|g| g.class == class), "{folder}: {n}");
             }
