@@ -253,7 +253,7 @@ pub struct World {
     /// Year of the oldest engine of the game, whatever the map: prices and
     /// production count their years from it.
     pub first_year: u32,
-    /// Scenario goods (RRT_Goods.xml): Passengers 0, Mail 1, then freight.
+    /// Goods in RRT_Goods.xml order. Santa carries Elves in the passenger car.
     pub goods: Vec<Good>,
     /// Scenario car types, one per good they carry.
     pub car_types: Vec<CarType>,
@@ -441,9 +441,8 @@ fn load_ages(install: &Path, scenario: Option<&Path>) -> Vec<Age> {
     years.tree.named("Era").filter_map(age).collect()
 }
 
-/// Scenario goods: Passengers and Mail (some players' maps do without one of them) and those of the
-/// scenario's list, all of the common list without one, in the order of RRT_Goods.xml
-/// (the scenario's file only picks).
+/// The scenario selects goods from the common list. Without a selection, use the whole list.
+/// Passengers and Mail have priority only when listed.
 fn load_goods(install: &Path, scenario_goods: Option<&Path>) -> Result<Vec<Good>> {
     let common = tree(install, "RRT_Goods.xml")?;
     let theirs = scenario_goods.filter(|p| p.exists()).map(read_xml).transpose()?;
