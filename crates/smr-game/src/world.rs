@@ -307,6 +307,13 @@ pub struct Good {
     pub before: usize,
 }
 
+impl Good {
+    /// Santa uses Elves for passenger service.
+    pub fn is_passenger(&self) -> bool {
+        self.class == 1
+    }
+}
+
 /// The pictures of a good, by the bare names of their files.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pictures {
@@ -1174,6 +1181,7 @@ mod tests {
         let w = World::load_scenario(&install, "Santa").unwrap();
         assert!(w.cities.iter().any(|c| c.name == "Santa's Workshop"));
         assert!(w.goods.iter().any(|g| g.name == "Toy Soldiers"));
+        assert!(w.goods.iter().any(|g| g.name == "Elves" && g.is_passenger()));
         assert!(w.industry_types.iter().any(|i| i.kfm.eq_ignore_ascii_case("CookieFactory.kfm")));
         assert!(w.engines[..w.own_engines].iter().any(|e| e.title.contains("Holiday Special")));
         assert!(crate::files::map(&install).is_none());
