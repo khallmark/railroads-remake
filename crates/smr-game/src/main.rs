@@ -2586,10 +2586,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if on_map && track.allows_speed(ctrl) {
             let speed_key = |k| {
                 is_ctrl_key_pressed(k)
-                    || ctrl
-                        && is_own_key_pressed(k)
-                        && !keys::occupied(keys::Chord { key: k, held: mods }, train_selected, track)
-                        && keys::bound(k, true).is_some_and(|c| c.key == k && c.held == [false; 3])
+                    || !typing()
+                        && !caught()
+                        && key_itself(k, macroquad::input::is_key_pressed)
+                        && keys::speed_alias(keys::Chord { key: k, held: mods }, train_selected, track)
             };
             if speed_key(KeyCode::Equal) || speed_key(KeyCode::KpAdd) {
                 time_scale = (time_scale * 2.0).min(16.0);
