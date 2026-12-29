@@ -551,9 +551,9 @@ fn read_layout(xml: &str, left_hand: bool) -> Bindings {
         let default = out.get(&(id, ctrl)).copied().unwrap_or_else(|| start(id, ctrl));
         if !present.contains(&(id, ctrl))
             && default != UNBOUND
-            && COMMANDS
-                .iter()
-                .any(|&(_, _, k, c, other)| (k, c) != (id, ctrl) && overlaps(context, other, default) && out.get(&(k, c)) == Some(&default))
+            && COMMANDS.iter().any(|&(_, _, k, c, other)| {
+                (k, c) != (id, ctrl) && commands_overlap((id, ctrl, context), (k, c, other), default) && out.get(&(k, c)) == Some(&default)
+            })
         {
             out.insert((id, ctrl), UNBOUND);
         }
@@ -664,6 +664,22 @@ fn occupied_in(map: &Bindings, c: Chord, train: bool, track: TrackStage) -> bool
     })
 }
 
+/// Main-keyboard + is Shift+Equal. A custom binding takes priority over this
+/// alias and over the original Ctrl shortcuts for changing speed while building.
+pub fn speed_alias(c: Chord, train: bool, track: TrackStage) -> bool {
+    speed_alias_in(&map().bindings, c, train, track)
+}
+
+fn speed_alias_in(map: &Bindings, c: Chord, train: bool, track: TrackStage) -> bool {
+    let ctrl = c.held[0];
+    let plus = c.key == KeyCode::Equal && c.held == [false, true, false];
+    let default = start(c.key, true);
+    (ctrl || plus)
+        && track.allows_speed(ctrl)
+        && map.get(&(c.key, true)).copied().unwrap_or(default) == default
+        && !occupied_in(map, c, train, track)
+}
+
 /// Shift accelerates camera movement. The original pan keys also accept Ctrl or Cmd.
 /// Give explicit shortcuts (including alternate rotation) priority over acceleration.
 pub fn camera_modifiers(id: KeyCode, binding: Chord, mods: [bool; 3], claimed: impl FnOnce(Chord) -> bool) -> bool {
@@ -679,6 +695,14 @@ pub fn help_footer(binding: Option<Chord>) -> String {
         None => "Esc or a click".into(),
     };
     format!("{action} closes. On a Mac the F keys work with fn too.")
+}
+
+/// The route planner also uses both map deletion commands when a stop is selected.
+/// Remove Last Stop deliberately shares Backspace with Delete Selected Object.
+fn commands_overlap(a: (KeyCode, bool, Place), b: (KeyCode, bool, Place), chord: Chord) -> bool {
+    let selected = |command| matches!(command, (KeyCode::Delete | REMOVE, false, Place::Global));
+    let route = |(id, _, place)| place == Place::Route && id != KeyCode::Backspace;
+    overlaps(a.2, b.2, chord) || selected(a) && route(b) || selected(b) && route(a)
 }
 
 /// Map actions overlap with selected trains and track tools. Roundhouse input is separate.
@@ -708,7 +732,7 @@ fn conflicts(map: &Bindings, i: usize, new: Chord) -> Vec<usize> {
         .filter_map(|(j, &(_, _, k, c, context))| {
             // The bell and depot intentionally share B when using their defaults.
             let shared = !ctrl && !c && matches!((id, k), (BELL, KeyCode::B) | (KeyCode::B, BELL)) && new == start(BELL, false);
-            (i != j && !shared && overlaps(place, context, new) && binding(k, c) == new).then_some(j)
+            (i != j && !shared && commands_overlap((id, ctrl, place), (k, c, context), new) && binding(k, c) == new).then_some(j)
         })
         .collect()
 }
@@ -885,6 +909,46 @@ mod tests {
         assert!(!active(&map, F13, shift, ChoosingStart));
         assert!(active(&map, F13, shift, Laying));
         assert!(occupied_in(&map, start(X, false), false, ChoosingStart));
+    }
+
+    #[test]
+    fn main_keyboard_plus_respects_track_elevation_and_remapping() {
+        use KeyCode::*;
+        use TrackStage::*;
+        let plus = Chord { key: Equal, held: [false, true, false] };
+        let mut map = Bindings::new();
+        assert!(speed_alias_in(&map, plus, false, Off));
+        assert!(speed_alias_in(&map, plus, false, ChoosingStart));
+        assert!(!speed_alias_in(&map, plus, false, Laying));
+        assert_eq!(start(RAISE_FAST[1], false), plus);
+        assert!(speed_alias_in(&map, Chord { held: [true, false, false], ..plus }, false, Laying));
+        map.insert((P, false), plus);
+        assert!(!speed_alias_in(&map, plus, false, Off));
+        map.clear();
+        for binding in [UNBOUND, start(J, false)] {
+            map.insert((Equal, true), binding);
+            assert!(!speed_alias_in(&map, plus, false, Off));
+        }
+    }
+
+    #[test]
+    fn route_keys_cannot_mask_selected_stop_deletion() {
+        let index = |name| COMMANDS.iter().position(|c| c.0 == name).unwrap();
+        for action in ["RouteNext", "RouteFull"] {
+            for delete in ["DeleteSelectedObject", "DeleteSelectedObjectAlternate"] {
+                let mut map = Bindings::new();
+                let (_, _, key, ctrl, _) = COMMANDS[index(delete)];
+                let chord = start(key, ctrl);
+                assert!(conflicts(&map, index(action), chord).contains(&index(delete)));
+                replace(&mut map, index(action), chord);
+                assert_eq!(map[&(key, ctrl)], UNBOUND);
+                assert!(conflicts(&map, index(delete), chord).contains(&index(action)));
+                assert_eq!(read(&write(&map)), map);
+            }
+        }
+        let mut map = Bindings::new();
+        replace(&mut map, index("RouteRemove"), start(KeyCode::Delete, false));
+        assert!(!map.contains_key(&(KeyCode::Delete, false)));
     }
 
     #[test]
