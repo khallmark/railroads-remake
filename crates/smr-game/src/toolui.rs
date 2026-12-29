@@ -64,7 +64,7 @@ pub fn hint(tool: Tool, step: Step) {
         };
         city(&format!("\"{}\" Increase Elevation", key(KeyCode::KpAdd)), x, 137.0, 12.0, GREY);
         city(&format!("\"{}\" Decrease Elevation", key(KeyCode::KpSubtract)), x, 149.0, 12.0, GREY);
-        city("\"Enter\" Reset Elevation", x, 161.0, 12.0, GREY);
+        city(&format!("\"{}\" Reset Elevation", key(keys::LEVEL[0])), x, 161.0, 12.0, GREY);
     }
 }
 

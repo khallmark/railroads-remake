@@ -25,11 +25,13 @@ pub fn list(mac: bool) -> Vec<Line> {
     let k = |m: &'static str, o: &'static str| if mac { m } else { o };
     vec![
         ("", "Camera"),
-        ("WASD, arrows, screen edge", "Scroll the view (Shift: faster)"),
+        ("W / S / A / D", "Move forward / back / left / right"),
+        ("Arrows, screen edge", "Scroll the view (Shift: faster)"),
         ("Q / E", "Rotate left / right"),
         ("R / F", "Tilt toward overhead / horizon"),
         ("Z / X", "Zoom out / in"),
-        ("Click compass", "Face north"),
+        ("N", "Face north"),
+        ("Click compass", "Face north with the pointer"),
         ("Home, End, Page Up / Down", "Scroll slantwise"),
         (k("Option + Left / Right", "Ctrl + Left / Right"), "Rotate"),
         (k("Scroll (two fingers), Shift + X / Z", "Mouse wheel, Shift + X / Z"), "Zoom"),
@@ -51,6 +53,7 @@ pub fn list(mac: bool) -> Vec<Line> {
         ("Tab (hold)", "Show each railroad's track"),
         ("", "Game"),
         ("P", "Pause"),
+        ("+ / -", "Increase / decrease game speed"),
         ("G", "Speed"),
         ("C", "Paint the selected train"),
         ("B / H  (train selected)", "Bell / whistle"),
@@ -78,9 +81,32 @@ pub fn list(mac: bool) -> Vec<Line> {
 }
 
 /// The commands behind the lines of [`list`] that name their keys, by what they do.
-const BEHIND: [(&str, &[(KeyCode, bool)]); 16] = {
+const BEHIND: [(&str, &[(KeyCode, bool)]); 43] = {
     use KeyCode::*;
     [
+        ("Move forward / back / left / right", &[(F13, true), (F14, true), (F15, true), (F16, true)]),
+        ("Rotate left / right", &[(F17, true), (F18, true)]),
+        ("Tilt toward overhead / horizon", &[(F19, true), (F20, true)]),
+        ("Zoom out / in", &[(F21, true), (F22, true)]),
+        ("Face north", &[(N, false)]),
+        ("Rotate", &[(F23, true), (F24, true)]),
+        ("Scroll the view (Shift: faster)", &[(Left, true), (Right, true), (Up, true), (Down, true)]),
+        ("Scroll slantwise", &[(Home, true), (End, true), (PageUp, true), (PageDown, true)]),
+        ("Station, track, train, signal", &[(Key1, false), (Key2, false), (Key3, false), (Key4, false)]),
+        ("Turn a free-standing station", &[(E, false), (E, true)]),
+        ("Next / previous open end of track", &[(X, false), (Z, false)]),
+        ("Raise the bid", &[(K, false), (L, false)]),
+        ("Sound and music on or off", &[(F8, false)]),
+        ("Track shape: ours or the original's", &[(F10, false)]),
+        ("Debug panel; again: track and routes", &[(F11, false)]),
+        ("This list", &[(Slash, true)]),
+        ("Report a bug", &[(B, true)]),
+        ("Finances, competition, goals, trains", &[(F1, false), (F2, false), (F3, false), (F4, false)]),
+        ("Goods, industries, patents", &[(F5, false), (F6, false), (F7, false)]),
+        ("Main menu", &[(MENU, false)]),
+        ("Put the track end back on the ground", &[(F20, false), (F21, false)]),
+        ("Zoom", &[(F18, false), (F19, false)]),
+        ("Remove the selected train or track", &[(Delete, false), (REMOVE, false)]),
         ("Next train / next station", &[(Period, false), (Comma, false)]),
         ("Follow the selected train", &[(A, false)]),
         ("List of cities", &[(G, true)]),
@@ -89,7 +115,11 @@ const BEHIND: [(&str, &[(KeyCode, bool)]); 16] = {
         ("Buy a train", &[(R, false)]),
         ("Hide trees and buildings", &[(Space, false)]),
         ("Show each railroad's track", &[(Tab, false)]),
-        ("Pause", &[(P, false)]),
+        ("Increase / decrease game speed", &[(Equal, true), (Minus, true)]),
+        ("Debug panel open: +$1,000,000", &[(M, true)]),
+        ("Debug panel open: skip one minute", &[(T, true)]),
+        ("Raise or lower the track end", &[(Equal, false), (Minus, false)]),
+        ("Pause", &[(P, false), (Pause, false)]),
         ("Speed", &[(G, false)]),
         ("Paint the selected train", &[(C, false)]),
         ("Bell / whistle", &[(BELL, false), (H, false)]),
@@ -107,7 +137,7 @@ pub fn now(line: Line) -> String {
     if ids.iter().all(|&(id, ctrl)| bound(id, ctrl) == Some(start(id, ctrl))) {
         return line.0.into();
     }
-    let keys: Vec<_> = ids.iter().map(|&(id, ctrl)| label(id, ctrl)).filter(|l| !l.is_empty()).collect();
+    let keys: Vec<_> = ids.iter().map(|&(id, ctrl)| display(bound(id, ctrl).unwrap_or(UNBOUND))).collect();
     if keys.is_empty() { "-".into() } else { keys.join(" / ") }
 }
 
@@ -121,6 +151,10 @@ pub enum Place {
     Track,
     /// In the hall where the engine is chosen.
     Roundhouse,
+    /// Route planner, where Tab and Backspace have their own meanings.
+    Route,
+    /// Map speed changes yield to construction while adjusting elevation.
+    Speed,
 }
 
 /// Commands that start on a key which another command or a dialog has too: the code knows them by
@@ -139,13 +173,66 @@ pub const MENU: KeyCode = KeyCode::F23;
 /// Takes the engine shown in the hall.
 pub const SELECT: KeyCode = KeyCode::F24;
 
-/// The commands of the original's KeyMap.xml that this game has, in the original's order: name,
-/// description, the key they go by in the code, with Ctrl, where. The arrows stay where they are
-/// (so in 1.1), and the commands marked Debug are not there: the original leaves them out too.
-pub const COMMANDS: [(&str, &str, KeyCode, bool, Place); 48] = {
+/// Camera commands use the second ID slot of F13–F24, leaving dialog keys independent.
+pub const CAMERA_KEYS: [KeyCode; 12] = {
+    use KeyCode::*;
+    [W, S, A, D, Q, E, R, F, Z, X, Left, Right]
+};
+pub const CAMERA_IDS: [KeyCode; 12] = {
+    use KeyCode::*;
+    [F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23, F24]
+};
+
+/// Stable XML name, display label, command ID, second ID slot and context.
+pub const COMMANDS: [(&str, &str, KeyCode, bool, Place); 93] = {
     use KeyCode::*;
     use Place::*;
     [
+        ("CameraForward", "Camera / Forward", F13, true, Global),
+        ("CameraBackward", "Camera / Backward", F14, true, Global),
+        ("CameraLeft", "Camera / Left", F15, true, Global),
+        ("CameraRight", "Camera / Right", F16, true, Global),
+        ("CameraRotateLeft", "Camera / Rotate Left", F17, true, Global),
+        ("CameraRotateRight", "Camera / Rotate Right", F18, true, Global),
+        ("CameraTiltUp", "Camera / Tilt Up", F19, true, Global),
+        ("CameraTiltDown", "Camera / Tilt Down", F20, true, Global),
+        ("CameraZoomOut", "Camera / Zoom Out", F21, true, Global),
+        ("CameraZoomIn", "Camera / Zoom In", F22, true, Global),
+        ("CameraNorth", "Camera / Face North", N, false, Global),
+        ("PanLeft", "Pan / Left", Left, true, Global),
+        ("PanRight", "Pan / Right", Right, true, Global),
+        ("PanUp", "Pan / Forward", Up, true, Global),
+        ("PanDown", "Pan / Backward", Down, true, Global),
+        ("PanHome", "Pan / Forward Left", Home, true, Global),
+        ("PanPageUp", "Pan / Forward Right", PageUp, true, Global),
+        ("PanEnd", "Pan / Back Left", End, true, Global),
+        ("PanPageDown", "Pan / Back Right", PageDown, true, Global),
+        ("TurnLeft", "Rotate Left (Alternate)", F23, true, Global),
+        ("TurnRight", "Rotate Right (Alternate)", F24, true, Global),
+        ("ToolStation", "Station Tool", Key1, false, Global),
+        ("ToolTrack", "Track Tool", Key2, false, Global),
+        ("ToolTrain", "Train Tool", Key3, false, Global),
+        ("ToolSignal", "Signal Tool", Key4, false, Global),
+        ("TurnStation", "Turn Station", E, false, Global),
+        ("TurnStationBack", "Turn Station Back", E, true, Global),
+        ("NextEnd", "Next Track End", X, false, Track),
+        ("PreviousEnd", "Previous Track End", Z, false, Track),
+        ("BidSmall", "Bid +10,000", K, false, Global),
+        ("BidLarge", "Bid +50,000", L, false, Global),
+        ("ToggleSound", "Toggle Sound", F8, false, Global),
+        ("ToggleRules", "Toggle Track Rules", F10, false, Global),
+        ("ToggleDebug", "Toggle Debug Panel", F11, false, Global),
+        ("ShowKeys", "Show Keyboard Help", Slash, true, Global),
+        ("ReportBug", "Report a Bug", B, true, Global),
+        ("RouteRemove", "Route / Remove Last Stop", Backspace, true, Route),
+        ("RouteNext", "Route / Next Stop", Tab, true, Route),
+        ("RouteFull", "Route / Wait Until Full", F, false, Route),
+        ("Faster", "Increase Game Speed", Equal, true, Speed),
+        ("Slower", "Decrease Game Speed", Minus, true, Speed),
+        ("FasterPad", "Increase Speed (Keypad)", KpAdd, true, Speed),
+        ("SlowerPad", "Decrease Speed (Keypad)", KpSubtract, true, Speed),
+        ("DebugMoney", "Debug / Add Cash", M, true, Global),
+        ("DebugMinute", "Debug / Skip One Minute", T, true, Global),
         ("ActivateBell", "Activate Train Bell", BELL, false, Train),
         ("ActivateHornOrWhistle", "Activate Train Horn/Whistle", H, false, Train),
         ("BuildDepot", "Build Depot", B, false, Global),
@@ -329,12 +416,35 @@ pub fn shown(c: Chord) -> String {
     }
 }
 
+pub fn display(c: Chord) -> String {
+    if c == UNBOUND {
+        return "Unbound".into();
+    }
+    let mut label = shown(c).replace("Shift_Left", "Shift").replace("Alt_Left", by_system("Option", "Alt"));
+    if c.key == KeyCode::Unknown {
+        label.push('…');
+    }
+    label
+}
+
 /// Commands moved from where they start, by the code's key and Ctrl.
 type Bindings = HashMap<(KeyCode, bool), Chord>;
 
 /// What the command the code knows by `id` and `ctrl` starts on.
 fn start(id: KeyCode, ctrl: bool) -> Chord {
     use KeyCode::*;
+    if ctrl {
+        if let Some(i) = CAMERA_IDS.iter().position(|&k| k == id) {
+            let rotate = i >= 10;
+            return Chord { key: CAMERA_KEYS[i], held: [rotate && !MAC, false, rotate && MAC] };
+        }
+        if matches!(id, Left | Right | Up | Down | Home | PageUp | End | PageDown | Equal | Minus | KpAdd | KpSubtract | Backspace | Tab) {
+            return Chord { key: id, held: [false; 3] };
+        }
+    }
+    if id == E || matches!(id, X | Z) && !ctrl {
+        return Chord { key: id, held: [false, ctrl, true] };
+    }
     let key = match id {
         BELL => B,
         F14 => KpAdd,
@@ -349,7 +459,7 @@ fn start(id: KeyCode, ctrl: bool) -> Chord {
         SELECT => Enter,
         k => k,
     };
-    let shift = RAISE_FAST.contains(&id) || LOWER_FAST.contains(&id) || ZOOM.contains(&id);
+    let shift = MAC && ctrl && matches!(id, M | T) || RAISE_FAST.contains(&id) || LOWER_FAST.contains(&id) || ZOOM.contains(&id);
     Chord { key, held: [ctrl, shift, matches!(id, A | D | Q | R)] }
 }
 
@@ -357,10 +467,12 @@ fn start(id: KeyCode, ctrl: bool) -> Chord {
 fn read(xml: &str) -> Bindings {
     let field = |b: &str, tag: &str| Some(b.split_once(&format!("<{tag}>"))?.1.split_once("</")?.0.trim().to_string());
     let mut out = Bindings::new();
+    let mut present = std::collections::HashSet::new();
     let legacy = !xml.contains("<LeftHandCamera>true</LeftHandCamera>");
     for b in xml.split("<Command>").skip(1) {
         let (Some(name), Some(key)) = (field(b, "szName"), field(b, "szKey")) else { continue };
         let Some(&(_, _, id, ctrl, _)) = COMMANDS.iter().find(|c| c.0 == name) else { continue };
+        present.insert((id, ctrl));
         let held = |tag| field(b, tag).is_some_and(|v| v.eq_ignore_ascii_case("true"));
         let new = named(&key).map(|key| Chord { key, held: ["bCtrl", "bShift", "bAlt"].map(held) });
         if let Some(c) = new.filter(|&c| c != start(id, ctrl)) {
@@ -378,12 +490,20 @@ fn read(xml: &str) -> Bindings {
             out.remove(&(id, false));
             // Roundhouse commands never run on the map.
             let taken = |chord| {
-                COMMANDS.iter().any(|&(_, _, key, ctrl, place)| place != Place::Roundhouse && out.get(&(key, ctrl)) == Some(&chord))
+                COMMANDS.iter().any(|&(_, _, key, ctrl, place)| overlaps(Place::Global, place) && out.get(&(key, ctrl)) == Some(&chord))
             };
             if taken(new) {
                 let fallback = if taken(old) { KeyCode::Unknown } else { id };
                 out.insert((id, false), Chord { key: fallback, ..old });
             }
+        }
+    }
+    // An older file may already use a new shortcut. Keep the user's assignment.
+    for &(_, _, id, ctrl, context) in &COMMANDS {
+        if !present.contains(&(id, ctrl))
+            && COMMANDS.iter().any(|&(_, _, k, c, other)| overlaps(context, other) && out.get(&(k, c)) == Some(&start(id, ctrl)))
+        {
+            out.insert((id, ctrl), UNBOUND);
         }
     }
     out
@@ -455,24 +575,58 @@ pub fn occupied(c: Chord, train: bool, track: bool) -> bool {
 
 fn occupied_in(map: &Bindings, c: Chord, train: bool, track: bool) -> bool {
     COMMANDS.iter().any(|&(_, _, id, ctrl, place)| {
-        (place == Place::Global || train && place == Place::Train || track && place == Place::Track)
+        (place == Place::Global || !track && place == Place::Speed || train && place == Place::Train || track && place == Place::Track)
             && map.get(&(id, ctrl)).copied().unwrap_or_else(|| start(id, ctrl)) == c
     })
 }
 
-/// Another command already on `new` where command `i` counts.
-pub fn taken(i: usize, new: Chord) -> Option<usize> {
-    (0..COMMANDS.len()).find(|&j| j != i && COMMANDS[j].4 == COMMANDS[i].4 && bound(COMMANDS[j].2, COMMANDS[j].3) == Some(new))
+/// Map actions overlap with selected trains and track tools. Roundhouse input is separate.
+fn overlaps(a: Place, b: Place) -> bool {
+    use Place::*;
+    match (a, b) {
+        (Roundhouse | Route, _) | (_, Roundhouse | Route) => a == b,
+        (Speed, Track) | (Track, Speed) => false,
+        _ => true,
+    }
 }
 
-/// Puts command `i` on `new`; the one that had it is left without a key.
-pub fn assign(i: usize, new: Chord) {
-    let other = taken(i, new);
-    let mut map = map();
-    if let Some(j) = other {
-        map.insert((COMMANDS[j].2, COMMANDS[j].3), Chord { key: KeyCode::Unknown, ..new });
+pub fn default_for(i: usize) -> Chord {
+    let (_, _, id, ctrl, _) = COMMANDS[i];
+    first().get(&(id, ctrl)).copied().unwrap_or_else(|| start(id, ctrl))
+}
+
+fn conflicts(map: &Bindings, i: usize, new: Chord) -> Vec<usize> {
+    let (_, _, id, ctrl, place) = COMMANDS[i];
+    let binding = |k, c| map.get(&(k, c)).copied().unwrap_or_else(|| start(k, c));
+    if new.key == KeyCode::Unknown || binding(id, ctrl) == new {
+        return Vec::new();
+    }
+    COMMANDS
+        .iter()
+        .enumerate()
+        .filter_map(|(j, &(_, _, k, c, context))| {
+            // The bell and depot intentionally share B when using their defaults.
+            let shared = matches!((id, k), (BELL, KeyCode::B) | (KeyCode::B, BELL)) && new == start(BELL, false);
+            (i != j && !shared && overlaps(place, context) && binding(k, c) == new).then_some(j)
+        })
+        .collect()
+}
+
+pub fn taken(i: usize, new: Chord) -> Vec<usize> {
+    conflicts(&map(), i, new)
+}
+
+fn replace(map: &mut Bindings, i: usize, new: Chord) {
+    for j in conflicts(map, i, new) {
+        map.insert((COMMANDS[j].2, COMMANDS[j].3), UNBOUND);
     }
     map.insert((COMMANDS[i].2, COMMANDS[i].3), new);
+}
+
+pub const UNBOUND: Chord = Chord { key: KeyCode::Unknown, held: [false; 3] };
+
+pub fn assign(i: usize, new: Chord) {
+    replace(&mut map(), i, new);
 }
 
 /// Every command back on its first key.
@@ -486,12 +640,16 @@ pub fn restore() {
 }
 
 /// Keep the changes, in our own KeyMap.xml.
-pub fn save() {
+pub fn save() -> std::io::Result<()> {
     let map = map().clone();
     if map != stored() {
-        let _ = std::fs::create_dir_all(dir());
-        let _ = std::fs::write(dir().join("KeyMap.xml"), write(&map));
+        std::fs::create_dir_all(dir())?;
+        let path = dir().join("KeyMap.xml");
+        let tmp = path.with_extension("xml.tmp");
+        std::fs::write(&tmp, write(&map))?;
+        std::fs::rename(tmp, path)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -548,17 +706,46 @@ mod tests {
         let map = read(&format!("{hall}{log}"));
         assert_eq!(map[&(SELECT, false)], alt(KeyCode::Q));
         assert!(!map.contains_key(&(KeyCode::Q, false)));
-        assert!(!occupied_in(&map, Chord { key: KeyCode::Q, held: [false; 3] }, false, false));
+        assert!(!map.contains_key(&(KeyCode::F17, true)));
 
-        let map = Bindings::from([((KeyCode::A, false), alt(KeyCode::E))]);
-        assert!(occupied_in(&map, alt(KeyCode::E), true, false));
-        assert!(!occupied_in(&map, alt(KeyCode::E), false, false));
-        assert!(!occupied_in(&map, Chord { key: KeyCode::E, held: [false, true, true] }, true, false));
+        let map = read("<Command><szName>LockCameraToTrain</szName><szKey>E</szKey><bAlt>true</bAlt></Command>");
+        assert_eq!(map[&(KeyCode::E, false)], UNBOUND);
+        assert!(!map.contains_key(&(KeyCode::E, true)), "reverse rotation stays bound");
+        assert_eq!(map[&(KeyCode::A, false)], alt(KeyCode::E));
 
-        let map = Bindings::from([((KeyCode::KpAdd, false), alt(KeyCode::X))]);
-        assert!(occupied_in(&map, alt(KeyCode::X), false, true));
-        assert!(!occupied_in(&map, alt(KeyCode::Z), false, true));
-        assert!(!occupied_in(&map, alt(KeyCode::X), false, false));
+        let map = read("<Command><szName>IncreaseTrackElevation</szName><szKey>X</szKey><bAlt>true</bAlt></Command>");
+        assert_eq!(map[&(KeyCode::X, false)], UNBOUND);
+        assert!(!map.contains_key(&(KeyCode::Z, false)));
+        assert_eq!(map[&(KeyCode::KpAdd, false)], alt(KeyCode::X));
+    }
+
+    #[test]
+    fn editing_reassigns_only_conflicting_chords_and_persists_clears() {
+        let index = |name| COMMANDS.iter().position(|c| c.0 == name).unwrap();
+        let mut map = Bindings::new();
+        let q = Chord { key: KeyCode::Q, held: [false; 3] };
+        let north = index("CameraNorth");
+        assert_eq!(conflicts(&map, north, q), [index("CameraRotateLeft")]);
+        replace(&mut map, north, q);
+        assert_eq!(map[&(KeyCode::F17, true)], UNBOUND);
+        assert_eq!(read(&write(&map)), map);
+        replace(&mut map, north, UNBOUND);
+        assert_eq!(read(&write(&map)), map);
+        let legacy = read("<Command><szName>Pause</szName><szKey>W</szKey></Command>");
+        assert_eq!(legacy[&(KeyCode::F13, true)], UNBOUND);
+        assert_eq!(legacy[&(KeyCode::P, false)].key, KeyCode::W);
+    }
+
+    #[test]
+    fn command_ids_are_unique_and_defaults_round_trip() {
+        let mut ids = std::collections::HashSet::new();
+        let mut names = std::collections::HashSet::new();
+        for (name, _, id, ctrl, _) in COMMANDS {
+            assert!(ids.insert((id, ctrl)) && names.insert(name), "{name}");
+            let key = start(id, ctrl).key;
+            assert_eq!(named(&super::name(key).unwrap()), Some(key));
+        }
+        assert!(read(&write(&Bindings::new())).is_empty());
     }
 
     #[test]

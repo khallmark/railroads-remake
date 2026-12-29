@@ -11,7 +11,7 @@ Keys marked *(new)* are not in the original game.
 | `Q` / `E` | Rotate left / right |
 | `R` / `F` | Tilt toward an overhead view / toward the horizon |
 | `Z` / `X` | Zoom out / in |
-| Click the compass | Face north while keeping your position, pitch and zoom. The red tip shows your heading |
+| `N` or click the compass | Face north while keeping your position, pitch and zoom. The red tip shows your heading |
 | Arrow keys, edge of the screen | Move the view (hold `Shift` to go faster); `Home`, `End`, `Page Up`, `Page Down` move it diagonally |
 | Mouse wheel, `Shift`+`X` / `Shift`+`Z` | Zoom |
 | Right or middle button drag, `Ctrl` + left / right | Turn the view |
@@ -77,7 +77,16 @@ The function keys also work with `fn`. `Cmd`+`Q` quits and asks first if you are
 
 ## Changing keys
 
-Open the options (`Ctrl`+`O`), choose the *Keyboard* tab, click an action and press the new key.
+Open **Options → Keyboard** from the menu or press `Ctrl`+`O` (`Cmd`+`,` on a Mac) and select **Keyboard**.
 
-Your keys are saved in `Documents/railroads-re/KeyMap.xml`, in the same format as the original game. Press `Ctrl`+`/`
-to see them.
+1. Choose **All**, **Camera**, **Building**, **Trains** or **Game**. Scroll to the action you want.
+2. Click its row, then press a key with any combination of Shift, Ctrl and Alt (Cmd and Option on a Mac).
+   Press Esc to stop listening. If another action uses that shortcut, the game asks before moving it.
+3. **Clear** removes one binding. **Default** restores one action. **Reset Keys** restores all keyboard defaults
+   without changing the other options.
+4. Choose **OK** to save or **Cancel** to discard the edits.
+
+Keyboard settings are saved in `Documents/railroads-re/KeyMap.xml`. Existing custom assignments take priority
+over new camera defaults. If a camera key was already taken, look for **Unbound** and choose another key.
+The alternate movement, rotation and zoom actions can be assigned separately. Mouse controls, platform shortcuts
+and standard dialog navigation work independently of this list.

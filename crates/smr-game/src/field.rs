@@ -37,11 +37,6 @@ impl Sel {
         Self::new(k, k)
     }
 
-    pub fn go_to_end(&mut self, text: &str) {
-        let k = text.chars().count();
-        self.set(k, k);
-    }
-
     fn set(&mut self, from: usize, to: usize) {
         if (from, to) != (self.from, self.to) {
             (self.from, self.to, self.since) = (from, to, None);
