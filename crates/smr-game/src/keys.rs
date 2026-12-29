@@ -413,7 +413,7 @@ pub fn shown(c: Chord) -> String {
         KeyCode::KpAdd => out + "+",
         KeyCode::KpSubtract => out + "-",
         KeyCode::KpMultiply => out + "*",
-        KeyCode::KpDivide => out + "/",
+        KeyCode::Slash | KeyCode::KpDivide => out + "/",
         KeyCode::KpDecimal => out + ".",
         k => out + &name(k).unwrap_or_default(),
     }
@@ -804,6 +804,7 @@ mod tests {
 
     #[test]
     fn help_footer_uses_the_current_shortcut() {
+        assert!(help_footer(Some(start(KeyCode::Slash, true))).contains("+/ closes"));
         assert!(help_footer(Some(start(KeyCode::J, false))).starts_with("Esc, a click or J closes"));
         assert!(help_footer(Some(UNBOUND)).starts_with("Esc or a click closes"));
     }
