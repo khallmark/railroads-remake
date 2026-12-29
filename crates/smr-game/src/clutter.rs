@@ -212,7 +212,7 @@ mod tests {
         if !install.exists() {
             return;
         }
-        let w = World::load_us_east(&install).unwrap();
+        let mut w = World::load_us_east(&install).unwrap();
         let sets = ClutterSets::load(&install).unwrap();
         assert_eq!(sets.trees.len(), 10);
         assert!(sets.trees.iter().any(|m| m.nif == "Pine_01.nif" && m.uid == 250));
@@ -220,7 +220,33 @@ mod tests {
         let trees: usize = placed.iter().filter(|(k, _)| k.0 == 0).map(|(_, v)| v.len()).sum();
         let other: usize = placed.iter().filter(|(k, _)| k.0 != 0).map(|(_, v)| v.len()).sum();
         eprintln!("trees {trees}, rocks+shrubs {other}");
-        // 51 142 tree samples, every 2nd row and column
-        assert!((10_000..16_000).contains(&trees), "{trees}");
+        // Count the original high-density sample sites before the edge fade.
+        // Then isolate the interior to check that every eligible site survives.
+        let (mut candidates, mut interior) = (0, 0);
+        let (mut expected, mut variance) = (0.0_f64, 0.0_f64);
+        for row in (0..w.grid).step_by(2) {
+            for col in (0..w.grid).step_by(2) {
+                let i = w.index(col, row);
+                if w.clutter_tree[i] <= 1 {
+                    continue;
+                }
+                candidates += 1;
+                let pos = w.grid_to_world([col as f32, row as f32]);
+                let chance = f64::from(w.scenery_visibility(pos)).powi(3);
+                expected += chance;
+                variance += chance * (1.0 - chance);
+                if chance == 1.0 {
+                    interior += 1;
+                } else {
+                    w.clutter_tree[i] = 0;
+                }
+            }
+        }
+        assert!((10_000..16_000).contains(&candidates), "{candidates}");
+        let core: usize = place(&w, &sets, 3, &[]).iter().filter(|(k, _)| k.0 == 0).map(|(_, v)| v.len()).sum();
+        assert_eq!(core, interior);
+        assert!(interior < trees && trees < candidates);
+        // Allow sampling variation without pinning the exact random sequence.
+        assert!((trees as f64 - expected).abs() < 5.0 * variance.sqrt(), "{trees} trees, expected about {expected}");
     }
 }
