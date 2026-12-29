@@ -102,6 +102,10 @@ pub fn stretch(world: &mut World, grid: usize) {
 fn spare_names(install: &Path, world: &World) -> Vec<(String, String)> {
     let mut names: Vec<(String, String)> = Vec::new();
     for (folder, _) in scenarios(install) {
+        // Keep the seeded name pool identical on installations with and without the Mac holiday map.
+        if folder == "Santa" {
+            continue;
+        }
         let Ok(files) = ScenarioFiles::find(install, &folder) else { continue };
         let Some(Ok(xml)) = files.cities.as_ref().map(|p| read_xml(p)) else { continue };
         for node in xml.tree.named("City") {
