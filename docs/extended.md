@@ -30,5 +30,6 @@ Dynamic Lighting moves the light source with the time of day. Enable shadows in 
 the shadows move too. Town Lights adds warm points of light after dark.
 
 Choose clear skies, mist, rain, snow or changing weather and adjust the intensity.
-The clock and weather pause with play and restart on loading a game. The effects are cosmetic.
+The clock and weather pause with play. Their phase belongs to the current session and is excluded from saves.
+Loading another save within that session keeps the phase. The effects are cosmetic.
 Noon and Clear give the original daytime conditions.
