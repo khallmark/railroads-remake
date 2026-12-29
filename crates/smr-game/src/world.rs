@@ -1191,11 +1191,18 @@ mod tests {
         }
         assert!(scenarios(&install).iter().any(|(id, name)| id == "Santa" && name == "A Tycoon's Tale"));
         let w = World::load_scenario(&install, "Santa").unwrap();
-        assert!(w.cities.iter().any(|c| c.name == "Santa's Workshop"));
+        let workshop = w.cities.iter().position(|c| c.name == "Santa's Workshop").unwrap();
         assert!(w.goods.iter().any(|g| g.name == "Toy Soldiers"));
         assert!(w.goods.iter().any(|g| g.name == "Elves" && g.is_passenger()));
         assert!(w.industry_types.iter().any(|i| i.kfm.eq_ignore_ascii_case("CookieFactory.kfm")));
         assert!(w.engines[..w.own_engines].iter().any(|e| e.title.contains("Holiday Special")));
+        let mut game = crate::game::Game::new(w);
+        game.start_depot(0, workshop).unwrap();
+        for _ in 0..1500 {
+            game.step();
+        }
+        let (waiting, per_car) = game.people(0);
+        assert!(waiting > 0 && per_car > 0);
         assert!(crate::files::map(&install).is_none());
     }
 
