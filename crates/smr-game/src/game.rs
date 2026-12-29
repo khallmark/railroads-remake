@@ -3447,6 +3447,20 @@ pub(crate) mod tests {
 
     #[test]
     #[ignore = "needs the original game"]
+    fn passenger_platforms_follow_cargo_class() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        let station = 0;
+        let people = g.people(station);
+        assert!(people.1 > 0);
+        let passenger = g.world.goods.iter_mut().find(|g| g.name == "Passengers").unwrap();
+        passenger.name = "Elves".into();
+        assert_eq!(g.people(station), people);
+        assert!(!g.world.goods.iter().find(|g| g.name == "Mail").unwrap().is_passenger());
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
     fn route_and_upgrade_an_existing_train() {
         let install = install_dir();
         if !install.exists() {
