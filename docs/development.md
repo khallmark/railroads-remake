@@ -20,6 +20,14 @@ Add `-- --include-ignored` to also run the tests that need the original game wit
 
 Fixes go to `main`, new features to `next`. Pull requests must not contain files of the original game.
 
+## Super save compatibility
+
+Super reads Extended version 2 saves, including early Super saves. Saving a game with
+the Manhattan or regional placement rules writes version 3 so older Extended builds
+reject it instead of moving cities away from their stations. Games with the original
+placement rules still save as version 2. The save folder is shared. Open early Super
+saves in Super and save a new copy before switching builds.
+
 ## Metal on macOS
 
 Super uses ANGLE's Metal backend when opened from Finder. It loads the matching
