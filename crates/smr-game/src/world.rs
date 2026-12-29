@@ -564,7 +564,21 @@ impl World {
             let (Some(x), Some(y)) = (node.number::<i32>("StartX")?, node.number::<i32>("StartY")?) else {
                 continue;
             };
-            let Ok(pos) = smr_map::city_world_xy_single([x, y], SPACING) else { continue };
+            // The shipped Northeast coordinates put New York west of the Hudson. Use the
+            // dry peninsula between the Hudson and East River before scaling the whole map.
+            let start = if layout.manhattan
+                && !layout.land
+                && !layout.cities
+                && folder.eq_ignore_ascii_case("US_East")
+                && grid == GRID
+                && tag == "TAG_US_NORTHEAST_NAME_NEW_YORK"
+                && [x, y] == [299, 45]
+            {
+                [335, -30] // atlas column 448, row 156
+            } else {
+                [x, y]
+            };
+            let Ok(pos) = smr_map::city_world_xy_single(start, SPACING) else { continue };
             // (a kind that is not listed counts as the smallest)
             let level = node.value("Type").and_then(|k| city_types.iter().find(|t| t.name.eq_ignore_ascii_case(k))).map_or(0, |t| t.size);
             cities.push(City {
