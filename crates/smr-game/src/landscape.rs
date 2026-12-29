@@ -31,18 +31,21 @@ pub struct Layout {
     /// may stand beyond its edge, where the camera does not go.
     #[serde(default)]
     pub on_map: bool,
+    /// Older saves rebuild their stations and industries around the original New Jersey site.
+    #[serde(default)]
+    pub manhattan: bool,
 }
 
 impl Layout {
     /// What a save that does not say was played on.
     pub fn old() -> Self {
-        Self { exact: false, apart: false, last_try: false, on_map: false, ..Self::default() }
+        Self { exact: false, apart: false, last_try: false, on_map: false, manhattan: false, ..Self::default() }
     }
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { seed: 1830, land: false, cities: false, size: 0, exact: true, apart: true, last_try: true, on_map: true }
+        Self { seed: 1830, land: false, cities: false, size: 0, exact: true, apart: true, last_try: true, on_map: true, manhattan: true }
     }
 }
 
