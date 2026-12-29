@@ -607,7 +607,7 @@ impl World {
                 first_level: level,
                 pos,
                 landmark: node.value("szLandmark").filter(|s| !s.is_empty()).map(str::to_string),
-                start: node.value("bIsStartLocation").is_some_and(|v| v.trim() == "true" || v.trim() == "1"),
+                start: node.value("bIsStartLocation").is_some_and(|v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1"),
                 // the original's rotation matrix turns clockwise
                 turn: -node.number::<f32>("Rotation").ok().flatten().unwrap_or(0.0).to_radians(),
                 songs: node
@@ -1180,11 +1180,18 @@ mod tests {
         assert!(scenarios(&install).iter().any(|(id, name)| id == "Santa" && name == "A Tycoon's Tale"));
         let w = World::load_scenario(&install, "Santa").unwrap();
         let workshop = w.cities.iter().position(|c| c.name == "Santa's Workshop").unwrap();
+        assert_eq!(w.cities[workshop].level, 3);
+        assert_eq!(w.cities.iter().filter(|c| c.start).count(), 7);
+        assert!(!w.cities[workshop].start);
         assert!(w.goods.iter().any(|g| g.name == "Toy Soldiers"));
         assert!(w.goods.iter().any(|g| g.name == "Elves" && g.is_passenger()));
         assert!(w.industry_types.iter().any(|i| i.kfm.eq_ignore_ascii_case("CookieFactory.kfm")));
         assert!(w.engines[..w.own_engines].iter().any(|e| e.title.contains("Holiday Special")));
         let mut game = crate::game::Game::new(w);
+        for name in ["Wooden Horses", "Dolls"] {
+            let good = game.world.goods.iter().position(|g| g.name == name).unwrap();
+            assert!(game.producers[workshop].accepts(good), "{name}");
+        }
         game.start_depot(0, workshop).unwrap();
         for _ in 0..1500 {
             game.step();
