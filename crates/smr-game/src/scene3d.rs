@@ -721,6 +721,8 @@ pub struct Terrain3d {
     /// `TerrainShaderLevel` (Options: Shader Quality): 0 plain ground and water, 1 no bumps on
     /// the ground and only the large waves, 2 everything.
     quality: u8,
+    /// Distance to the outer terrain edge for the enlarged map's distant scenery.
+    backdrop: Option<f32>,
     /// Material batches per tile (row-major, `tiles_per_side(world.grid)` per side).
     tiles: Vec<Vec<Batch>>,
     /// The same of larger squares, to be seen from far out; empty until they are wanted.
@@ -776,6 +778,7 @@ impl Terrain3d {
         let colors = world.water_colors.map(|c| Vec3::from(c.map(|v| v as f32 / 255.0)));
         Ok(Self {
             quality,
+            backdrop: (world.layout.size > 0).then(|| world.grid_to_world([0.0, 0.0])[1]),
             tiles,
             far: Vec::new(),
             replaced: Retired(Default::default()),
@@ -875,7 +878,9 @@ impl Terrain3d {
 
     /// The ground where there is water: its bed.
     pub fn draw_bed(&self, view_proj: Mat4, eye: Vec3) {
-        self.ground(view_proj, eye, |tile| self.water.tiles[tile].is_some());
+        for at in self.views(view_proj) {
+            self.ground(view_proj * at, at.transform_point3(eye), |tile| self.water.tiles[tile].is_some());
+        }
     }
 
     /// The colour of deep water.
@@ -910,9 +915,25 @@ impl Terrain3d {
         });
     }
 
-    /// Water, ground and the foam between them. What is under water is not seen through it but in
-    /// the picture of its bed, unless it is the plainest.
+    /// The central terrain and any visible neighbours. Repeat only the scenery,
+    /// keeping water and its bed together without copying towns or tracks.
+    fn views(&self, projection: Mat4) -> impl Iterator<Item = Mat4> {
+        let neighbours = self.backdrop.into_iter().flat_map(move |edge| {
+            let view = Frustum::new(projection);
+            let bounds = [vec3(-edge, -edge, 0.0), vec3(edge, edge, 256.0 * crate::world::VERTICAL_SCALE)];
+            surroundings(edge).filter(move |&at| view.sees_box(bounds, at))
+        });
+        std::iter::once(Mat4::IDENTITY).chain(neighbours)
+    }
+
+    /// Water, ground and the foam between them.
     pub fn draw(&self, view_proj: Mat4, eye: Vec3) {
+        for at in self.views(view_proj) {
+            self.draw_surface(view_proj * at, at.transform_point3(eye));
+        }
+    }
+
+    fn draw_surface(&self, view_proj: Mat4, eye: Vec3) {
         let plain = self.quality == 0;
         if !plain {
             self.water(view_proj, eye, false);
@@ -926,8 +947,10 @@ impl Terrain3d {
 
     /// Whether there is water in this view.
     pub fn water_in(&self, view_proj: Mat4) -> bool {
-        let frustum = Frustum::new(view_proj);
-        self.water.tiles.iter().flatten().any(|m| m.seen(&frustum))
+        self.views(view_proj).any(|at| {
+            let frustum = Frustum::new(view_proj * at);
+            self.water.tiles.iter().flatten().any(|m| m.seen(&frustum))
+        })
     }
 
     /// What stands by the water, for it to mirror; None: nothing.
@@ -986,6 +1009,20 @@ impl Terrain3d {
             unsafe { mq::gl::glDepthMask(1) };
         });
     }
+}
+
+/// Each reflection is its own inverse and leaves the shared seam fixed. One ring
+/// covers three terrain half-widths, beyond the widest normal view even at the pan limit.
+fn surroundings(edge: f32) -> impl Iterator<Item = Mat4> {
+    (-1..=1).flat_map(move |x| {
+        (-1..=1).filter_map(move |y| {
+            if x == 0 && y == 0 {
+                return None;
+            }
+            let side = vec3(x as f32, y as f32, 0.0);
+            Some(Mat4::from_translation(side * (2.0 * edge)) * Mat4::from_scale(Vec3::ONE - side.abs() * 2.0))
+        })
+    })
 }
 
 /// The terrain shaders are written for the 601 samples a side of the game's own maps; put in `grid`.
@@ -1075,9 +1112,11 @@ fn build_tile(data: TileMeshes, by_name: &mut HashMap<String, Texture2D>, tex_di
     Ok(batches)
 }
 
-/// Where grid point `(c, r)` is drawn: those on the edge of the map 50 cells further out, so that
-/// no end of the land comes in sight.
+/// Original maps extend the last cell. Enlarged maps continue at the true edge instead.
 fn drawn_at(world: &World, c: usize, r: usize) -> [f32; 2] {
+    if world.layout.size > 0 {
+        return world.grid_to_world([c as f32, r as f32]);
+    }
     let out = |k: usize| match k {
         0 => -50.0,
         k if k == world.grid - 1 => k as f32 + 50.0,
@@ -1181,7 +1220,7 @@ pub fn pick_ground(world: &World, origin: Vec3, dir: Vec3) -> Option<Vec3> {
                 }
             }
             let hit = origin + dir * b;
-            let land = hit.x.abs().max(hit.y.abs()) <= drawn_at(world, 0, 0)[1];
+            let land = hit.x.abs().max(hit.y.abs()) <= world.grid_to_world([0.0, -50.0])[1];
             return land.then(|| vec3(hit.x, hit.y, world.height_at([hit.x, hit.y])));
         }
         if p.z < -1000.0 {
@@ -1265,7 +1304,26 @@ fn wave_meshes(world: &World, small: bool) -> Vec<Mesh> {
 
 #[cfg(test)]
 mod tests {
-    use super::Retired;
+    use super::{Retired, surroundings, vec3};
+
+    #[test]
+    fn enlarged_scenery_meets_at_the_edges_and_covers_maximum_zoom() {
+        for edge in [450.0, 600.0] {
+            let mut centres = std::collections::HashSet::new();
+            for at in surroundings(edge) {
+                let centre = at.transform_point3(vec3(0.0, 0.0, 0.0));
+                assert!(centres.insert((centre.x as i32, centre.y as i32)));
+                let seam = centre * 0.5 + vec3(0.0, 0.0, 123.0);
+                assert_eq!(at.transform_point3(seam), seam);
+                let p = vec3(42.0, -64.0, 250.0);
+                assert_eq!(at.transform_point3(at.transform_point3(p)), p);
+            }
+            assert_eq!(centres.len(), 8);
+            // Diagonal half-FOV 22.5 degrees, pitch 62 degrees at 4.2 playable half-widths.
+            let reach = 4.2 * 22.5_f32.to_radians().sin() / 39.5_f32.to_radians().sin();
+            assert!((1.0 + reach) * 0.7 * edge < edge * 3.0);
+        }
+    }
 
     /// A track planned from corner to corner while the mouse moves on for a minute.
     #[test]
