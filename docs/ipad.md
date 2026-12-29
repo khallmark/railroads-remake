@@ -14,7 +14,8 @@ copy. The picker checks the folder, copies it into temporary storage, checks
 the copy, then moves it into the app's Documents folder. If a previous manual
 copy was incomplete, the importer keeps it under an Incomplete- name.
 
-A new game opens on US East with no competitors. Look for Dover near the bottom
+A new game opens on Super’s regional US East layout with no competitors.
+Look for Dover near the bottom
 and Wilmington above it. There is already a short length of track at Dover.
 
 1. Tap **Track**, then the end of the starting track facing Wilmington. **Next end**
@@ -30,6 +31,9 @@ and Wilmington above it. There is already a short length of track at Dover.
 5. **Save** replaces the quick save. **Load** asks before reloading it. A normal
    launch resumes that save when available. Save before leaving the app.
    Backgrounding pauses the display loop and cancels touches.
+
+Older saves retain their original city sites. Start a new game to test the
+regional placement. A regional save needs a build with Super’s version 4 reader.
 
 | Gesture | While exploring | While aiming a build |
 | --- | --- | --- |
@@ -63,6 +67,12 @@ Select the Railroads scheme and an iPad destination. For hardware, configure
 your signing team and a unique bundle identifier. The deployment target is
 iPadOS 16. The tested simulator is an 11-inch iPad Pro (M5) on iPadOS 27.
 A hardware build without signing only checks compilation and packaging.
+
+To test alongside an existing install on a device, use a distinct bundle ID
+and name in the Railroads target. For example, add
+`PRODUCT_BUNDLE_IDENTIFIER=org.railroads-re.super.ipad RAILROADS_DISPLAY_NAME="Railroads Super"`
+to the device build command. Each app has its own game data and saves.
+Keep the default identifier for the simulator UI test.
 
 If using Homebrew Rust with matching Rust sources and no preinstalled iOS
 targets, the local development fallback is to append `SMR_BUILD_STD=1 RUSTC_BOOTSTRAP=1`

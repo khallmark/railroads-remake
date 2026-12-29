@@ -175,7 +175,7 @@ pub fn camera(cam: &mut Cam, limit: f32, half: f32) {
             cam.pitch = pitch;
         }
         if m.zoom != 0. {
-            cam.dist = (cam.dist * (-m.zoom).exp()).clamp(super::DIST[0], limit);
+            cam.dist = (cam.dist * (-m.zoom).exp()).clamp(super::DIST[0], limit.max(17100.0));
             cam.goal.1 = cam.dist;
         }
         if m.turn != 0. {
@@ -202,6 +202,12 @@ pub fn placement(tool: Tool, hit: Option<Vec3>, picked: bool, on_map: bool) -> (
         }
         (s.pin.map(|p| [p.x, p.y]), on_map && s.pin.is_some() && s.command == Some(Action::Build))
     })
+}
+
+/// Keep Super's city labels clear of the touch controls at every window width.
+pub fn toolbar_bounds(count: usize) -> Rect {
+    let width = screen_width().min(count as f32 * 92.);
+    Rect::new((screen_width() - width) * 0.5, 42., width, 50.)
 }
 
 pub fn bar(tool: Tool, matrix: &Mat4, paused: bool) {
@@ -238,10 +244,10 @@ pub fn bar(tool: Tool, matrix: &Mat4, paused: bool) {
             draw_circle_lines(at.x, at.y, 18., 1., BLACK);
             draw_circle(at.x, at.y, 3., GOLD);
         }
-        let step = (screen_width() / controls.len() as f32).min(92.);
-        let start = (screen_width() - step * controls.len() as f32) / 2.;
+        let bar = toolbar_bounds(controls.len());
+        let step = bar.w / controls.len() as f32;
         for (i, &(label, act)) in controls.iter().enumerate() {
-            let r = Rect::new(start + step * i as f32, 42., step - 2., 50.);
+            let r = Rect::new(bar.x + step * i as f32, bar.y, step - 2., bar.h);
             let enabled = act != Build || s.pin.is_some();
             crate::ui::push(r, label, 18., crate::ui::Face::Bold, enabled, Vec2::NEG_ONE);
             s.buttons.push((r, act));

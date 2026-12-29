@@ -9,7 +9,7 @@ fragment float4 fragmentShader(Water f [[stage_in]], constant float *u [[buffer(
     float2 uv=p.xy*float2(1,-1)/1920;
     if (u[54]>0.5) {
         float4 t=READ(3,uv);
-        return float4((t.rgb+t.a*t.a)*0.7,0.7);
+        return float4(landscape(t.rgb+t.a*t.a,p.xy,u+55)*0.7,0.7);
     }
     float3 n=mix(READ(0,uv),READ(1,uv),u[51]).rgb*2-1;
     float depth=saturate(f.below/550);
@@ -32,5 +32,5 @@ fragment float4 fragmentShader(Water f [[stage_in]], constant float *u [[buffer(
     air=mix(air,lin(by.rgb),0.9*by.a);
     float3 bed=lin(READ(7,targetUV(f.seen.xy/f.seen.w*0.5+0.5+shift)).rgb);
     float3 c=mix(bed,air,k)+min(sky.a,15*depth)*float3(0.992,0.814,0.46);
-    return float4(sqrt(saturate(c*s)),1);
+    return float4(landscape(sqrt(saturate(c*s)),p.xy,u+55),1);
 }

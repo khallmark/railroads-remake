@@ -7,7 +7,7 @@ final class TouchTests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launchEnvironment["SMR_IPAD_TEST"] = "1"
         app.launchArguments = ["--scenario", "US_East", "--ai", "0", "--city", "Dover",
-                               "--look", "-1000,-4150", "--dist", "10200", "--pitch", "76", "--yaw", "90"]
+                               "--look", "-650,-5200", "--dist", "17100", "--pitch", "76", "--yaw", "90"]
         app.launch()
         let map = app.otherElements["railroad"]
         XCTAssertTrue(map.waitForExistence(timeout: 120))
@@ -33,9 +33,9 @@ final class TouchTests: XCTestCase {
         check("playing")
         tap(-230)
         check("track,")
-        tap(-64, 595)
+        tap(-14, 631)
         check("track on")
-        tap(-4, 150)
+        tap(-40, 126)
         shot()
         check("1 tracks")
         tap(184)
@@ -45,7 +45,7 @@ final class TouchTests: XCTestCase {
         check("look,")
         tap(-322)
         check("station,")
-        tap(-12, 193)
+        tap(-40, 158)
         shot()
         check("1 stations")
         tap(92)

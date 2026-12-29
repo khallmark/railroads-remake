@@ -865,9 +865,9 @@ async fn main() {
                     "--city",
                     "Dover",
                     "--look",
-                    "-1000,-4150",
+                    "-650,-5200",
                     "--dist",
-                    "10200",
+                    "17100",
                     "--pitch",
                     "76",
                     "--yaw",
@@ -3706,7 +3706,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         smr_game::light::set_direction(sun);
         // so the edge of the map shows, and through the edges of the gravel
-        clear_background(Color::from_rgba(107, 115, 52, 255));
+        clear_background(smr_game::scene3d::HAZE);
         set_camera(&camera);
         perf::mark("maps");
         if let Some(m) = models.as_mut() {
@@ -3813,7 +3813,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // (the free camera has no interface: the original of version 1.1)
         let bare = flying.is_some();
         if !bare {
-            labels::names(&game, &mut uitex, &eye, focus, chosen);
+            let mut panels = hud.panels().to_vec();
+            panels.push(list.rect(&game));
+            #[cfg(target_os = "ios")]
+            panels.push(ipad::toolbar_bounds(8));
+            panels.extend(top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window).then_some(rect)));
+            labels::names(&game, &mut uitex, &eye, focus, chosen, &panels);
         }
         // the places it trades with, after a moment of pointing
         let trade = chosen

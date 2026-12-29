@@ -21,3 +21,9 @@ struct Vertex {
 };
 #define MAPS(N) array<texture2d<float>,N> tex [[texture(0)]], array<sampler,N> smp [[sampler(0)]]
 #define READ(k,uv) tex[k].sample(smp[k],uv)
+
+// Match World::scenery_visibility and the clear color beyond the map.
+float3 landscape(float3 rgb, float2 p, constant float *bounds) {
+    float2 f=smoothstep(float2(bounds[0]),float2(bounds[1]),abs(p));
+    return mix(rgb,float3(176,195,198)/255,1-(1-f.x)*(1-f.y));
+}

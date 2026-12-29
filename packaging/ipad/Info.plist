@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleDisplayName</key><string>$(RAILROADS_DISPLAY_NAME)</string>
     <key>CFBundleName</key><string>Railroads RE</string>
     <key>CFBundleExecutable</key><string>Railroads</string>
     <key>CFBundleVersion</key><string>1</string>

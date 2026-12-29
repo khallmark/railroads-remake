@@ -60,6 +60,6 @@ fragment float4 fragmentShader(Surface f [[stage_in]], constant float *u [[buffe
     float depth=saturate((585.6-p.z)/sqrt(max(view.z,0.01f))/500);
     float part=pow(depth,0.2);
     c=mix(c,mix(v3(u+39)*v3(u+39),v3(u+42)*v3(u+42),part),min(part,5*depth));
-    return float4(sqrt(c),1);
+    return float4(landscape(sqrt(c),p.xy,u+52),1);
 }
 #endif
