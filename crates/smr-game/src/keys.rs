@@ -363,12 +363,23 @@ fn read(xml: &str) -> Bindings {
         let Some(&(_, _, id, ctrl, _)) = COMMANDS.iter().find(|c| c.0 == name) else { continue };
         let held = |tag| field(b, tag).is_some_and(|v| v.eq_ignore_ascii_case("true"));
         let new = named(&key).map(|key| Chord { key, held: ["bCtrl", "bShift", "bAlt"].map(held) });
-        // A complete legacy keymap includes the old defaults even for untouched actions.
-        if legacy && matches!(id, KeyCode::A | KeyCode::D | KeyCode::Q | KeyCode::R) && new == Some(Chord { key: id, held: [false; 3] }) {
-            continue;
-        }
         if let Some(c) = new.filter(|&c| c != start(id, ctrl)) {
             out.insert((id, ctrl), c);
+        }
+    }
+    // Resolve old defaults only after reading all custom shortcuts, regardless of XML order.
+    if legacy {
+        for id in [KeyCode::A, KeyCode::D, KeyCode::Q, KeyCode::R] {
+            let old = Chord { key: id, held: [false; 3] };
+            let new = start(id, false);
+            if out.get(&(id, false)).is_some_and(|&c| c != old) {
+                continue;
+            }
+            out.remove(&(id, false));
+            if out.values().any(|&c| c == new) {
+                let fallback = if out.values().any(|&c| c == old) { KeyCode::Unknown } else { id };
+                out.insert((id, false), Chord { key: fallback, ..old });
+            }
         }
     }
     out
@@ -435,7 +446,10 @@ pub fn in_use(c: Chord) -> bool {
 }
 
 pub fn occupied(c: Chord, train: bool, track: bool) -> bool {
-    let map = map();
+    occupied_in(&map(), c, train, track)
+}
+
+fn occupied_in(map: &Bindings, c: Chord, train: bool, track: bool) -> bool {
     COMMANDS.iter().any(|&(_, _, id, ctrl, place)| {
         (place == Place::Global || train && place == Place::Train || track && place == Place::Track)
             && map.get(&(id, ctrl)).copied().unwrap_or_else(|| start(id, ctrl)) == c
@@ -513,6 +527,23 @@ mod tests {
         if let Some(xml) = theirs.ok().filter(|_| !crate::locate::mac_version(&install)) {
             assert!(read(&xml).is_empty(), "the original's own map is our default: {:?}", read(&xml));
         }
+    }
+
+    #[test]
+    fn custom_alt_shortcuts_take_priority() {
+        let pause = "<Command><szName>Pause</szName><szKey>Q</szKey><bAlt>true</bAlt></Command>";
+        let log = "<Command><szName>ShowEventLog</szName><szKey>Q</szKey></Command>";
+        let alt = |key| Chord { key, held: [false, false, true] };
+        for xml in [format!("{pause}{log}"), format!("{log}{pause}")] {
+            let map = read(&xml);
+            assert_eq!(map[&(KeyCode::P, false)], alt(KeyCode::Q));
+            assert_eq!(map[&(KeyCode::Q, false)], Chord { key: KeyCode::Q, held: [false; 3] });
+            assert_eq!(read(&write(&map)), map);
+        }
+        let map = Bindings::from([((KeyCode::KpAdd, false), alt(KeyCode::X))]);
+        assert!(occupied_in(&map, alt(KeyCode::X), false, true));
+        assert!(!occupied_in(&map, alt(KeyCode::Z), false, true));
+        assert!(!occupied_in(&map, alt(KeyCode::X), false, false));
     }
 
     #[test]

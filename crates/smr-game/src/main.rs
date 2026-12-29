@@ -2907,7 +2907,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         // the camera goes there when it is out of sight
         if matches!(tool, Tool::Track(_) | Tool::TrackFree(_) | Tool::TrackCut(..)) && lay.hold.is_none() && on_map {
             let step = if alt_held() && !ctrl && !shift {
-                is_own_key_pressed(KeyCode::X) as i32 - is_own_key_pressed(KeyCode::Z) as i32
+                let step_key = |key| is_own_key_pressed(key) && !keys::occupied(keys::Chord { key, held: mods }, sel_train.is_some(), true);
+                step_key(KeyCode::X) as i32 - step_key(KeyCode::Z) as i32
             } else {
                 0
             };
