@@ -78,6 +78,19 @@ To create your own mod, see the [**modding guide**](docs/modding.md).
 Extended plays the Mac WebM opening films and menu background directly from the installation.
 Choose *A Tycoon's Tale* in Scenario Setup for the holiday map.
 
+<details>
+<summary>View full Mac screenshots (3456 × 2169)</summary>
+
+[![A Tycoon's Tale with a decorated tree in the snow](docs/images/mac-santa.webp)](docs/images/mac-santa.webp)
+
+[![Feral opening film](docs/images/mac-opening.webp)](docs/images/mac-opening.webp)
+
+[![Station at the start of the menu film](docs/images/mac-menu.webp)](docs/images/mac-menu.webp)
+
+[![Steam rising behind the trees later in the menu film](docs/images/mac-menu-train.webp)](docs/images/mac-menu-train.webp)
+
+</details>
+
 ## Known limitations
 
 - No multiplayer
