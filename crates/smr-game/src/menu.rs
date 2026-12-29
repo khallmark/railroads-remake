@@ -573,7 +573,7 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
         crate::screen::fill(opts.full_screen && !crate::monkey::on(), opts.window, opts.ui_scale);
         let mouse = Vec2::from(mouse_position());
         let reel = film.get_or_insert_with(|| {
-            let film = Reel::new(smr_game::files::file(install, "Assets/Cinematics/RR_Menu.bik"), true, &opts);
+            let film = Reel::new(install, "RR_Menu", true, &opts);
             film.begin();
             film
         });

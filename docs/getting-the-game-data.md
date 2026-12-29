@@ -31,8 +31,7 @@ You may need to do this again after an update.
 
 ## Windows version on a Mac
 
-The holiday map and the films of the Mac version are not supported yet. If you have the Windows version, you can use its files
-instead. Copy the game folder from a PC or download it on the Mac.
+Extended supports the Mac films and holiday scenario. You can also use the Windows files on a Mac. Copy the game folder from a PC or download it on the Mac.
 
 GOG:
 

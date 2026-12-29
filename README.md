@@ -73,12 +73,16 @@ you start a new game.
 
 To create your own mod, see the [**modding guide**](docs/modding.md).
 
+## Mac Steam edition
+
+Extended plays the Mac WebM opening films and menu background directly from the installation.
+Choose *A Tycoon's Tale* in Scenario Setup for the holiday map.
+
 ## Known limitations
 
 - No multiplayer
 - No guided tutorial
 - English only
-- No holiday map and no films with the Mac version
 
 ## Copyright
 

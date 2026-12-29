@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+mod webm;
+
 pub struct Reel {
     shared: Arc<Shared>,
     texture: Option<Texture2D>,
@@ -34,9 +37,19 @@ struct Shared {
     left: AtomicBool,
 }
 
+fn film_path(install: &Path, name: &str) -> PathBuf {
+    let bik = smr_game::files::file(install, &format!("Assets/Cinematics/{name}.bik"));
+    #[cfg(target_os = "macos")]
+    if !bik.is_file() {
+        return smr_game::files::file(install, &format!("Assets/Cinematics/{}.webm", name.to_ascii_lowercase()));
+    }
+    bik
+}
+
 impl Reel {
     /// Made ready for [`Self::begin`]; `again`: from the start whenever it is over.
-    pub fn new(path: PathBuf, again: bool, opts: &Options) -> Self {
+    pub fn new(install: &Path, name: &str, again: bool, opts: &Options) -> Self {
+        let path = film_path(install, name);
         let shared = Arc::<Shared>::default();
         let theirs = shared.clone();
         std::thread::spawn(move || {
@@ -99,9 +112,16 @@ impl Drop for Reel {
 /// The films before the main menu, without a cursor. A key goes on to the next one, a click straight to the menu.
 /// `--main-menu-shot <png> --opening` saves its `--frames`-th frame.
 pub async fn opening(install: &Path, opts: &Options) {
-    const FILMS: [&str; 5] = ["2KG_NTSC", "FiraxisLogoSplash", "TWIMTBP_640x480", "Legal", "railroad_tycoon_intro_640x480"];
-    let mut films =
-        FILMS.iter().map(|name| Reel::new(smr_game::files::file(install, &format!("Assets/Cinematics/{name}.bik")), false, opts));
+    const FILMS: &[&str] = &[
+        #[cfg(target_os = "macos")]
+        "feral",
+        "2KG_NTSC",
+        "FiraxisLogoSplash",
+        "TWIMTBP_640x480",
+        "Legal",
+        "railroad_tycoon_intro_640x480",
+    ];
+    let mut films = FILMS.iter().map(|name| Reel::new(install, name, false, opts));
     let mut frame = 0;
     show_mouse(false);
     // the next one is made ready while this one goes
@@ -150,16 +170,50 @@ impl Clock {
 
 /// `None`: the film cannot be read, or nobody watches any more.
 fn show(path: &Path, again: bool, shared: &Shared) -> Option<()> {
-    let mut film = Film::open(path)?;
-    let picture = |film: &Film| {
+    #[cfg(target_os = "macos")]
+    if path.extension().is_some_and(|e| e == "webm") {
+        return project(webm::Webm::open(path)?, again, shared);
+    }
+    project(Film::open(path)?, again, shared)
+}
+
+trait Source {
+    /// Presentation time and duration in seconds.
+    fn next(&mut self) -> Option<(f64, f64)>;
+    fn picture(&self, rgba: &mut Vec<u8>) -> Option<(u16, u16)>;
+    fn clip(&mut self, shared: &Shared) -> Option<Clip>;
+    fn restart(&mut self) -> Option<()>;
+}
+
+impl Source for Film {
+    fn next(&mut self) -> Option<(f64, f64)> {
+        let time = self.at as f64 * self.every;
+        self.read()?;
+        Some((time, self.every))
+    }
+    fn picture(&self, rgba: &mut Vec<u8>) -> Option<(u16, u16)> {
+        self.picture(rgba);
+        Some((self.wide as u16, self.high as u16))
+    }
+    fn clip(&mut self, _: &Shared) -> Option<Clip> {
+        let s = self.sound()?;
+        Clip::new(s.samples, s.channels, s.rate)
+    }
+    fn restart(&mut self) -> Option<()> {
+        self.rewind();
+        Some(())
+    }
+}
+
+fn project<F: Source>(mut film: F, again: bool, shared: &Shared) -> Option<()> {
+    let picture = |film: &F| {
         let mut rgba = std::mem::take(&mut *shared.room.lock().unwrap());
-        film.picture(&mut rgba);
-        Some(Picture { size: (film.wide as u16, film.high as u16), rgba })
+        let size = film.picture(&mut rgba)?;
+        Some(Picture { size, rgba })
     };
-    // the first picture can be seen while the sound is read
-    film.read()?;
-    *shared.newest.lock().unwrap() = picture(&film);
-    let clip = film.sound().and_then(|s| Clip::new(s.samples, s.channels, s.rate));
+    let (_, mut end) = film.next()?;
+    *shared.newest.lock().unwrap() = Some(picture(&film)?);
+    let clip = film.clip(shared);
     while !shared.begun.load(Relaxed) {
         rest(shared, 0.005)?;
     }
@@ -170,12 +224,12 @@ fn show(path: &Path, again: bool, shared: &Shared) -> Option<()> {
     loop {
         let mut clock = Clock::new();
         let mut sound = Playing(clip.as_ref().map(|c| voice::play(c, false, tone())), tone());
-        film.rewind();
-        while film.at < film.pictures() {
-            let time = film.at as f64 * film.every;
-            film.read()?;
-            // left out when the next one is due already
-            let ready = if clock.now() < time + film.every { picture(&film) } else { None };
+        while let Some((time, duration)) = film.next() {
+            if shared.left.load(Relaxed) {
+                return None;
+            }
+            end = time + duration;
+            let ready = if clock.now() < end { picture(&film) } else { None };
             while clock.now() < time {
                 sound.set(tone());
                 rest(shared, time - clock.now())?;
@@ -185,13 +239,17 @@ fn show(path: &Path, again: bool, shared: &Shared) -> Option<()> {
             }
         }
         // the last one has its time too
-        while clock.now() < film.at as f64 * film.every {
+        while clock.now() < end {
             sound.set(tone());
             rest(shared, 0.01)?;
         }
         if !again {
             return Some(());
         }
+        film.restart()?;
+        let (_, duration) = film.next()?;
+        end = duration;
+        *shared.newest.lock().unwrap() = Some(picture(&film)?);
     }
 }
 

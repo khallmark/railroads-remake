@@ -277,11 +277,20 @@ fn forget_old(store: &Path) {
     }
 }
 
+/// Santa ships its own common goods, trains and names beside the scenario.
+pub(crate) fn builtin(install: &Path, id: &str) -> Result<PathBuf> {
+    if id.eq_ignore_ascii_case("Santa") && files::map(install).is_none() {
+        let xml = crate::world::scenario_file(install, id)?;
+        return Ok(Map::open(install, xml.parent().context("missing scenario folder")?, &xml));
+    }
+    Ok(install.to_path_buf())
+}
+
 /// The path that stands for the install while the scenario `id` is played: the install itself for
 /// one of the game's own. `done` goes from 0 to 1000 while a map is unpacked.
 pub fn open(install: &Path, id: &str, done: &AtomicU32) -> Result<PathBuf> {
     if !id.starts_with(PREFIX) {
-        return Ok(files::base(install));
+        return builtin(&files::base(install), id);
     }
     let all = all();
     // another version of a map does for a saved game when its own is gone

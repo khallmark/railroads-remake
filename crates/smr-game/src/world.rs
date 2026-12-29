@@ -532,6 +532,8 @@ impl World {
 
     /// The same with a game's own industries, buildings and, if chosen, land and city places.
     pub fn load_layout(install: &Path, folder: &str, layout: Layout) -> Result<Self> {
+        let place = crate::maps::builtin(install, folder)?;
+        let install = place.as_path();
         let files = ScenarioFiles::find(install, folder)?;
         let scenario = read_xml(&files.xml)?;
         let name = scenario.tree.value("szMapName").unwrap_or(folder).to_string();
@@ -1121,7 +1123,7 @@ mod tests {
             return;
         }
         let all = scenarios(&install);
-        assert_eq!(all.len(), 16, "{all:?}");
+        assert_eq!(all.iter().filter(|s| s.0 != "Santa").count(), 16, "{all:?}");
         for (folder, name) in &all {
             let w = World::load_scenario(&install, folder).unwrap_or_else(|e| panic!("{folder}: {e:#}"));
             let g = crate::game::Game::new(w);
@@ -1137,6 +1139,22 @@ mod tests {
             );
             assert!(!g.world.cities.is_empty() && !g.world.engines.is_empty() && !g.world.goods.is_empty(), "{folder}");
         }
+    }
+
+    #[test]
+    #[ignore = "needs the Mac game"]
+    fn holiday_scenario_uses_its_own_lists() {
+        let install = install_dir();
+        if !crate::locate::mac_version(&install) {
+            return;
+        }
+        assert!(scenarios(&install).iter().any(|(id, name)| id == "Santa" && name == "A Tycoon's Tale"));
+        let w = World::load_scenario(&install, "Santa").unwrap();
+        assert!(w.cities.iter().any(|c| c.name == "Santa's Workshop"));
+        assert!(w.goods.iter().any(|g| g.name == "Toy Soldiers"));
+        assert!(w.industry_types.iter().any(|i| i.kfm.eq_ignore_ascii_case("CookieFactory.kfm")));
+        assert!(w.engines[..w.own_engines].iter().any(|e| e.title.contains("Holiday Special")));
+        assert!(crate::files::map(&install).is_none());
     }
 
     #[test]
@@ -1236,6 +1254,7 @@ mod tests {
             return;
         }
         for (folder, _) in scenarios(&install) {
+            let install = crate::maps::builtin(&install, &folder).unwrap();
             let load = || {
                 let files = ScenarioFiles::find(&install, &folder).unwrap();
                 let goods = load_goods(&install, files.goods.as_deref()).unwrap();
@@ -1543,7 +1562,7 @@ impl ScenarioFiles {
 
 /// The Mac version has its folders in small letters; saved games and the menu know them like this.
 fn as_known(folder: String) -> String {
-    const KNOWN: [&str; 8] = ["France", "Germany", "Tutorial", "UK", "US_East", "US_Midwest", "US_Northwest", "US_Southwest"];
+    const KNOWN: [&str; 9] = ["France", "Germany", "Santa", "Tutorial", "UK", "US_East", "US_Midwest", "US_Northwest", "US_Southwest"];
     let several = (1..=8).map(|n| format!("Multiplayer_{n:02}"));
     KNOWN.iter().map(|k| k.to_string()).chain(several).find(|k| k.eq_ignore_ascii_case(&folder)).unwrap_or(folder)
 }
@@ -1556,8 +1575,6 @@ pub fn scenarios(install: &Path) -> Vec<(String, String)> {
         .list()
         .into_iter()
         .filter_map(|p| Some(p.file_name()?.to_str()?.to_string()))
-        // the holiday map, which only the Mac version brings, is not supported yet
-        .filter(|f| !f.eq_ignore_ascii_case("Santa"))
         .filter_map(|f| {
             let name = read_xml(&scenario_file(install, &f).ok()?).ok()?.tree.value("szMapName")?.to_string();
             Some((as_known(f), name))
