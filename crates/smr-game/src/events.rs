@@ -168,7 +168,7 @@ fn date(s: &str) -> Option<(u32, u32)> {
     Some((m.parse().ok()?, y.parse().ok()?))
 }
 
-/// RRT_Events.xml, kept to the titles the scenario file lists (if any).
+/// Use the merged event definitions, filtered by the scenario's title list when present.
 pub fn load_events(install: &Path, scenario: Option<&Path>, goods: &[Good]) -> Vec<EventDef> {
     let Ok(all) = crate::lists::tree(install, "RRT_Events.xml") else { return Vec::new() };
     let keep: Vec<String> = scenario
