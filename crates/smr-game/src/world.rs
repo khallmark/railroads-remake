@@ -582,7 +582,7 @@ impl World {
                 first_level: level,
                 pos,
                 landmark: node.value("szLandmark").filter(|s| !s.is_empty()).map(str::to_string),
-                start: node.value("bIsStartLocation").is_some_and(|v| v.trim() == "true" || v.trim() == "1"),
+                start: node.value("bIsStartLocation").is_some_and(|v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1"),
                 // the original's rotation matrix turns clockwise
                 turn: -node.number::<f32>("Rotation").ok().flatten().unwrap_or(0.0).to_radians(),
                 songs: node
@@ -1144,7 +1144,15 @@ mod tests {
         }
         assert!(scenarios(&install).iter().any(|(id, name)| id == "Santa" && name == "A Tycoon's Tale"));
         let w = World::load_scenario(&install, "Santa").unwrap();
-        assert!(w.cities.iter().any(|c| c.name == "Santa's Workshop"));
+        let workshop = w.cities.iter().position(|c| c.name == "Santa's Workshop").unwrap();
+        assert_eq!(w.cities[workshop].level, 3);
+        let producers = crate::producers::producers(&w);
+        for name in ["Wooden Horses", "Dolls"] {
+            let good = w.goods.iter().position(|g| g.name == name).unwrap();
+            assert!(producers[workshop].accepts(good), "{name}");
+        }
+        assert_eq!(w.cities.iter().filter(|c| c.start).count(), 7);
+        assert!(!w.cities[workshop].start);
         assert!(w.goods.iter().any(|g| g.name == "Toy Soldiers"));
         assert!(w.goods.iter().any(|g| g.name == "Elves" && g.is_passenger()));
         assert!(w.goods.iter().any(|g| g.name == "Mail" && !g.is_passenger()));
