@@ -153,7 +153,51 @@ fn begin_at(t: &Texture2D, level: i32) {
     with_bound(t, || unsafe { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, level) });
 }
 
+/// Only advertise filtering the driver can apply to mipmapped textures.
+pub fn anisotropy_levels() -> &'static [u8] {
+    use miniquad::gl::*;
+    const LEVELS: &[u8] = &[1, 2, 4, 8, 16];
+    // SAFETY: called on the render thread with the OpenGL context current.
+    thread_local!(static MAX: i32 = unsafe {
+        let (mut n, mut limit) = (0,1);
+        glGetIntegerv(GL_NUM_EXTENSIONS, &mut n);
+        for k in 0..n {
+            let name = glGetStringi(GL_EXTENSIONS, k as u32);
+            if !name.is_null() && matches!(std::ffi::CStr::from_ptr(name.cast()).to_bytes(),
+                b"GL_EXT_texture_filter_anisotropic" | b"GL_ARB_texture_filter_anisotropic") {
+                glGetIntegerv(0x84FF, &mut limit); // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+                break;
+            }
+        }
+        limit.max(1)
+    });
+    &LEVELS[..LEVELS.partition_point(|&x| i32::from(x) <= MAX.with(|m| *m))]
+}
+
+thread_local!(static ANISOTROPY: std::cell::Cell<u8> = const { std::cell::Cell::new(1) });
+
+fn filter(t: &Texture2D, level: u8) {
+    use miniquad::gl::*;
+    // SAFETY: extension checked before enabling or resetting this parameter.
+    with_bound(t, || unsafe { glTexParameterf(GL_TEXTURE_2D, 0x84FE, level as f32) });
+}
+
+pub fn set_anisotropy(wanted: u8) {
+    let level = anisotropy_levels().iter().copied().rfind(|&n| n <= wanted).unwrap_or(1);
+    if ANISOTROPY.replace(level) != level {
+        PICTURES.with_borrow_mut(|(all, _)| {
+            all.retain(|(t, _)| t.width() > 1.0);
+            for (t, _) in all {
+                filter(t, level);
+            }
+        });
+    }
+}
+
 fn remember(t: &Texture2D, last: i32) {
+    if ANISOTROPY.get() > 1 {
+        filter(t, ANISOTROPY.get());
+    }
     PICTURES.with_borrow_mut(|(all, skip)| {
         if *skip > 0 {
             begin_at(t, last.min(*skip));
@@ -256,12 +300,15 @@ vec3 h;
 vec3 light(vec2 bump) {
     bump = bump * 2.0 - 1.0;
     vec3 m = bump.x * tu + bump.y * tv + sqrt(max(1.0 - dot(bump, bump), 0.0)) * up;
+    // Compensate for the fixed sunlight baked into the scenario cube.
+    vec3 original = vec3(0.484275, -0.279596, 0.829038);
+    float shift = max(dot(m, sun), 0.0) - max(dot(m, original), 0.0);
     vec2 o = octa(m);
     vec3 l = texture2D(Tint, vec2((601.0 + 256.0 * o.x) / 857.0, 256.0 * o.y / 601.0)).rgb;
     float s = clamp(dot(normalize(m), h), 0.0, 1.0);
     s *= s;
     s *= s;
-    return l * l * 1.5 + 1.6 * s * s;
+    return l * l * 1.5 * (1.0 + 0.65 * shift) + 1.6 * s * s;
 }
 // one texture's colour (read as sRGB, i.e. squared) and its bump, both times its weight, and
 // the weight
@@ -840,6 +887,7 @@ impl Terrain3d {
     fn ground(&self, view_proj: Mat4, eye: Vec3, which: impl Fn(usize) -> bool) {
         let frustum = Frustum::new(view_proj);
         let mut u = self.ground.uniforms;
+        u.sun = crate::light::direction();
         u.projection = view_proj;
         u.cam = eye.to_array();
         let shade = self.shade();

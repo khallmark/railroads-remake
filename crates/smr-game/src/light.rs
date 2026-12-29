@@ -8,6 +8,16 @@ use std::path::Path;
 /// Towards the sun, turned by 210 and -56 degrees: the game tells it
 /// every shader each frame, whatever their files say.
 pub const SUN: [f32; 3] = [0.484_275, -0.279_596, 0.829_038];
+// The map render and its shadow, cloud and reflection passes share one
+// direction. Restore the original for portraits and interior scenes.
+thread_local!(static DIRECTION: std::cell::Cell<[f32;3]> = const { std::cell::Cell::new(SUN) });
+pub fn direction() -> [f32; 3] {
+    DIRECTION.get()
+}
+pub fn set_direction(sun: [f32; 3]) {
+    DIRECTION.set(sun);
+}
+
 /// The light all around that parts without maps have besides the sun's.
 pub const AROUND: f32 = 35.0 / 255.0;
 

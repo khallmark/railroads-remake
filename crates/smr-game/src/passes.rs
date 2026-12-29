@@ -2,7 +2,7 @@
 
 use crate::clouds::Clouds;
 use crate::direct::Paint;
-use crate::light::SUN;
+use crate::light::direction;
 use anyhow::Result;
 use macroquad::miniquad::{PipelineParams, TextureWrap};
 use macroquad::prelude::*;
@@ -258,7 +258,7 @@ fn fill(blend: &Material) {
 fn sun_view(centre: Vec3, half: f32) -> Mat4 {
     // (a wide one takes in ground far nearer to the sun and farther from it than its middle)
     let out = (half * 0.8).max(10_000.0);
-    let eye = centre + Vec3::from(SUN) * out;
+    let eye = centre + Vec3::from(direction()) * out;
     Mat4::orthographic_rh_gl(-half, half, -half, half, 200.0, out * 2.0) * Mat4::look_at_rh(eye, centre, Vec3::Z)
 }
 
@@ -289,8 +289,8 @@ impl Grid {
 
     /// To the right and up as the sun sees them.
     fn sides() -> [Vec3; 2] {
-        let right = Vec3::Z.cross(SUN.into()).normalize();
-        [right, Vec3::from(SUN).cross(right)]
+        let right = Vec3::Z.cross(direction().into()).normalize();
+        [right, Vec3::from(direction()).cross(right)]
     }
 
     /// The pixel the shadows' picture begins at when `centre` is in its middle.
@@ -301,7 +301,7 @@ impl Grid {
 
     /// The sun's view of `wide` pixels both ways from `at` on.
     fn view(&self, at: IVec2, wide: i32) -> Mat4 {
-        let ([right, up], sun) = (Self::sides(), Vec3::from(SUN));
+        let ([right, up], sun) = (Self::sides(), Vec3::from(direction()));
         let d = (at.as_vec2() + (wide - self.square * ACROSS) as f32 * 0.5) * self.pixel();
         // moved along the ground
         let middle = self.centre + right * d.x + (up - sun * (up.z / sun.z)) * d.y;
@@ -500,7 +500,7 @@ impl Shadows {
             return;
         }
         let mut changed = drifted(self.clouds, time);
-        changed |= self.renew(centre, dist.map(|d| d * 0.95 * SUN[2]), state, &mut still);
+        changed |= self.renew(centre, dist.map(|d| d * 0.95 * direction()[2]), state, &mut still);
         self.centre = centre;
         let (grid, side) = (self.still.grid, self.side as i32);
         let corner = grid.corner(centre);

@@ -35,7 +35,7 @@ impl Clouds {
     /// For a picture taken from the sun with `view`: what to take a place in it (-1 to 1, and 1)
     /// by for the place in the picture of the clouds.
     pub fn over(view: Mat4, time: f32) -> [Vec3; 2] {
-        let (back, sun) = (view.inverse(), Vec3::from(crate::light::SUN));
+        let (back, sun) = (view.inverse(), Vec3::from(crate::light::direction()));
         let at = |x: f32, y: f32| {
             let p = back.project_point3(vec3(x, y, 0.0));
             picture_at((p + sun * ((HIGH - p.z) / sun.z)).truncate(), time)

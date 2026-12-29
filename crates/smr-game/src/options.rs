@@ -30,6 +30,19 @@ pub struct Options {
     /// How far the camera goes out: as in the original, twice as far, or until the whole map is seen.
     pub zoom_out: u8,
     pub full_screen: bool,
+    pub ui_scale: u16,
+    pub lighting: bool,
+    pub daylight: usize,
+    pub weather: usize,
+    pub intensity: f32,
+    pub lamps: bool,
+    pub anisotropy: u8,
+    pub mirror_quality: usize,
+    pub fxaa: bool,
+    pub focus_blur: f32,
+    pub motion_blur: f32,
+    pub fog: f32,
+    pub volumetrics: usize,
     /// Straight to the main menu (the original's SkipOpeningMovies, which only its Settings.ini has).
     pub skip_opening: bool,
     /// Since 1.1 (SkipEraIntro, CopyConsists, CloudsDisabled).
@@ -90,6 +103,19 @@ impl Default for Options {
             key_scroll: 1.0 / 7.0,
             zoom_out: 0,
             full_screen: false,
+            ui_scale: 0,
+            lighting: true,
+            daylight: 0,
+            weather: 0,
+            intensity: 0.65,
+            lamps: true,
+            anisotropy: 1,
+            mirror_quality: 0,
+            fxaa: false,
+            focus_blur: 0.0,
+            motion_blur: 0.0,
+            fog: 0.0,
+            volumetrics: 0,
             skip_opening: false,
             skip_era: false,
             copy_consists: true,
@@ -247,7 +273,7 @@ fn sizes(o: &Options) -> Vec<(u32, u32)> {
     let screen = screen::size();
     // the game takes the whole screen as it is
     if o.full_screen {
-        return vec![screen];
+        return vec![screen::pixels()];
     }
     let mut all: Vec<_> =
         screen::COMMON.into_iter().filter(|s| s.0 <= screen.0 && s.1 <= screen.1).chain([screen::window_size()]).collect();
@@ -330,7 +356,7 @@ const NAME_LEN: usize = 20;
 
 type Section = (&'static str, &'static [Row]);
 
-const SECTIONS: [Section; 7] = [
+const SECTIONS: [Section; 9] = [
     (
         "Game",
         &[
@@ -381,8 +407,16 @@ const SECTIONS: [Section; 7] = [
             ),
             Row::Choice(
                 "Screen Resolution",
-                "Determines the screen resolution.  Changes to this setting will take place immediately.",
-                |o| sizes(o).iter().map(|s| format!("{} x {}", s.0, s.1)).collect(),
+                "Full screen uses the display’s native drawable pixels. Window sizes are in points on Mac.",
+                |o| {
+                    sizes(o)
+                        .iter()
+                        .map(|s| {
+                            let (w, h) = *s;
+                            if o.full_screen { format!("Native ({w} x {h})") } else { format!("{w} x {h}") }
+                        })
+                        .collect()
+                },
                 |o| sizes(o).iter().position(|s| *s == screen::window_size()).unwrap_or(0),
                 |o, k| {
                     let new = sizes(o)[k];
@@ -440,6 +474,14 @@ const SECTIONS: [Section; 7] = [
                 |o| o.shaders.into(),
                 |o, k| o.shaders = k as u8,
             ),
+            Row::Choice(
+                "Interface Scale",
+                "Auto adapts to the window. Larger sizes are limited to keep menus on screen.",
+                |_| screen::SCALES.map(|s| if s == 0 { "Auto".into() } else { format!("{s}%") }).to_vec(),
+                |o| screen::SCALES.iter().position(|&s| s == o.ui_scale).unwrap_or(0),
+                |o, k| o.ui_scale = screen::SCALES[k],
+            ),
+            Row::Check("Water Reflections", "Mirror the shoreline in water with Medium or High shader quality.", |o| &mut o.reflections),
         ],
     ),
     (
@@ -468,6 +510,60 @@ const SECTIONS: [Section; 7] = [
             Row::Check("Fastest Train", "If selected, game will show alerts for the fastest train.", |o| &mut o.alerts[2]),
             Row::Check("Scenario Objective", "If selected, game will show alerts for each objective.", |o| &mut o.alerts[3]),
             Row::Check("Auctions", "If selected, game will show alerts for each auction.", |o| &mut o.alerts[AUCTIONS]),
+        ],
+    ),
+    (
+        "Atmosphere",
+        &[
+            Row::Check("Dynamic Lighting", "Move the sun and cast directional shadows with the time of day.", |o| &mut o.lighting),
+            Row::Choice(
+                "Time of Day",
+                "Choose a fixed sky or the time for one full day in real minutes.",
+                |_| names(&["Noon", "Dawn", "Sunset", "Night", "Cycle (3 min)", "Cycle (10 min)", "Cycle (30 min)"]),
+                |o| o.daylight.min(6),
+                |o, k| o.daylight = k,
+            ),
+            Row::Check("Town Lights", "Warm lights appear over towns after sunset.", |o| &mut o.lamps),
+            Row::Choice(
+                "Weather",
+                "Changing weather fades between clear skies, mist, rain and snow.",
+                |_| names(&["Clear", "Mist", "Rain", "Snow", "Changing"]),
+                |o| o.weather.min(4),
+                |o, k| o.weather = k,
+            ),
+            Row::Slider("Weather Intensity", "Adjust haze and precipitation density.", |o| &mut o.intensity),
+        ],
+    ),
+    (
+        "Optics",
+        &[
+            Row::Choice(
+                "Anisotropic Filtering",
+                "Sharpen textures seen at an angle. Choices depend on your graphics card.",
+                |_| smr_game::scene3d::anisotropy_levels().iter().map(|n| if *n == 1 { "Off".into() } else { format!("{n}x") }).collect(),
+                |o| smr_game::scene3d::anisotropy_levels().iter().rposition(|&n| n <= o.anisotropy).unwrap_or(0),
+                |o, k| o.anisotropy = smr_game::scene3d::anisotropy_levels()[k],
+            ),
+            Row::Choice(
+                "Reflection Resolution",
+                "Detail of shoreline reflections. Enable Water Reflections under Graphics.",
+                |_| names(&["512", "1024", "2048"]),
+                |o| o.mirror_quality.min(2),
+                |o, k| o.mirror_quality = k,
+            ),
+            Row::Check("FXAA", "Smooth high-contrast edges after rendering. Can be combined with hardware anti-aliasing.", |o| &mut o.fxaa),
+            Row::Slider("Depth of Field", "Keep the map near the camera target sharp. Move fully left to disable.", |o| &mut o.focus_blur),
+            Row::Slider("Camera Motion Blur", "Soften motion when panning or rotating. Move fully left to disable.", |o| {
+                &mut o.motion_blur
+            }),
+            Row::Slider("Distance Fog", "Fade distant scenery into haze. Move fully left to disable.", |o| &mut o.fog),
+            Row::Choice(
+                "Volumetric Lighting",
+                "Sample sunlight through low fog and moving clouds. High costs more GPU time.",
+                |_| names(&["Off", "Low", "High"]),
+                |o| o.volumetrics.min(2),
+                |o, k| o.volumetrics = k,
+            ),
         ],
     ),
     // its rows are the commands of the key map
@@ -627,6 +723,12 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
         "Graphics" => {
             let wide = 300.0 + more(700.0) * 0.5;
             let step = LINE + LIST + 20.0;
+            if i == 9 {
+                return check(100.0 + wide, 46.0, wide);
+            }
+            if i == 8 {
+                return list(50.0, 26.0, wide);
+            }
             // two columns alike: a check box over three lists
             let (x, y) = (if i < 4 { 50.0 } else { 100.0 + wide }, 100.0 + 2.0 * LINE + 20.0);
             match i % 4 {
@@ -634,6 +736,19 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
                 n => list(x, y + BOX + 20.0 + (n as f32 - 1.0) * step, wide),
             }
         }
+        "Optics" => match i {
+            0 | 1 => list(50.0, 64.0 + k * 90.0, 300.0),
+            2 => check(50.0, 244.0, 300.0),
+            3..=5 => slider(400.0, 64.0 + (k - 3.0) * 90.0, 300.0),
+            _ => list(400.0, 334.0, 300.0),
+        },
+        "Atmosphere" => match i {
+            0 => check(50.0, 82.0, 300.0),
+            1 => list(50.0, 140.0, 300.0),
+            2 => check(50.0, 222.0, 300.0),
+            3 => list(400.0, 140.0, 300.0),
+            _ => slider(400.0, 222.0, 300.0),
+        },
         "Sound" => {
             let wide = 300.0 + more(680.0) * 0.5;
             let step = LINE + BOX + 50.0;
@@ -993,6 +1108,8 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
     let mut o = opts.clone();
     if SECTIONS[ui.tab].0 == "Graphics" {
         let (card, driver) = screen::card();
+        let scale = screen::ui_scale(opts.ui_scale) * 100.0;
+        label(&format!("Current scale {scale:.0}%"), vec2(place(9).1.x, page().y + 34.0));
         let at = vec2(page().x + 158.0, page().y + 108.0);
         label(&format!("Graphics Card Type: {card}"), at);
         label(&format!("Driver Version: {driver}"), at + vec2(0.0, LINE));
@@ -1055,6 +1172,26 @@ mod tests {
         let folder = folder_told();
         assert!(folder.ends_with("mods") && !std::path::Path::new(&folder).is_absolute(), "{folder}");
         UI.set(State { tab: 0, ..UI.get() });
+    }
+
+    #[test]
+    fn display_and_atmosphere_round_trip() {
+        let mut o = Options::read(b"{}").unwrap();
+        assert_eq!((o.ui_scale, o.weather, o.daylight), (0, 0, 0));
+        o.anisotropy = 8;
+        o.mirror_quality = 2;
+        o.fxaa = true;
+        o.motion_blur = 0.2;
+        o.focus_blur = 0.6;
+        o.volumetrics = 2;
+        o.fog = 0.3;
+        o.ui_scale = 250;
+        o.daylight = 6;
+        o.weather = 4;
+        o.lamps = false;
+        o.lighting = false;
+        o.intensity = 0.75;
+        assert!(Options::read(&serde_json::to_vec(&o).unwrap()).unwrap() == o);
     }
 
     #[test]
