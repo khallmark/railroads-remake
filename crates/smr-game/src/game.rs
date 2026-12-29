@@ -250,12 +250,15 @@ struct SaveFile {
 }
 
 impl SaveFile {
-    fn city_sites_match(&self, world: &World) -> bool {
-        world
-            .cities
-            .iter()
-            .enumerate()
-            .all(|(i, city)| self.producers.get(i).is_some_and(|p| p.owner == Owner::City(i) && p.pos[..2] == city.pos))
+    fn city_layout_matches(&self, world: &World) -> bool {
+        world.cities.iter().enumerate().all(|(i, city)| {
+            let Some(p) = self.producers.get(i) else { return false };
+            // Extra towns on enlarged maps come from other scenarios and can have
+            // levels that were never defined by the holiday scenario.
+            p.owner == Owner::City(i)
+                && p.pos[..2] == city.pos
+                && (!city.tag.starts_with("TAG_SANTA_") || world.city_type(p.level).is_some())
+        })
     }
 
     /// The file appears whole or not at all: an older one stays until the new one is written.
@@ -587,10 +590,12 @@ impl Game {
 
     fn save_file(&self) -> SaveFile {
         SaveFile {
-            version: if self.world.layout.inherit_city_types {
+            version: if self.world.layout.inherit_city_types
+                || self.world.layout.manhattan
+                || self.world.layout.regional
+                || self.world.files.folder.eq_ignore_ascii_case("Santa")
+            {
                 CITY_TYPES_VERSION
-            } else if self.world.layout.manhattan || self.world.layout.regional {
-                PLACEMENT_VERSION
             } else {
                 LEGACY_VERSION
             },
@@ -658,10 +663,10 @@ impl Game {
             .0;
         let mut layout = h.layout;
         // Two early Super builds wrote version 3 without marking which city sizes they used.
-        // Try the other generator only if the saved city sites rule out the earlier one.
-        if h.version == PLACEMENT_VERSION && layout.cities && !layout.inherit_city_types && folder.eq_ignore_ascii_case("Santa") {
+        // Fixed maps can have identical sites but require different city levels.
+        if h.version == PLACEMENT_VERSION && !layout.inherit_city_types && folder.eq_ignore_ascii_case("Santa") {
             let file: SaveFile = serde_json::from_slice(&bytes)?;
-            if !file.city_sites_match(&World::load_layout(install, &folder, layout)?) {
+            if !file.city_layout_matches(&World::load_layout(install, &folder, layout)?) {
                 layout.inherit_city_types = true;
             }
         }
@@ -689,8 +694,8 @@ impl Game {
         let mut f: SaveFile = serde_json::from_slice(&std::fs::read(path)?)?;
         ensure!(supported_version(f.version), "Save version {} is not supported", f.version);
         ensure!(f.scenario == world.name, "Save is for {}, not {}", f.scenario, world.name);
-        if f.version == PLACEMENT_VERSION && f.layout.cities {
-            ensure!(f.city_sites_match(&world), "Saved city positions do not match this map");
+        if f.version == PLACEMENT_VERSION && (f.layout.cities || world.files.folder.eq_ignore_ascii_case("Santa")) {
+            ensure!(f.city_layout_matches(&world), "Saved city positions or levels do not match this map");
             f.layout.inherit_city_types = world.layout.inherit_city_types;
         }
         ensure!(f.layout == world.layout, "Save is for another map of {}", world.name);
@@ -7065,6 +7070,33 @@ pub(crate) mod tests {
 
     #[test]
     #[ignore = "needs the Mac game"]
+    fn fixed_santa_saves_recover_city_levels_and_growth() {
+        let install = install_dir();
+        if !crate::locate::mac_version(&install) {
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("smr-santa-fixed-{}.json", std::process::id()));
+        let game = Game::new(World::load_scenario(&install, "Santa").unwrap());
+        let mut file = serde_json::to_value(game.save_file()).unwrap();
+        file["version"] = 3.into();
+        file["layout"].as_object_mut().unwrap().remove("inherit_city_types");
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let (folder, layout) = Game::saved_map(&install, &path).unwrap();
+        assert!(layout.inherit_city_types);
+        let wrong = Layout { inherit_city_types: false, ..layout };
+        assert!(Game::load_game(World::load_layout(&install, &folder, wrong).unwrap(), &path).is_err());
+        let mut loaded = Game::load_game(World::load_layout(&install, &folder, layout).unwrap(), &path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let workshop = loaded.world.cities.iter().find(|c| c.name == "Santa's Workshop").unwrap();
+        assert_eq!(workshop.level, 3);
+        assert!(loaded.world.city_type(workshop.level).is_some());
+        let town = loaded.world.cities.iter().position(|c| c.level == 1).unwrap();
+        loaded.set_city_level(town, 2);
+        assert_eq!(loaded.world.cities[town].level, 2);
+    }
+
+    #[test]
+    #[ignore = "needs the Mac game"]
     fn randomized_santa_saves_match_their_depots() {
         let install = install_dir();
         if !crate::locate::mac_version(&install) {
@@ -7077,7 +7109,7 @@ pub(crate) mod tests {
             let town = game.world.cities.iter().position(|c| c.tag == "TAG_SANTA_NAME_JULEMANDEN").unwrap();
             game.start_depot(0, town).unwrap();
             let mut file = serde_json::to_value(game.save_file()).unwrap();
-            assert_eq!(file["version"], if inherit_city_types { 4 } else { 3 });
+            assert_eq!(file["version"], 4);
             file["version"] = 3.into();
             file["layout"].as_object_mut().unwrap().remove("inherit_city_types");
             std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
@@ -7086,8 +7118,16 @@ pub(crate) mod tests {
             let loaded = Game::load_game(World::load_layout(&install, &folder, saved).unwrap(), &path).unwrap();
             assert_eq!(loaded.net.station_centre(0), game.net.station_centre(0));
             assert_eq!(loaded.world.cities[town].pos, game.world.cities[town].pos);
+            let copy = loaded.save_file();
+            assert_eq!(copy.version, 4);
+            assert_eq!(copy.layout, layout);
             let wrong = Layout { inherit_city_types: !inherit_city_types, ..layout };
             assert!(Game::load_game(World::load_layout(&install, &folder, wrong).unwrap(), &path).is_err());
+            copy.write(&path).unwrap();
+            let (_, saved_again) = Game::saved_map(&install, &path).unwrap();
+            assert_eq!(saved_again, layout);
+            let reloaded = Game::load_game(World::load_layout(&install, &folder, saved_again).unwrap(), &path).unwrap();
+            assert_eq!(reloaded.net.station_centre(0), game.net.station_centre(0));
         }
         std::fs::remove_file(path).unwrap();
     }
@@ -7097,7 +7137,7 @@ pub(crate) mod tests {
     fn saves_protect_city_placement_and_load_older_layouts() {
         let install = install_dir();
         let path = std::env::temp_dir().join(format!("smr-layout-{}.json", std::process::id()));
-        for (manhattan, regional, version) in [(false, false, 2), (true, false, 3), (true, true, 4)] {
+        for (manhattan, regional, version) in [(false, false, 2), (true, false, 4), (true, true, 4)] {
             let layout = Layout { manhattan, regional, inherit_city_types: regional, ..Layout::default() };
             let g = Game::new(World::load_layout(&install, "US_East", layout).unwrap());
             g.save_game(&path).unwrap();
