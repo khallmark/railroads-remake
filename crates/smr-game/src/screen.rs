@@ -354,7 +354,19 @@ pub fn card() -> (String, String) {
         let s = unsafe { gl::glGetString(what) };
         if s.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(s.cast()) }.to_string_lossy().into_owned() }
     };
-    (read(GL_RENDERER), driver(&read(gl::GL_VERSION)))
+    card_details(read(GL_RENDERER), &read(gl::GL_VERSION))
+}
+
+fn card_details(renderer: String, version: &str) -> (String, String) {
+    // ANGLE wraps the GPU name in vendor and OS build information that
+    // overflows the Graphics panel. The full renderer stays in the startup log.
+    if let Some((_, details)) = renderer.split_once("ANGLE Metal Renderer: ") {
+        let gpu = details.split(',').next().unwrap_or_default().trim_end_matches(')');
+        let angle = version.split_once("ANGLE ").and_then(|(_, v)| v.split_whitespace().next());
+        let driver = angle.map_or_else(|| "ANGLE".into(), |v| format!("ANGLE {}", v.trim_end_matches([')', ','])));
+        return (format!("{gpu} (Metal)"), driver);
+    }
+    (renderer, driver(version))
 }
 
 /// The driver's own number, the last in what it says of its OpenGL.
@@ -365,6 +377,16 @@ fn driver(version: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::fitting;
+
+    #[test]
+    fn angle_metal_fits_the_graphics_panel() {
+        let card = "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Max, Version 27.4 (Build 26D5036g))";
+        assert_eq!(
+            super::card_details(card.into(), "OpenGL ES 3.0 (ANGLE 2.1 git hash: abc)"),
+            ("Apple M2 Max (Metal)".into(), "ANGLE 2.1".into())
+        );
+        assert_eq!(super::card_details("Apple M2 Max".into(), "4.1 Metal - 88"), ("Apple M2 Max".into(), "88".into()));
+    }
 
     #[test]
     fn drivers_tell_their_version_last() {
