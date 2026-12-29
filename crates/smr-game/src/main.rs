@@ -1941,7 +1941,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         }
         // F11: debug overlay; F10: our track shaping and rival rules on/off (off by default = original);
         // not over the options, where a key may be pressed to be a command's
-        let ours = options_open.is_none() && !options_closed;
+        let ours = options_open.is_none() && !options_closed && no_buy;
         if ours && (is_key_pressed(KeyCode::F11) || (cmd && !shift && is_own_key_pressed(KeyCode::D))) {
             debug.level = (debug.level + 1) % 3;
         }
@@ -2269,7 +2269,17 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             let (mut close, mut done) = (false, true);
             let sale = game.engines_for_sale();
             let picking = d.picking.is_some();
-            let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
+            // Route bindings consume the press before panel deletion or Enter confirmation.
+            let handled = !picking
+                && !no_buy
+                && hit.is_none()
+                && d.route_key(
+                    is_ctrl_key_pressed(KeyCode::Tab),
+                    is_key_pressed(KeyCode::F),
+                    is_key_pressed(KeyCode::Delete) || is_key_pressed(keys::REMOVE),
+                    is_ctrl_key_pressed(KeyCode::Backspace),
+                );
+            let enter = !handled && enter_pressed();
             if let Some(e) = d.picking {
                 let k = sale.iter().position(|&x| x == e).unwrap_or(0);
                 let to = match hit {
@@ -2340,10 +2350,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                 }
                 Some(RouteHit::Delete) => d.drop_stop(),
                 Some(RouteHit::Cancel) => close = true,
-                None if !picking && !no_buy => d.delete_by_key(
-                    is_key_pressed(KeyCode::Delete) || is_key_pressed(keys::REMOVE),
-                    is_ctrl_key_pressed(KeyCode::Backspace),
-                ),
                 _ => {}
             }
             // (the hall has a sound of its own)
@@ -2588,14 +2594,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         }
         button |= sold == Some(true);
         failed |= sold == Some(false);
-        if let Some(d) = buy.as_mut().filter(|d| !asked && d.picking.is_none()) {
-            if is_ctrl_key_pressed(KeyCode::Tab) && !d.stops.is_empty() {
-                d.edit = (d.edit + 1) % d.stops.len();
-            }
-            if is_key_pressed(KeyCode::F) && !d.plan.is_empty() {
-                d.plan[d.edit].wait_full = !d.plan[d.edit].wait_full;
-            }
-        }
         // the slide-out panel of the selected train, place or track
         let subject = sel_train
             .filter(|&i| i < game.trains.len())
@@ -5347,6 +5345,24 @@ impl BuyDialog {
         self.plan.push(smr_game::train::StopPlan { wait_full: false, ..last });
     }
 
+    /// Return true when Enter must not also submit the route.
+    fn route_key(&mut self, next: bool, wait: bool, selected: bool, last: bool) -> bool {
+        if next {
+            if !self.stops.is_empty() {
+                self.edit = (self.edit + 1) % self.stops.len();
+            }
+        } else if wait {
+            if let Some(plan) = self.plan.get_mut(self.edit) {
+                plan.wait_full = !plan.wait_full;
+            }
+        } else if last || self.popup && selected {
+            self.delete_by_key(selected, last);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// A single press can match both Delete Selected and Remove Last Stop.
     fn delete_by_key(&mut self, selected: bool, last: bool) {
         if self.popup && selected {
@@ -6151,6 +6167,24 @@ mod tests {
         cam.see(None);
         assert!(!cam.manual_pitch);
         assert_eq!(cam.pitch, camera_pitch(cam.dist));
+    }
+
+    #[test]
+    fn route_bindings_consume_delete_and_enter() {
+        let mut d = NO_ROUTE;
+        for i in 0..3 {
+            d.add_stop(i, false);
+        }
+        (d.edit, d.popup) = (0, true);
+        assert!(d.route_key(true, false, true, false));
+        assert_eq!((d.edit, d.stops.as_slice(), d.plan.len()), (1, &[0, 1, 2][..], 3));
+        assert!(d.route_key(false, true, true, false));
+        assert!(d.plan[1].wait_full);
+        let submit = !d.route_key(false, false, false, true) && d.stops.len() > 1;
+        assert!(!submit);
+        assert_eq!(d.stops, [0, 1]);
+        assert_eq!(d.plan.len(), 2);
+        assert!(!d.route_key(false, false, false, false));
     }
 
     #[test]
