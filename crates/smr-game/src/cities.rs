@@ -108,7 +108,7 @@ pub fn block(install: &Path, scenario_cities: Option<&Path>) -> f32 {
 }
 
 impl CityModels {
-    /// Global RRT_Cities.xml, restricted to the models the scenario lists.
+    /// Load the merged city models, keeping the scenario's selection and any landmarks its cities use.
     pub fn load(install: &Path, scenario_cities: &Path) -> Result<Self> {
         let common = crate::lists::tree(install, "RRT_Cities.xml")?;
         let scenario = read_xml(scenario_cities)?.tree;

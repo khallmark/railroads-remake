@@ -273,8 +273,8 @@ pub(crate) fn builtin(install: &Path, id: &str) -> Result<PathBuf> {
     Ok(install.to_path_buf())
 }
 
-/// The path that stands for the install while the scenario `id` is played: the install itself for
-/// one of the game's own. `done` goes from 0 to 1000 while a map is unpacked.
+/// Santa and player maps use their own scenario file as the lookup root. Other built-in maps
+/// use the installation directory. `done` goes from 0 to 1000 while an archive is unpacked.
 pub fn open(install: &Path, id: &str, done: &AtomicU32) -> Result<PathBuf> {
     if !id.starts_with(PREFIX) {
         return builtin(&files::base(install), id);
