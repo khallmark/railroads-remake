@@ -1421,7 +1421,7 @@ where
     //let () = msg_send![window, setReleasedWhenClosed: NO];
     let () = msg_send![window, setTitle: title];
 
-    let angle_dir = std::env::var_os("SMR_ANGLE_DIR");
+    let angle_dir = super::angle::directory();
     let view = match conf.platform.apple_gfx_api {
         AppleGfxApi::OpenGl if angle_dir.is_some() => {
             let view: ObjcId = msg_send![define_opengl_view_class(), alloc];

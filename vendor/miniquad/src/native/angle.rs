@@ -3,6 +3,7 @@
 use super::gl;
 use std::ffi::{c_char, c_void, CString};
 use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 type Handle = *mut c_void;
@@ -11,6 +12,40 @@ extern "C" {
     fn dlopen(path: *const c_char, mode: i32) -> Handle;
     fn dlsym(handle: Handle, symbol: *const c_char) -> Handle;
     fn dlerror() -> *const c_char;
+}
+
+/// Super carries its own ANGLE pair. Only look inside the running app, never in
+/// the working directory or another application. An empty override selects OpenGL.
+pub(super) fn directory() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("SMR_ANGLE_DIR") {
+        return (!dir.is_empty()).then(|| PathBuf::from(dir));
+    }
+    bundled_directory(&std::env::current_exe().ok()?)
+}
+
+fn bundled_directory(exe: &Path) -> Option<PathBuf> {
+    if !exe.ends_with("Contents/MacOS/Railroads-RE-Super") {
+        return None;
+    }
+    let dir = exe.parent()?.parent()?.join("Frameworks");
+    (dir.join("libEGL.dylib").is_file() && dir.join("libGLESv2.dylib").is_file())
+        .then_some(dir)
+}
+
+#[test]
+fn only_super_uses_its_complete_angle_pair() {
+    let root = std::env::temp_dir().join(format!("super-{}.app", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let frameworks = root.join("Contents/Frameworks");
+    std::fs::create_dir_all(&frameworks).unwrap();
+    let exe = root.join("Contents/MacOS/Railroads-RE-Super");
+    assert_eq!(bundled_directory(&exe), None);
+    std::fs::write(frameworks.join("libEGL.dylib"), []).unwrap();
+    assert_eq!(bundled_directory(&exe), None);
+    std::fs::write(frameworks.join("libGLESv2.dylib"), []).unwrap();
+    assert_eq!(bundled_directory(&exe), Some(frameworks));
+    assert_eq!(bundled_directory(&exe.with_file_name("Railroads-RE-Extended")), None);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 pub struct Surface {

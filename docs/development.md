@@ -22,20 +22,25 @@ Fixes go to `main`, new features to `next`. Pull requests must not contain files
 
 ## Metal on macOS
 
-Extended can run the same terrain, models, post-processing and scaled interface through ANGLE's Metal backend.
-The game issues OpenGL ES 3 calls and ANGLE translates them and the shaders to Metal at runtime. Apple OpenGL
-remains the default.
+Super uses ANGLE's Metal backend when opened from Finder. It loads the matching
+`libEGL.dylib` and `libGLESv2.dylib` from its own `Contents/Frameworks`. The game issues OpenGL ES 3
+calls and ANGLE translates them and the shaders to Metal at runtime. No launch configuration is needed.
 
-Use matching `libEGL.dylib` and `libGLESv2.dylib` from a trusted Metal-enabled ANGLE build for the architecture
-of the running game. The libraries are loaded as executable code. They are not included in the macOS package.
-Set the absolute directory for one launch.
+To build the local Super app for the current Mac, supply a trusted, signed Metal-enabled ANGLE pair
+and its license notices. The build checks the architecture and signatures, bundles the files and
+signs the app. The libraries are executable code. Keep them out of Git.
 
 ```sh
-SMR_ANGLE_DIR=/absolute/path/to/angle cargo run --release -p smr-game
+SMR_ANGLE_DIR=/absolute/path/to/angle SMR_ANGLE_NOTICES=/absolute/path/to/LICENSES.chromium.html \
+  sh packaging/build-macos.sh --super
 ```
 
-The startup log should identify `ANGLE Metal Renderer` and the GPU. An explicit Metal request fails at startup
-if the libraries or required device capabilities are missing. Unset `SMR_ANGLE_DIR` to return to Apple OpenGL.
+Copy `target/super/Railroads-RE Extended (Super).app` to Applications. Open Options → Graphics to
+check the backend. The startup log should identify `ANGLE Metal Renderer` and the GPU.
+
+Ordinary Extended packages and Cargo builds default to Apple OpenGL. Super also uses OpenGL if
+either bundled library is missing. Set `SMR_ANGLE_DIR` to an empty value to force OpenGL, or to an
+absolute directory to override the bundled pair. An invalid explicit path fails at startup.
 A saved multisample count above the GPU's limit is reduced for the session.
 
 For a smoke test with installed game data, enable the desired effects in Options, then run
