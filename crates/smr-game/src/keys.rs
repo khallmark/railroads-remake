@@ -558,6 +558,21 @@ fn read_layout(xml: &str, left_hand: bool) -> Bindings {
             out.insert((id, ctrl), UNBOUND);
         }
     }
+    // Older editors wrote every binding, including defaults. Resolve a route shortcut
+    // that could steal Delete even when both commands were present in the file.
+    for route in [(KeyCode::Tab, true), (KeyCode::F, false)] {
+        for delete in [(KeyCode::Delete, false), (REMOVE, false)] {
+            let binding = |(key, ctrl)| out.get(&(key, ctrl)).copied().unwrap_or_else(|| start(key, ctrl));
+            let chord = binding(route);
+            if chord != UNBOUND && chord == binding(delete) {
+                let clear = if out.contains_key(&delete) { route } else { delete };
+                if out.contains_key(&route) && out.contains_key(&delete) {
+                    eprintln!("Keyboard conflict on {}. Keeping Delete Selected Object.", display(chord));
+                }
+                out.insert(clear, UNBOUND);
+            }
+        }
+    }
     out
 }
 
@@ -678,6 +693,24 @@ fn speed_alias_in(map: &Bindings, c: Chord, train: bool, track: TrackStage) -> b
         && track.allows_speed(ctrl)
         && map.get(&(c.key, true)).copied().unwrap_or(default) == default
         && !occupied_in(map, c, train, track)
+}
+
+/// These shortcuts are handled outside the editable command table. They must
+/// keep the chord for the whole hold, even after the initial press.
+pub fn camera_alias(c: Chord, cmd: bool, on_map: bool, reports: bool) -> bool {
+    use KeyCode::*;
+    let [ctrl, shift, _] = c.held;
+    on_map && ctrl && c.key == R
+        || cmd
+            && match c.key {
+                Key0 => on_map && !shift,
+                Key1 | Key2 | Key3 | Key4 | Key5 | Key6 | Key7 => reports && !shift,
+                Comma => on_map,
+                D => !shift,
+                S | L => on_map && shift,
+                A | K => shift,
+                _ => false,
+            }
 }
 
 /// Shift accelerates camera movement. The original pan keys also accept Ctrl or Cmd.
@@ -949,6 +982,40 @@ mod tests {
         let mut map = Bindings::new();
         replace(&mut map, index("RouteRemove"), start(KeyCode::Delete, false));
         assert!(!map.contains_key(&(KeyCode::Delete, false)));
+    }
+
+    #[test]
+    fn saved_route_conflicts_keep_custom_keys_and_shared_backspace() {
+        use KeyCode::*;
+        for route in [(Tab, true), (F, false)] {
+            let delete = (Delete, false);
+            let mut map = Bindings::from([(route, start(Delete, false))]);
+            let loaded = read(&write(&map));
+            assert_eq!(loaded[&delete], UNBOUND);
+            assert_eq!(loaded[&route], start(Delete, false));
+            map = Bindings::from([(delete, start(route.0, route.1))]);
+            let loaded = read(&write(&map));
+            assert_eq!(loaded[&route], UNBOUND);
+            assert_eq!(loaded[&delete], map[&delete]);
+            map = Bindings::from([(delete, start(J, false)), (route, start(J, false))]);
+            let loaded = read(&write(&map));
+            assert_eq!(loaded[&route], UNBOUND);
+            assert_eq!(loaded[&delete], start(J, false));
+            assert!(!loaded.contains_key(&(Backspace, true)));
+            assert!(!loaded.contains_key(&(REMOVE, false)));
+        }
+    }
+
+    #[test]
+    fn held_pan_yields_to_command_aliases() {
+        use KeyCode::*;
+        let pan = |key, cmd| camera_modifiers(Up, start(key, false), [true, false, false], |c| camera_alias(c, cmd, true, true));
+        for _ in 0..3 {
+            assert!(!pan(Key0, true));
+            assert!(!pan(Key5, true));
+            assert!(pan(Key0, false));
+            assert!(pan(Up, true));
+        }
     }
 
     #[test]
