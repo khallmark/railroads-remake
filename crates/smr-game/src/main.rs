@@ -598,6 +598,16 @@ enum Tool {
     Parallel(Option<smr_game::parallel::Start>),
 }
 
+impl Tool {
+    fn track_stage(self) -> keys::TrackStage {
+        match self {
+            Tool::Track(None) => keys::TrackStage::ChoosingStart,
+            Tool::Track(Some(_)) | Tool::TrackFree(_) | Tool::TrackCut(..) => keys::TrackStage::Laying,
+            _ => keys::TrackStage::Off,
+        }
+    }
+}
+
 fn color_u8(c: Color) -> [u8; 4] {
     c.into()
 }
@@ -1757,8 +1767,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // Only the active map or paused free camera receives camera input.
         let camera_keys = (on_map || free_keys && flying.is_some()) && !painting && !choosing && !log.list.focus && !typing() && !caught();
         let mods = held();
-        let track = matches!(tool, Tool::Track(_) | Tool::TrackFree(_) | Tool::TrackCut(..));
-        // Shift accelerates an unmodified camera key unless that chord has its own action.
+        let track = tool.track_stage();
         let train_selected = sel_train.is_some();
         let camera_down = |id| {
             if !camera_keys {
@@ -1767,10 +1776,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             let Some(c) = keys::bound(id, true) else { return false };
             key_itself(c.key, macroquad::input::is_key_down)
                 && !focus::takes(c.key)
-                && (mods == c.held
-                    || mods == [false, true, false]
-                        && c.held == [false; 3]
-                        && !keys::occupied(keys::Chord { key: c.key, held: mods }, train_selected, track))
+                && keys::camera_modifiers(id, c, mods, |chord| keys::occupied(chord, train_selected, track))
         };
         let (movement, yaw, tilt, zoom) = camera_input(camera_down);
         let arrows = camera_down(KeyCode::F24) as i32 - camera_down(KeyCode::F23) as i32;
@@ -1882,7 +1888,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if let Some(n) = number("--options-tab").filter(|_| frame == 1) {
             options::show_tab(&opts, n, number("--options-list"));
         }
-        // the list of keys: Cmd + / or Ctrl + /, and closed by anything
+        // Close keyboard help with its current shortcut, Escape or a click.
         if keys_help
             && (is_mouse_button_pressed(MouseButton::Left) || is_key_pressed(KeyCode::Escape) || is_ctrl_key_pressed(KeyCode::Slash))
         {
@@ -2272,7 +2278,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // or a dialogue is open
         let paint_esc = naming.is_none() && !choosing && (tool == Tool::Look || customize.as_ref().is_some_and(|c| c.tool));
         // these have an Esc of their own, and the buyout waits for its answer
-        let own_esc = covered
+        let mut own_esc = covered
             || choosing
             || painting && free_keys && paint_esc
             || route_ask.is_some()
@@ -2391,6 +2397,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     is_key_pressed(KeyCode::Delete) || is_key_pressed(keys::REMOVE),
                     is_ctrl_key_pressed(KeyCode::Backspace),
                 );
+            // A route shortcut can share a chord with the game menu.
+            own_esc |= handled;
             let enter = !handled && enter_pressed();
             if let Some(e) = d.picking {
                 let k = sale.iter().position(|&x| x == e).unwrap_or(0);
@@ -2524,8 +2532,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         // + and - set the game speed, but the height of the track end while laying track
         // (the original's "Track" keys); with Ctrl they always set the speed
-        let laying = matches!(tool, Tool::Track(Some(_)) | Tool::TrackFree(_) | Tool::TrackCut(..));
-        if on_map && (!laying || ctrl) {
+        let track = tool.track_stage();
+        if on_map && track.allows_speed(ctrl) {
             let speed_key = |k| {
                 is_ctrl_key_pressed(k)
                     || ctrl
@@ -2704,7 +2712,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let clicked = is_mouse_button_pressed(MouseButton::Left) && !ui_click && on_map;
         // Delete or Backspace: sell the selected train or remove the selected track; a station goes only with its last track. It clicks when something went,
         // or else, with anything selected, gives the error sound
-        let laying = matches!(tool, Tool::Track(Some(_)) | Tool::TrackFree(_) | Tool::TrackCut(..));
+        let laying = tool.track_stage() == keys::TrackStage::Laying;
         let delete = on_map && (is_key_pressed(KeyCode::Delete) || (is_key_pressed(keys::REMOVE) && !laying));
         let mut sold = None;
         if delete && let Some(i) = sel_train.filter(|&i| i < game.trains.len()) {
@@ -5699,7 +5707,7 @@ impl BuyDialog {
         self.plan.push(smr_game::train::StopPlan { wait_full: false, ..last });
     }
 
-    /// Return true when Enter must not also submit the route.
+    /// A handled press must not also submit or close the route.
     fn route_key(&mut self, next: bool, wait: bool, selected: bool, last: bool) -> bool {
         if next {
             if !self.stops.is_empty() {
@@ -5964,7 +5972,7 @@ fn draw_keys() {
             }
         }
     }
-    let close = format!("Esc, a click or {} + / closes. On a Mac the F keys work with fn too.", keys::MODIFIER);
+    let close = keys::help_footer(keys::bound(KeyCode::Slash, true));
     ui::text(&close, x + 16.0, y + h - 8.0, 14.0, LIGHTGRAY);
 }
 
