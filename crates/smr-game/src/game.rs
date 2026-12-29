@@ -565,7 +565,11 @@ impl Game {
 
     fn save_file(&self) -> SaveFile {
         SaveFile {
-            version: if self.world.layout.manhattan || self.world.layout.regional { PLACEMENT_VERSION } else { LEGACY_VERSION },
+            version: if self.world.layout.manhattan || self.world.layout.regional || self.world.layout.inherit_city_types {
+                PLACEMENT_VERSION
+            } else {
+                LEGACY_VERSION
+            },
             scenario: self.world.name.clone(),
             folder: self.world.files.folder.clone(),
             layout: self.world.layout,
@@ -6493,7 +6497,7 @@ pub(crate) mod tests {
         let install = install_dir();
         let path = std::env::temp_dir().join(format!("smr-layout-{}.json", std::process::id()));
         for (manhattan, regional, version) in [(false, false, 2), (true, false, 3), (true, true, 3)] {
-            let layout = Layout { manhattan, regional, ..Layout::default() };
+            let layout = Layout { manhattan, regional, inherit_city_types: regional, ..Layout::default() };
             let g = Game::new(World::load_layout(&install, "US_East", layout).unwrap());
             g.save_game(&path).unwrap();
             let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -6511,6 +6515,7 @@ pub(crate) mod tests {
                 let fields = file["layout"].as_object_mut().unwrap();
                 fields.remove("manhattan");
                 fields.remove("regional");
+                fields.remove("inherit_city_types");
             }
             file["version"] = 2.into();
             std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
