@@ -47,7 +47,7 @@ pub async fn installers(install: &Path) {
 /// first; None when that fails, which a window has told.
 pub async fn place(install: &Path, id: &str) -> Option<PathBuf> {
     let _plain = smr_game::lang::plain();
-    if !id.starts_with(maps::PREFIX) {
+    if !id.starts_with(maps::PREFIX) && !id.eq_ignore_ascii_case("Santa") {
         return Some(smr_game::files::base(install));
     }
     let done = Arc::new(AtomicU32::new(0));
