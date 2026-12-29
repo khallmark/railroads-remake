@@ -1815,6 +1815,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let mods = held();
         let track = tool.track_stage();
         let train_selected = sel_train.is_some();
+        let reports_open = !game.level().train_table && !game.players[0].out;
         let camera_down = |id| {
             if !camera_keys {
                 return false;
@@ -1822,7 +1823,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             let Some(c) = keys::bound(id, true) else { return false };
             key_itself(c.key, macroquad::input::is_key_down)
                 && !focus::takes(c.key)
-                && keys::camera_modifiers(id, c, mods, |chord| keys::occupied(chord, train_selected, track))
+                && keys::camera_modifiers(id, c, mods, |chord| {
+                    keys::camera_alias(chord, cmd, on_map, free_keys && no_buy && reports_open)
+                        || keys::occupied(chord, train_selected, track)
+                })
         };
         let (movement, yaw, tilt, zoom) = camera_input(camera_down);
         let arrows = camera_down(KeyCode::F24) as i32 - camera_down(KeyCode::F23) as i32;
@@ -1889,7 +1893,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // an F key, or on a Mac its Command twin; also over the report screen, which they turn (Alt+F4 closes the window)
         let f_key = |f, twin| free_keys && no_buy && (is_key_pressed(f) || cmd && !shift && is_own_key_pressed(twin));
         // the keys of the reports, not in Train Table nor when you are out
-        let reports_open = !game.level().train_table && !game.players[0].out;
         let report_key = |f, twin| reports_open && f_key(f, twin);
         let cmd_shift = |k| cmd && shift && is_own_key_pressed(k);
         // Ctrl+S, Ctrl+L: saved games by name; F9, F12: the quick save
