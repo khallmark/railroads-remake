@@ -644,6 +644,7 @@ impl Shade {
         late.sort_by(|a, b| b.0.total_cmp(&a.0));
         order.extend(late.into_iter().map(|(_, d, p)| (d, p)));
         let mut n = self.numbers.get();
+        n.sun = crate::light::direction();
         let lit = n.lamp >= 0.0;
         n.projection = unsafe { get_internal_gl() }.quad_gl.get_projection_matrix().to_cols_array();
         let (cube, shadow, env) = (picture(&self.cube), picture(&self.shadow.borrow()), self.env.as_ref().map(picture));

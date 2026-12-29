@@ -153,6 +153,18 @@ pub mod window {
     /// The dpi scaling factor (window pixels to framebuffer pixels)
     /// NOTE: [High DPI Rendering](../conf/index.html#high-dpi-rendering)
     pub fn dpi_scale() -> f32 {
+        native_dpi_scale() * UI_SCALE.get()
+    }
+
+    // Keep native events and window sizes in platform units. Macroquad uses
+    // dpi_scale for projection, font rasterization and inverse mouse mapping.
+    thread_local!(static UI_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) });
+
+    pub fn set_ui_scale(scale: f32) {
+        UI_SCALE.set(scale);
+    }
+
+    pub fn native_dpi_scale() -> f32 {
         let d = native_display().lock().unwrap();
         d.dpi_scale
     }

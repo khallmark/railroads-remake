@@ -1,6 +1,7 @@
 // a program with a window, not one with a console
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod atmosphere;
 mod finder;
 mod headless;
 mod menu;
@@ -1204,6 +1205,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // the time the wind has blown and the clouds have drifted (`--sky`: at the start)
     let mut wind = args.iter().position(|a| a == "--sky").and_then(|i| args.get(i + 1)?.parse().ok()).unwrap_or(0.0f32);
     // the clouds' own time, and the moment they are shown at
+    let mut atmosphere = atmosphere::Sky::default();
     let (mut sky, mut clouds_at) = (wind, wind);
     // the plan the ground is drawn for: its key, what it changed, since when
     let mut plan_ground: (u64, Option<smr_game::earthworks::Rect>, f64) = (plan_key(&[]), None, 0.0);
@@ -2120,7 +2122,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             opts.mute = !opts.mute;
             opts.save();
         }
-        screen::fill(opts.full_screen && !monkey::on(), opts.window);
+        screen::fill(opts.full_screen && !monkey::on(), opts.window, opts.ui_scale);
         // what the options say of the graphics shows at once (the original wants a new game for
         // the shaders and shadows)
         smr_game::scene3d::set_texture_quality(opts.textures);
@@ -3517,6 +3519,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
         }
         let mut meshes = Vec::new();
+        let sun = atmosphere.advance(&opts, if held { 0.0 } else { dt });
+        if sun != atmosphere.previous {
+            shadows.forget();
+            atmosphere.previous = sun;
+        }
+        smr_game::light::set_direction(sun);
         // station buildings and signals
         let mut small: Vec<(String, Mat4)> = Vec::new();
         let mut stand: Vec<(usize, Mat4)> = Vec::new();
@@ -3640,6 +3648,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             terrain.set_bed(&bed);
         }
         perf::mark("mirror");
+        // A minimap mosaic spans several frames. Give every tile the same light.
+        smr_game::light::set_direction(smr_game::light::SUN);
         // the original draws the map anew whenever it is marked as changed
         {
             use std::hash::{Hash, Hasher};
@@ -3671,6 +3681,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 smr_game::passes::ground_picture(2048, routeui::shown(&game), draw)
             }));
         }
+        smr_game::light::set_direction(sun);
         // so the edge of the map shows, and through the edges of the gravel
         clear_background(Color::from_rgba(107, 115, 52, 255));
         set_camera(&camera);
@@ -3764,6 +3775,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         // ---------- 2D overlay ----------
         set_default_camera();
+        smr_game::light::set_direction(smr_game::light::SUN);
+        atmosphere.draw(&opts, &game, &matrix);
         // what the painting window covers does not see the mouse
         let pointer = mouse;
         let mouse = if on_paint { vec2(-1.0, -1.0) } else { mouse };
@@ -4908,7 +4921,7 @@ impl Models {
     /// A picture of the window's size to draw a scene of its own into, and its camera: at `eye`
     /// towards `along`, `corner` degrees from the middle to a corner.
     fn stage(&mut self, eye: Vec3, along: Vec3, corner: f32) -> RenderTarget {
-        let (w, h) = (screen_width() as u32, screen_height() as u32);
+        let (w, h) = screen::pixels();
         if self.stage.as_ref().is_none_or(|s| (s.texture.width() as u32, s.texture.height() as u32) != (w, h)) {
             // as many samples as the window has
             let sample_count = screen::card_number(screen::SAMPLES).max(1);
