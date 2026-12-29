@@ -434,6 +434,9 @@ mod tests {
                 let k = w.spread();
                 let count = w.cities.len();
                 eprintln!("{folder} {size} {count}");
+                if folder == "Santa" {
+                    assert_eq!(count, (20.0 * bigmap::richness(size)) as usize, "holiday towns at size {size}");
+                }
                 if let Some(region) = r {
                     if regional {
                         assert_eq!(count, (region.extra.len() as f32 * bigmap::richness(size)).round() as usize, "{folder}");

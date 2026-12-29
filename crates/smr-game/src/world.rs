@@ -706,7 +706,10 @@ impl World {
                 c.pos = [c.pos[0] * k, c.pos[1] * k];
             }
             if region.is_none() {
-                crate::bigmap::add_cities(&mut world, install, &mut towns);
+                // Santa overlays its own scenario files. Read spare towns from the other maps,
+                // keeping the old overlay lookup for games saved before regional placement.
+                let base = (layout.regional && folder.eq_ignore_ascii_case("Santa")).then(|| crate::files::base(install));
+                crate::bigmap::add_cities(&mut world, base.as_deref().unwrap_or(install), &mut towns);
             }
         }
         if layout.cities {
