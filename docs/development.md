@@ -22,11 +22,12 @@ Fixes go to `main`, new features to `next`. Pull requests must not contain files
 
 ## Super save compatibility
 
-Super reads Extended version 2 saves and early Super saves. Original layouts still
-save as version 2. Regional placement uses version 3. New games inherit city sizes
-from the common definitions and use version 4 so older builds reject them. For
-randomized Santa maps from the two early version 3 builds, Super checks the saved
-town positions before restoring stations. The save folder is shared. Open early
+Super reads Extended version 2 saves and early Super saves. It writes version 4
+for all Santa games and for maps using regional placement or inherited city sizes.
+Older builds reject these files. Other original layouts still save as version 2.
+
+For Santa games saved by the early version 3 builds, Super checks town positions
+and levels before restoring stations. The save folder is shared. Open early
 Super saves in Super and save a new copy before switching builds.
 
 ## Metal on macOS
