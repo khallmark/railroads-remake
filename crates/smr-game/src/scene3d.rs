@@ -256,12 +256,15 @@ vec3 h;
 vec3 light(vec2 bump) {
     bump = bump * 2.0 - 1.0;
     vec3 m = bump.x * tu + bump.y * tv + sqrt(max(1.0 - dot(bump, bump), 0.0)) * up;
+    // Compensate for the fixed sunlight baked into the scenario cube.
+    vec3 original = vec3(0.484275, -0.279596, 0.829038);
+    float shift = max(dot(m, sun), 0.0) - max(dot(m, original), 0.0);
     vec2 o = octa(m);
     vec3 l = texture2D(Tint, vec2((601.0 + 256.0 * o.x) / 857.0, 256.0 * o.y / 601.0)).rgb;
     float s = clamp(dot(normalize(m), h), 0.0, 1.0);
     s *= s;
     s *= s;
-    return l * l * 1.5 + 1.6 * s * s;
+    return l * l * 1.5 * (1.0 + 0.65 * shift) + 1.6 * s * s;
 }
 // one texture's colour (read as sRGB, i.e. squared) and its bump, both times its weight, and
 // the weight
@@ -840,6 +843,7 @@ impl Terrain3d {
     fn ground(&self, view_proj: Mat4, eye: Vec3, which: impl Fn(usize) -> bool) {
         let frustum = Frustum::new(view_proj);
         let mut u = self.ground.uniforms;
+        u.sun = crate::light::direction();
         u.projection = view_proj;
         u.cam = eye.to_array();
         let shade = self.shade();

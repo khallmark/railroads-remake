@@ -110,7 +110,7 @@ pub async fn opening(install: &Path, opts: &Options) {
         next = films.next();
         film.begin();
         while !film.ended() {
-            crate::screen::fill(opts.full_screen, opts.window);
+            crate::screen::fill(opts.full_screen, opts.window, opts.ui_scale);
             frame += u32::from(film.draw());
             if crate::fame::shot(frame) {
                 break 'all;
