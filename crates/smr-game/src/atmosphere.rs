@@ -58,13 +58,14 @@ impl Sky {
         if self.night > 0.0 {
             gradient(Color::new(0.025, 0.055, 0.19, 0.67 * self.night), Color::new(0.025, 0.07, 0.15, 0.56 * self.night));
             if o.lamps {
+                let mut lamp = disc(20);
                 for c in &game.world.cities {
                     let [x, y] = c.pos;
                     let z = game.world.height_at(c.pos) + 85.0;
                     for (dx, dy) in [(0., 0.), (110., -75.), (-85., 55.), (155., 60.)] {
                         if let Some(p) = project(matrix, vec3(x + dx, y + dy, z)) {
                             for (radius, alpha) in [(11., 0.06), (6., 0.13), (3., 0.38), (1.4, 0.95)] {
-                                draw_circle(p.x, p.y, radius, Color::new(1., 0.76, 0.33, alpha * self.night));
+                                stamp(&mut lamp, p, radius, Color::new(1., 0.76, 0.33, alpha * self.night));
                             }
                         }
                     }
@@ -92,6 +93,7 @@ impl Sky {
         // index so changing density never reshuffles the visible drops.
         let count = (w * h / 1450.0).min(2200.0) as usize;
         let t = self.seconds;
+        let mut snow = (kind != 2).then(|| disc(6));
         for i in 0..count {
             let mut seed = (i as u32).wrapping_mul(2654435761);
             let mut random = || {
@@ -112,10 +114,30 @@ impl Sky {
             } else {
                 let x = (x + 35. * speed * t + 15. * (y + t * 1.6).sin()).rem_euclid(w);
                 let y = (y + 74. * speed * t).rem_euclid(h + 24.) - 12.;
-                draw_poly(x, y, 6, 2.1 * depth, 0., Color::new(0.94, 0.97, 1., alpha * 2.6));
+                stamp(snow.as_mut().unwrap(), vec2(x, y), 2.1 * depth, Color::new(0.94, 0.97, 1., alpha * 2.6));
             }
         }
     }
+}
+
+// Store unit offsets in UVs like draw_poly. Macroquad copies each stamp into
+// its batch, so one set of corners and indices serves the whole layer.
+fn disc(sides: u16) -> Mesh {
+    let mut vertices = vec![Vertex::new(0., 0., 0., 0., 0., WHITE)];
+    for i in 0..=sides {
+        let (y, x) = (i as f32 / sides as f32 * TAU).sin_cos();
+        vertices.push(Vertex::new(0., 0., 0., x, y, WHITE));
+    }
+    Mesh { vertices, indices: (1..=sides).flat_map(|i| [0, i, i + 1]).collect(), texture: None }
+}
+
+fn stamp(mesh: &mut Mesh, centre: Vec2, radius: f32, color: Color) {
+    let rgba = color.into();
+    for v in &mut mesh.vertices {
+        v.position = (centre + radius * v.uv).extend(0.);
+        v.color = rgba;
+    }
+    draw_mesh(mesh);
 }
 
 fn gradient(top: Color, bottom: Color) {
@@ -135,6 +157,16 @@ fn gradient(top: Color, bottom: Color) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weather_discs_close_the_fan() {
+        for sides in [6, 20] {
+            let mesh = disc(sides);
+            assert_eq!(mesh.indices.len(), sides as usize * 3);
+            assert_eq!(mesh.vertices.len(), sides as usize + 2);
+            assert!(mesh.vertices[1].uv.distance(mesh.vertices.last().unwrap().uv) < 1e-5);
+        }
+    }
 
     #[test]
     fn solar_cycle_wraps_and_pauses() {

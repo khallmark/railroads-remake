@@ -33,6 +33,10 @@ void main() {
     vec2 uv = gl_FragCoord.xy*viewport.xy;
     vec3 color = sampleAt(uv);
     if (effects.w>0.5) color = smoothEdge(uv,color);
+    if (sun.w == 0.0 && all(equal(effects.xyz,vec3(0.0)))) {
+        frag = vec4(color,1.0);
+        return;
+    }
     float z = texture(Depth,uv).r;
     vec4 world = back*vec4(uv*2.0-1.0,z*2.0-1.0,1.0);
     world /= world.w;
@@ -41,12 +45,18 @@ void main() {
     // A thin lens focused on the camera target. Reproject static geometry
     // into the previous frame for camera velocity, rejecting camera cuts.
     float radius = effects.x*min(abs(1.0-eye.w/dist)*36.0,14.0);
-    vec4 old = last*world;
-    vec2 motion = old.w>0.0 ? (old.xy/old.w*0.5+0.5-uv)*effects.y : vec2(0.0);
-    float pixels = length(motion/viewport.xy);
-    if (pixels>100.0) motion = vec2(0.0);
-    else motion *= min(1.0,24.0/max(1.0,pixels));
-    if (radius>0.5 || length(motion/viewport.xy)>0.75) {
+    vec2 motion = vec2(0.0);
+    float pixels = 0.0;
+    if (effects.y > 0.0) {
+        vec4 old = last*world;
+        if (old.w>0.0) motion = (old.xy/old.w*0.5+0.5-uv)*effects.y;
+        pixels = length(motion/viewport.xy);
+        if (pixels>100.0) {
+            motion = vec2(0.0);
+            pixels = 0.0;
+        } else motion *= min(1.0,24.0/max(1.0,pixels));
+    }
+    if (radius>0.5 || pixels>0.75) {
         vec3 sum = 2.0*color;
         for (int i=0; i<10; ++i) {
             float f = (float(i)+0.5)*0.1;
@@ -68,18 +78,21 @@ void main() {
         vec3 direction = ray/dist;
         float forward = pow(max(dot(direction,sun.xyz),0.0),4.0);
         float transmission = 1.0;
-        vec3 scatter = vec3(0.0);
+        // Haze weights telescope to 1 - transmission. Only direct light
+        // depends on cloud cover, so integrate one scalar instead of RGB.
+        float directLight = 0.0;
+        vec3 stride = direction*stepSize;
+        vec2 projection = sun.xy/sun.z;
         for(int i=0; i<int(sun.w); ++i) {
-            vec3 p = eye.xyz + direction*(float(i)+jitter)*stepSize;
+            vec3 p = eye.xyz + stride*(float(i)+jitter);
             float density = exp(-max(p.z-600.0,0.0)/1650.0);
-            vec2 sheet = p.xy + sun.xy*max(3500.0-p.z,0.0)/sun.z;
+            vec2 sheet = p.xy + projection*max(3500.0-p.z,0.0);
             float cloud = textureLod(Clouds,sheet*vec2(1.0,-1.0)/9600.0+viewport.zw,1.0).a;
             float opacity = 1.0-exp(-density*stepSize*0.000085);
-            vec3 source = 0.44*haze + vec3(0.66,0.56,0.41)*(1.0-cloud)*(1.0+forward);
-            scatter += transmission*opacity*source;
+            directLight += transmission*opacity*(1.0-cloud);
             transmission *= 1.0-opacity;
         }
-        color = color*transmission+scatter;
+        color = mix(0.44*haze,color,transmission) + vec3(0.66,0.56,0.41)*(1.0+forward)*directLight;
     }
     frag = vec4(color,1.0);
 }

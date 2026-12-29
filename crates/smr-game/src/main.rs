@@ -3616,10 +3616,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if !opts.no_clouds {
             clouds.draw(camera.position, clouds_at, dt);
         }
+        perf::mark("particles");
         // ---------- 2D overlay ----------
         set_default_camera();
         smr_game::light::set_direction(smr_game::light::SUN);
         optics.draw(&opts, &camera, sun, if opts.no_clouds { &clear_sky } else { &clouds.picture }, clouds_at, dt);
+        perf::mark("optics");
         atmosphere.draw(&opts, &game, &matrix);
         // what the painting window covers does not see the mouse
         let pointer = mouse;

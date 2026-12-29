@@ -15,6 +15,11 @@ fn enabled(o: &Options) -> bool {
     o.fxaa || o.fog > 0.0 || o.volumetrics > 0 || o.motion_blur > 0.0 || o.focus_blur > 0.0
 }
 
+// Motion blur alone has no work on a stationary camera. FXAA only needs colour.
+fn needs_depth(o: &Options, moved: bool) -> bool {
+    o.fog > 0.0 || o.volumetrics > 0 || o.focus_blur > 0.0 || (moved && o.motion_blur > 0.0)
+}
+
 fn material() -> anyhow::Result<Paint> {
     use UniformType::{Float4, Mat4};
     let uniforms = [("back", Mat4), ("last", Mat4), ("eye", Float4), ("sun", Float4), ("effects", Float4), ("viewport", Float4)]
@@ -56,7 +61,7 @@ fn target(w: u32, h: u32) -> Option<RenderTarget> {
     Some(scene)
 }
 
-fn resolve(scene: &RenderTarget, w: i32, h: i32) -> bool {
+fn resolve(scene: &RenderTarget, w: i32, h: i32, depth: bool) -> bool {
     use mq::gl::*;
     // SAFETY: the default camera flushed the world. Both buffers have the same
     // dimensions. Use NEAREST for a multisample resolve including depth.
@@ -70,7 +75,8 @@ fn resolve(scene: &RenderTarget, w: i32, h: i32) -> bool {
         let gl = get_internal_gl();
         gl.quad_context.begin_pass(Some(scene.render_pass.raw_miniquad_id()), mq::PassAction::Nothing);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, source as u32);
-        glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+        let mask = GL_COLOR_BUFFER_BIT | if depth { GL_DEPTH_BUFFER_BIT } else { 0 };
+        glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, mask, GL_NEAREST);
         let result = glGetError();
         gl.quad_context.end_render_pass();
         if result != GL_NO_ERROR {
@@ -89,6 +95,16 @@ impl Lens {
             self.previous = None;
             return;
         }
+        let matrix = camera.matrix();
+        if self.scene.as_ref().is_some_and(|s| s.texture.size() != vec2(w as f32, h as f32)) {
+            self.previous = None;
+            self.scene = None;
+        }
+        let last = self.previous.replace(matrix).unwrap_or(matrix);
+        let depth = needs_depth(o, last != matrix);
+        if !depth && !o.fxaa {
+            return;
+        }
         if self.shader.is_none() {
             match material() {
                 Ok(shader) => self.shader = Some(shader),
@@ -99,8 +115,7 @@ impl Lens {
                 }
             }
         }
-        if self.scene.as_ref().is_none_or(|s| s.texture.size() != vec2(w as f32, h as f32)) {
-            self.previous = None;
+        if self.scene.is_none() {
             self.scene = target(w, h);
         }
         let Some(scene) = self.scene.as_ref() else {
@@ -108,15 +123,14 @@ impl Lens {
             eprintln!("Optics: depth attachment unavailable");
             return;
         };
-        if !resolve(scene, w as i32, h as i32) {
+        if !resolve(scene, w as i32, h as i32, depth) {
             self.failed = true;
             return;
         }
+        crate::perf::mark("resolve");
         let shader = self.shader.as_ref().unwrap();
-        let matrix = camera.matrix();
-        let last = self.previous.replace(matrix).unwrap_or(matrix);
         let focus = camera.position.distance(camera.target);
-        let shutter = (1.0 / (120.0 * dt.max(0.001))).min(1.0);
+        let shutter = if last == matrix { 0.0 } else { (1.0 / (120.0 * dt.max(0.001))).min(1.0) };
         let drift = smr_game::clouds::Clouds::drift(time);
         shader.set_texture("Depth", scene.render_pass.depth_texture.as_ref().unwrap().clone());
         shader.set_texture("Clouds", clouds.clone());
@@ -147,4 +161,10 @@ fn optional_pass_is_idle_by_default() {
     o.volumetrics = 0;
     o.fxaa = true;
     assert!(enabled(&o));
+    assert!(!needs_depth(&o, true));
+    o.motion_blur = 0.5;
+    assert!(!needs_depth(&o, false));
+    assert!(needs_depth(&o, true));
+    o.fog = 0.2;
+    assert!(needs_depth(&o, false));
 }
