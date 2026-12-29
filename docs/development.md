@@ -23,7 +23,7 @@ Fixes go to `main`, new features to `next`. Pull requests must not contain files
 ## Super save compatibility
 
 Super reads Extended version 2 saves, including early Super saves. Saving a game with
-the Manhattan or regional placement rules writes version 3 so older Extended builds
+the Manhattan, regional or inherited city type rules writes version 3 so older Extended builds
 reject it instead of moving cities away from their stations. Games with the original
 placement rules still save as version 2. The save folder is shared. Open early Super
 saves in Super and save a new copy before switching builds.

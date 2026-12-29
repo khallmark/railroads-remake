@@ -575,7 +575,16 @@ impl World {
         let names = Names::load(install, Some(&files));
         let cities_file = files.cities.as_ref().ok_or_else(|| anyhow::anyhow!("{folder}: no cities"))?;
         let cities_xml = read_xml(cities_file)?;
-        let city_types = crate::cities::types(install, cities_file)?;
+        let defaults = if layout.inherit_city_types {
+            crate::lists::city_defaults(install)?
+        } else if (layout.regional || layout.manhattan) && folder.eq_ignore_ascii_case("Santa") {
+            // Early Super saves applied the holiday city list twice, changing the spacing
+            // of random towns. Extended saves lack both placement flags.
+            crate::lists::with_scenario(install, "RRT_Cities.xml", Some(&cities_xml.tree))?
+        } else {
+            tree(install, "RRT_Cities.xml")?
+        };
+        let city_types = crate::cities::types_from(&defaults, &cities_xml.tree)?;
         let region = if layout.regional
             && layout.manhattan
             && !layout.land
@@ -1179,6 +1188,28 @@ mod tests {
                 g.calendar.year
             );
             assert!(!g.world.cities.is_empty() && !g.world.engines.is_empty() && !g.world.goods.is_empty(), "{folder}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the Mac game"]
+    fn old_random_holiday_saves_keep_their_city_sites() {
+        let install = install_dir();
+        if !crate::locate::mac_version(&install) {
+            return;
+        }
+        let old: Layout = serde_json::from_str(
+            r#"{"seed":1830,"land":false,"cities":true,"exact":true,"apart":true,"last_try":true,"manhattan":true,"regional":true}"#,
+        )
+        .unwrap();
+        assert!(!old.inherit_city_types);
+        let extended = Layout { regional: false, manhattan: false, ..old };
+        for (layout, expected) in
+            [(old, [-716.8, -460.8]), (extended, [-460.8, -768.0]), (Layout { cities: true, ..Layout::default() }, [-460.8, -768.0])]
+        {
+            let w = World::load_layout(&install, "Santa", layout).unwrap();
+            let city = w.cities.iter().find(|c| c.tag == "TAG_SANTA_NAME_JULEMANDEN").unwrap();
+            assert!((city.pos[0] - expected[0]).abs() < 0.01 && (city.pos[1] - expected[1]).abs() < 0.01, "{:?}", city.pos);
         }
     }
 
