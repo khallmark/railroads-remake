@@ -31,7 +31,9 @@ and display names stay intact for scenario goals and localization.
 The tutorial normally launches at 1×. The larger sizes are available to the loader.
 Fictional maps keep their generator. Two shoreline sites move slightly inland on
 their original landmasses, Alexia on Island Hopping and Daneker on Fiery Axis.
-The unsupported Santa scenario and blank editor template are outside this list.
+The Mac holiday scenario keeps its 20 original towns. Enlarged versions draw
+extra names from the standard scenarios. Holiday names stay out of the pool so
+the same seed works across platforms. The blank editor template is outside this list.
 Player maps and randomized games bypass regional placement.
 Saves that predate the audit keep the generator
 they started with, including the earlier Manhattan-only correction when present.
