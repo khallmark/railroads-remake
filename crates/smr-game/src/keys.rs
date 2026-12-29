@@ -25,23 +25,27 @@ pub fn list(mac: bool) -> Vec<Line> {
     let k = |m: &'static str, o: &'static str| if mac { m } else { o };
     vec![
         ("", "Camera"),
-        ("Arrows, screen edge", "Scroll the view (Shift: faster)"),
+        ("WASD, arrows, screen edge", "Scroll the view (Shift: faster)"),
+        ("Q / E", "Rotate left / right"),
+        ("R / F", "Tilt toward overhead / horizon"),
+        ("Z / X", "Zoom out / in"),
+        ("Click compass", "Face north"),
         ("Home, End, Page Up / Down", "Scroll slantwise"),
         (k("Option + Left / Right", "Ctrl + Left / Right"), "Rotate"),
         (k("Scroll (two fingers), Shift + X / Z", "Mouse wheel, Shift + X / Z"), "Zoom"),
         (k("Two-finger click drag", "Right or middle button drag"), "Rotate with the pointer"),
         (". / ,", "Next train / next station"),
-        ("A", "Follow the selected train"),
+        (k("Option + A", "Alt + A"), "Follow the selected train"),
         (k("Cmd + G", "Ctrl + G"), "List of cities"),
         (k("Cmd + 0", "Scroll Lock"), "Center the view"),
         ("", "Building"),
-        ("T / D / B", "Track / double track / station"),
-        ("R", "Buy a train"),
+        (k("T / Option + D / B", "T / Alt + D / B"), "Track / double track / station"),
+        (k("Option + R", "Alt + R"), "Buy a train"),
         ("1 2 3 4", "Station, track, train, signal"),
         ("+ / -  (Shift: faster)", "Raise or lower the track end"),
         (k("Return", "Enter"), "Put the track end back on the ground"),
-        ("X / Z", "Next / previous open end of track"),
-        ("E  (Shift: back)", "Turn a free-standing station"),
+        (k("Option + X / Z", "Alt + X / Z"), "Next / previous open end of track"),
+        (k("Option + E  (Shift: back)", "Alt + E  (Shift: back)"), "Turn a free-standing station"),
         (k("Delete", "Delete, Backspace"), "Remove the selected train or track"),
         ("Space (hold)", "Hide trees and buildings"),
         ("Tab (hold)", "Show each railroad's track"),
@@ -51,7 +55,7 @@ pub fn list(mac: bool) -> Vec<Line> {
         ("C", "Paint the selected train"),
         ("B / H  (train selected)", "Bell / whistle"),
         ("K / L  (auction)", "Raise the bid"),
-        ("Q", "Event log"),
+        (k("Option + Q", "Alt + Q"), "Event log"),
         ("Esc", "Main menu"),
         ("", "Reports"),
         (k("Cmd + 1 ... Cmd + 4", "F1 ... F4"), "Finances, competition, goals, trains"),
@@ -345,19 +349,24 @@ fn start(id: KeyCode, ctrl: bool) -> Chord {
         SELECT => Enter,
         k => k,
     };
-    let shift = [RAISE_FAST, LOWER_FAST, ZOOM].concat().contains(&id);
-    Chord { key, held: [ctrl, shift, false] }
+    let shift = RAISE_FAST.contains(&id) || LOWER_FAST.contains(&id) || ZOOM.contains(&id);
+    Chord { key, held: [ctrl, shift, matches!(id, A | D | Q | R)] }
 }
 
 /// What a KeyMap.xml changes.
 fn read(xml: &str) -> Bindings {
     let field = |b: &str, tag: &str| Some(b.split_once(&format!("<{tag}>"))?.1.split_once("</")?.0.trim().to_string());
     let mut out = Bindings::new();
+    let legacy = !xml.contains("<LeftHandCamera>true</LeftHandCamera>");
     for b in xml.split("<Command>").skip(1) {
         let (Some(name), Some(key)) = (field(b, "szName"), field(b, "szKey")) else { continue };
         let Some(&(_, _, id, ctrl, _)) = COMMANDS.iter().find(|c| c.0 == name) else { continue };
         let held = |tag| field(b, tag).is_some_and(|v| v.eq_ignore_ascii_case("true"));
         let new = named(&key).map(|key| Chord { key, held: ["bCtrl", "bShift", "bAlt"].map(held) });
+        // A complete legacy keymap includes the old defaults even for untouched actions.
+        if legacy && matches!(id, KeyCode::A | KeyCode::D | KeyCode::Q | KeyCode::R) && new == Some(Chord { key: id, held: [false; 3] }) {
+            continue;
+        }
         if let Some(c) = new.filter(|&c| c != start(id, ctrl)) {
             out.insert((id, ctrl), c);
         }
@@ -366,7 +375,9 @@ fn read(xml: &str) -> Bindings {
 }
 
 fn write(map: &Bindings) -> String {
-    let mut out = "<?xml version=\"1.0\"?>\n<KeyMap>\n\t<KeyMapVersion>2</KeyMapVersion>\n\t<Commands>\n".to_string();
+    let mut out =
+        "<?xml version=\"1.0\"?>\n<KeyMap>\n\t<KeyMapVersion>2</KeyMapVersion>\n\t<LeftHandCamera>true</LeftHandCamera>\n\t<Commands>\n"
+            .to_string();
     for (command, about, id, ctrl, place) in COMMANDS {
         let c = map.get(&(id, ctrl)).copied().unwrap_or(start(id, ctrl));
         let (key, [ctrl, shift, alt]) = (name(c.key).unwrap_or_default(), c.held);
@@ -420,7 +431,15 @@ pub fn label(id: KeyCode, ctrl: bool) -> String {
 
 /// Does a command that counts everywhere have this key?
 pub fn in_use(c: Chord) -> bool {
-    COMMANDS.iter().any(|x| x.4 == Place::Global && bound(x.2, x.3) == Some(c))
+    occupied(c, false, false)
+}
+
+pub fn occupied(c: Chord, train: bool, track: bool) -> bool {
+    let map = map();
+    COMMANDS.iter().any(|&(_, _, id, ctrl, place)| {
+        (place == Place::Global || train && place == Place::Train || track && place == Place::Track)
+            && map.get(&(id, ctrl)).copied().unwrap_or_else(|| start(id, ctrl)) == c
+    })
 }
 
 /// Another command already on `new` where command `i` counts.
@@ -493,6 +512,17 @@ mod tests {
         let theirs = std::fs::read_to_string(install.join("Assets/Localization/KeyMap_ENU.xml"));
         if let Some(xml) = theirs.ok().filter(|_| !crate::locate::mac_version(&install)) {
             assert!(read(&xml).is_empty(), "the original's own map is our default: {:?}", read(&xml));
+        }
+    }
+
+    #[test]
+    fn legacy_defaults_move_but_new_assignments_survive() {
+        for id in [KeyCode::A, KeyCode::D, KeyCode::Q, KeyCode::R] {
+            assert_eq!(start(id, false).held, [false, false, true]);
+            let map = Bindings::from([((id, false), Chord { key: id, held: [false; 3] })]);
+            let saved = write(&map);
+            assert_eq!(read(&saved), map);
+            assert!(read(&saved.replace("<LeftHandCamera>true</LeftHandCamera>", "")).is_empty());
         }
     }
 

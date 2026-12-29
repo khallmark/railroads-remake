@@ -134,6 +134,7 @@ struct Cam {
     dist: f32,
     yaw: f32,
     pitch: f32,
+    manual_pitch: bool,
     /// Where it glides to: point, distance, heading.
     goal: (Vec2, f32, f32),
     /// Set by hand for scripted screenshots: no limits, no gliding.
@@ -159,6 +160,7 @@ impl Cam {
         self.target = Vec2::from(v.place[0]).extend(LOOK_Z);
         (self.dist, self.yaw, self.pitch) = (v.dist[0], v.yaw[0], camera_pitch(v.dist[0]));
         self.goal = (v.place[1].into(), v.dist[1], v.yaw[1]);
+        self.manual_pitch = false;
         self.free = false;
     }
 
@@ -193,7 +195,9 @@ impl Cam {
         let k = (dt * 2.0).min(1.0);
         self.dist += (d - self.dist) * k;
         self.yaw += (yaw - self.yaw) * k;
-        self.pitch = camera_pitch(self.dist);
+        if !self.manual_pitch {
+            self.pitch = camera_pitch(self.dist);
+        }
         self.clear_ground(world);
     }
 
@@ -207,10 +211,22 @@ impl Cam {
     fn ride(&mut self, p: Vec3, main: &mut Cam, world: &smr_game::world::World, dt: f32) {
         self.target = p;
         self.dist += (self.goal.1 - self.dist) * (dt.min(0.5) * 2.0).min(1.0);
-        self.pitch = camera_pitch(self.dist);
+        if !self.manual_pitch {
+            self.pitch = camera_pitch(self.dist);
+        }
         self.clear_ground(world);
         (main.target, main.dist, main.free) = (p, self.dist.clamp(DIST[0], DIST[1]), false);
         (main.goal.0, main.goal.1) = (p.truncate(), main.dist);
+    }
+
+    fn tilt(&mut self, by: f32) {
+        self.manual_pitch = true;
+        self.pitch = (self.pitch + by).clamp(12f32.to_radians(), 85f32.to_radians());
+    }
+
+    fn north(&mut self) {
+        self.yaw = PI / 2.0;
+        self.goal.2 = self.yaw;
     }
 
     /// Turned by hand, which does not glide.
@@ -1069,6 +1085,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         target: vec3(0.0, 0.0, 0.0),
         dist: 30_000.0,
         yaw: PI / 2.0,
+        manual_pitch: false,
         pitch: 55f32.to_radians(),
         goal: (Vec2::ZERO, START_DIST, PI / 2.0),
         free: false,
@@ -1640,17 +1657,32 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         let cmd = keys::MAC && (is_key_down(KeyCode::LeftSuper) || is_key_down(KeyCode::RightSuper));
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
         let ctrl = cmd || is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
-        // Shift + X and Shift + Z come nearer and go away (of version 1.1: 50 a frame)
-        if on_map && !riding {
-            let [near, far] = keys::ZOOM.map(is_key_down);
-            let away = far as i32 - near as i32;
-            cam.goal.1 = (cam.goal.1 + away as f32 * 3_000.0 * dt).clamp(DIST[0], DIST[1]);
-        }
-        // the view turns with Ctrl + arrows; on a Mac those switch desktops, so Option there
-        let turning = if keys::MAC { is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt) || ctrl } else { ctrl };
-        if turning && map_seen {
-            let turn = is_key_down(KeyCode::Right) as i32 - is_key_down(KeyCode::Left) as i32;
-            if riding { &mut ride } else { &mut cam }.turn(turn as f32 * 100f32.to_radians() * dt);
+        // Letters are physical keys, independent of the command IDs that used to share them.
+        let camera_keys = (on_map || free_keys && flying.is_some()) && !painting && !choosing && !log.list.focus && !typing() && !caught();
+        let mods = held();
+        let track = matches!(tool, Tool::Track(_) | Tool::TrackFree(_) | Tool::TrackCut(..));
+        let down = |key| {
+            camera_keys
+                && !ctrl
+                && !mods[2]
+                && key_itself(key, macroquad::input::is_key_down)
+                && !focus::takes(key)
+                && !keys::occupied(keys::Chord { key, held: mods }, sel_train.is_some(), track)
+        };
+        let (movement, yaw, tilt, zoom) = camera_input(down);
+        let turning = if keys::MAC { alt_held() || ctrl } else { ctrl };
+        if on_map {
+            let (active, [near, far]) = if riding { (&mut ride, RIDE_DIST) } else { (&mut cam, DIST) };
+            let [closer, farther] = keys::ZOOM.map(is_key_down);
+            let by = (zoom + (closer as i32 - farther as i32) as f32).clamp(-1.0, 1.0);
+            active.goal.1 = (active.goal.1 - by * 3_000.0 * dt).clamp(near, far);
+            let arrows = if turning { is_key_down(KeyCode::Right) as i32 - is_key_down(KeyCode::Left) as i32 } else { 0 };
+            if yaw != 0.0 || arrows != 0 {
+                active.turn((yaw + arrows as f32) * 100f32.to_radians() * dt);
+            }
+            if tilt != 0.0 {
+                active.tilt(tilt * 45f32.to_radians() * dt);
+            }
         }
         // scrolling is up to five times faster from far out, and ten times with Shift or Ctrl
         // held
@@ -1660,7 +1692,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         let edge = options::Options::mouse_speed(opts.mouse_scroll) * fast;
         let f = cam.forward2();
         let r = vec2(f.y, -f.x);
-        let mut mv = Vec2::ZERO;
+        let mut mv = r * movement.x + f * movement.y;
         for (key, right, ahead) in SCROLL_KEYS {
             // a drop-down box that was clicked has the keys, that of the cities from the start
             if is_key_down(key) && !focus::takes(key) && !choosing && !log.list.focus && !(turning && ahead == 0.0) {
@@ -1694,7 +1726,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                 drag = Some(mouse);
             }
             let push = SCROLL_KEYS.iter().take(4).filter(|k| is_key_down(k.0)).fold(Vec2::ZERO, |v, k| v + vec2(k.1, k.2));
-            cam.fly(push, turn, shift || ctrl, dt);
+            turn += vec2(yaw * 100.0, tilt * 45.0) * (dt / 0.15);
+            cam.fly(push + movement + Vec2::Y * zoom, turn, shift || ctrl, dt);
         }
 
         // the action bar stands for the number keys and M, G, N; with the menu open only its own button works
@@ -2063,8 +2096,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                     cam.goal.0 = vec2(p[0], p[1]);
                     let cam = if riding { &mut ride } else { &mut cam };
                     cam.goal.1 = 5000.0;
-                    cam.yaw = PI / 2.0;
-                    cam.goal.2 = cam.yaw;
+                    cam.north();
+                    cam.manual_pitch = false;
                     cam.free = false;
                 }
             }
@@ -2452,7 +2485,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                 place = None;
             }
         }
-        if key(KeyCode::E) {
+        if on_map && alt_held() && !ctrl && is_own_key_pressed(KeyCode::E) {
             let back = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
             station_heading = wrap(station_heading + if back { PI / 12.0 } else { -PI / 12.0 });
         }
@@ -2757,6 +2790,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         button |= log_hit.is_some()
             || matches!(top_hit, Some(TopButton::Plate(_) | TopButton::Buy(_) | TopButton::Sell(_) | TopButton::AuctionSmall(false)));
         match top_hit {
+            Some(TopButton::North) => {
+                if on_map {
+                    if riding { &mut ride } else { &mut cam }.north();
+                }
+            }
             Some(TopButton::Plate(p)) => shares_open[p] = !shares_open[p],
             // a refused purchase says nothing
             Some(TopButton::Buy(c)) => _ = game.buy_share(c),
@@ -2868,7 +2906,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         // next / previous open end of your track: first the nearest to the cursor,
         // the camera goes there when it is out of sight
         if matches!(tool, Tool::Track(_) | Tool::TrackFree(_) | Tool::TrackCut(..)) && lay.hold.is_none() && on_map {
-            let step = if shift { 0 } else { is_key_pressed(KeyCode::X) as i32 - is_key_pressed(KeyCode::Z) as i32 };
+            let step = if alt_held() && !ctrl && !shift {
+                is_own_key_pressed(KeyCode::X) as i32 - is_own_key_pressed(KeyCode::Z) as i32
+            } else {
+                0
+            };
             let ends = game.net.open_ends(0);
             if step != 0 && !ends.is_empty() {
                 let now = match tool {
@@ -3578,8 +3620,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         }
         top_buttons.clear();
         //
-        if !bare && !game.level().train_table {
-            tradeui::draw_plates(&game, &mut uitex, &shares_open, mouse, &mut top_buttons);
+        let plates_left = if !bare && !game.level().train_table {
+            tradeui::draw_plates(&game, &mut uitex, &shares_open, mouse, &mut top_buttons)
+        } else {
+            screen_width()
+        };
+        if !bare && reports.open.is_none() && buy.is_none() {
+            tradeui::compass(plates_left, view.yaw, mouse, &mut top_buttons);
         }
         let painting = buy.is_none() && customize.as_ref().is_some_and(|c| c.report == reports.open.is_some());
         let covered = reports.open.is_some() && buy.is_none();
@@ -5008,6 +5055,16 @@ fn rail_point(game: &Game, piece: usize, s: f32) -> Vec3 {
     v3(game.net.pieces[piece].curve.point_past(s))
 }
 
+/// Local movement, clockwise turn, tilt toward the ground and zoom in.
+fn camera_input(down: impl Fn(KeyCode) -> bool) -> (Vec2, f32, f32, f32) {
+    let axis = |plus, minus| (down(plus) as i32 - down(minus) as i32) as f32;
+    let movement = vec2(axis(KeyCode::D, KeyCode::A), axis(KeyCode::W, KeyCode::S));
+    let yaw = axis(KeyCode::E, KeyCode::Q);
+    let tilt = axis(KeyCode::R, KeyCode::F);
+    let zoom = axis(KeyCode::X, KeyCode::Z);
+    (movement, yaw, tilt, zoom)
+}
+
 /// Keys that scroll the view, with how far right and ahead each takes it; those between the
 /// arrows go slantwise.
 const SCROLL_KEYS: [(KeyCode, f32, f32); 8] = [
@@ -5973,6 +6030,7 @@ mod tests {
                     target: at.clamp(Vec2::splat(-half), Vec2::splat(half)).extend(LOOK_Z),
                     dist: DIST[k % 2],
                     yaw: k as f32,
+                    manual_pitch: false,
                     pitch: 0.0,
                     goal: (Vec2::ZERO, DIST[0], 1.0),
                     free: false,
@@ -6010,8 +6068,16 @@ mod tests {
             return;
         }
         let world = World::load_us_east(&install).unwrap();
-        let mut main =
-            Cam { target: Vec3::ZERO, dist: 8000.0, yaw: 1.0, pitch: 0.5, goal: (Vec2::ZERO, 8000.0, 1.0), free: false, floor: f32::MIN };
+        let mut main = Cam {
+            target: Vec3::ZERO,
+            dist: 8000.0,
+            yaw: 1.0,
+            pitch: 0.5,
+            manual_pitch: false,
+            goal: (Vec2::ZERO, 8000.0, 1.0),
+            free: false,
+            floor: f32::MIN,
+        };
         let mut ride = Cam { dist: RIDE_START, goal: (Vec2::ZERO, RIDE_DIST[0], PI / 2.0), ..main };
         let train = vec3(300.0, 200.0, 900.0);
         ride.ride(train, &mut main, &world, 0.25);
@@ -6020,6 +6086,37 @@ mod tests {
         assert!((ride.dist - RIDE_DIST[0]).abs() < 0.1);
         assert_eq!((main.target, main.goal), (train, (train.truncate(), DIST[0], 1.0)));
         assert!(ride.floor > OVER_GROUND);
+    }
+
+    #[test]
+    fn camera_keys_combine_and_opposites_cancel() {
+        use KeyCode::*;
+        let input = |keys: &[KeyCode]| camera_input(|k| keys.contains(&k));
+        assert_eq!(input(&[W, D, E, R, X]), (Vec2::ONE, 1.0, 1.0, 1.0));
+        assert_eq!(input(&[S, A, Q, F, Z]), (-Vec2::ONE, -1.0, -1.0, -1.0));
+        assert_eq!(input(&[W, A, S, D, Q, E, R, F, Z, X]), (Vec2::ZERO, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn north_cancels_rotation_without_recentering_or_changing_tilt() {
+        let mut cam = Cam {
+            target: Vec3::X,
+            dist: START_DIST,
+            yaw: 0.0,
+            pitch: 0.5,
+            manual_pitch: false,
+            goal: (Vec2::Y, DIST[0], 1.0),
+            free: false,
+            floor: f32::MIN,
+        };
+        cam.tilt(10.0);
+        assert_eq!(cam.pitch, 85f32.to_radians());
+        cam.north();
+        assert!(cam.forward2().distance(Vec2::Y) < 0.00001);
+        assert_eq!(cam.goal, (Vec2::Y, DIST[0], PI / 2.0));
+        assert_eq!((cam.target, cam.dist, cam.pitch), (Vec3::X, START_DIST, 85f32.to_radians()));
+        cam.tilt(-10.0);
+        assert_eq!(cam.pitch, 12f32.to_radians());
     }
 
     #[test]

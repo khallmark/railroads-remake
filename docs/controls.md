@@ -6,21 +6,29 @@ Keys marked *(new)* are not in the original game.
 ## Building and looking around
 
 | Key | Action |
-|---|---|
+| --- | --- |
+| `W` / `S`, `A` / `D` | Move forward / back and left / right relative to the view. Hold `Shift` to go faster |
+| `Q` / `E` | Rotate left / right |
+| `R` / `F` | Tilt toward an overhead view / toward the horizon |
+| `Z` / `X` | Zoom out / in |
+| Click the compass | Face north while keeping your position, pitch and zoom. The red tip shows your heading |
 | Arrow keys, edge of the screen | Move the view (hold `Shift` to go faster); `Home`, `End`, `Page Up`, `Page Down` move it diagonally |
 | Mouse wheel, `Shift`+`X` / `Shift`+`Z` | Zoom |
 | Right or middle button drag, `Ctrl` + left / right | Turn the view |
 | `Scroll Lock` | Centre the view |
 | `Ctrl`+`F` while paused | Free camera |
-| `T`, `D` | Lay track, lay double track |
-| `B`, `R` | Build a station, buy a train |
+| `T`, `Alt`+`D` | Lay track, lay double track |
+| `B`, `Alt`+`R` | Build a station, buy a train |
 | `1` `2` `3` `4` | Station, track, train, signal *(new)* |
-| `E` | Turn a free-standing station *(new)* |
+| `Alt`+`E` | Turn a free-standing station *(new)* |
 | `+` / `-`, `Enter` | Raise or lower the end of the track (hold `Shift` to go faster), put it back on the ground |
-| `X` / `Z` | Next / previous open end of track |
+| `Alt`+`X` / `Alt`+`Z` | Next / previous open end of track |
 | `Delete`, `Backspace` | Remove the selected train or the track under the pointer |
 | `Space` (held) | Hide trees and buildings |
 | `Tab` (held) | Colour the track by owner |
+
+Combine movement, rotation, pitch and zoom by holding several keys. Manual tilt stays fixed as you zoom.
+Centring on your first station restores automatic tilt. While following a train, the train controls your position.
 
 Click a station, city or industry to see supply, demand, production, upgrades and auctions. Click track to see who owns
 it, how long and steep it is and its top speed. You can also sell your own track there.
@@ -28,19 +36,19 @@ it, how long and steep it is and its top speed. You can also sell your own track
 ## Trains
 
 | Key | Action |
-|---|---|
+| --- | --- |
 | `.` / `,` | Next train / next station |
-| `A`, `C` | Follow the selected train, repaint it |
+| `Alt`+`A`, `C` | Follow the selected train, repaint it |
 | `B`, `H` with a train selected | Bell, whistle |
 
 ## Game
 
 | Key | Action |
-|---|---|
+| --- | --- |
 | `K` / `L` in an auction | Raise the bid |
 | `P`, `G` | Pause, speed 1× → 2× → 4× → ½× |
 | `F1` - `F7` | Finance, competition, goals, trains, goods, industries, patents |
-| `Q`, `Ctrl`+`G` | Log, list of cities |
+| `Alt`+`Q`, `Ctrl`+`G` | Log, list of cities |
 | `Ctrl`+`S` / `Ctrl`+`L` | Save / load from the list |
 | `F9` / `F12` | Quick save / quick load |
 | `F8` | Sound |
@@ -52,10 +60,10 @@ it, how long and steep it is and its top speed. You can also sell your own track
 
 ## On a Mac
 
-Use `Cmd` instead of `Ctrl`. These keys are different too:
+Use `Cmd` instead of `Ctrl` and `Option` instead of `Alt`. These keys are different too:
 
 | On a Mac | Instead of | Action |
-|---|---|---|
+| --- | --- | --- |
 | `Option` + left / right | `Ctrl` + left / right | Turn the view |
 | `Cmd` + `1` … `7` | `F1` - `F7` | Reports |
 | `Cmd`+`Shift`+`S` / `L` | `F9` / `F12` | Quick save / quick load |
