@@ -9,6 +9,7 @@ cargo run --release -p smr-game
 ```
 
 This builds Extended from the `next` branch. Classic is on `main`.
+For the experimental iPad target, see [iPad build and touch controls](ipad.md).
 
 Tests:
 

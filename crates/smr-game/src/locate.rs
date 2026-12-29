@@ -136,7 +136,7 @@ pub fn choose(picked: &Path) -> Result<PathBuf, Fault> {
 
 /// The files of the Mac version. (Its small letters are found only where the disk ignores the case.)
 pub fn mac_version(dir: &Path) -> bool {
-    dir.join(MAC_UPDATE).is_dir()
+    below(dir, MAC_UPDATE).is_some_and(|p| p.is_dir())
 }
 
 /// Version of the original's files: the patches add archives.
@@ -151,7 +151,28 @@ pub fn version(dir: &Path) -> &'static str {
     }
 }
 
+#[cfg(target_os = "ios")]
+pub fn ipad_data() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").expect("iPad application sandbox")).join("Documents").join(MAC_DATA)
+}
+
+#[cfg(target_os = "ios")]
+pub fn valid_import(path: &Path) -> bool {
+    check(path).is_ok()
+}
+
 fn look() -> Result<PathBuf, Lost> {
+    #[cfg(target_os = "ios")]
+    {
+        let dir = ipad_data();
+        return check(&dir).map(|()| dir.clone()).map_err(|fault| Lost { told: true, tried: Some((dir, fault)) });
+    }
+    #[cfg(not(target_os = "ios"))]
+    desktop_look()
+}
+
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+fn desktop_look() -> Result<PathBuf, Lost> {
     let args: Vec<_> = std::env::args_os().collect();
     let asked = args.iter().position(|a| a == "--game-dir").map(|i| args.get(i + 1).cloned().unwrap_or_default());
     let named = asked.or_else(|| std::env::var_os("SMR_GAME_DIR").filter(|d| !d.is_empty()));
@@ -213,7 +234,7 @@ fn newest(copies: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
 }
 
 /// `rel` under `root`; the letter case does not matter, whatever the disk thinks of it.
-fn below(root: &Path, rel: &str) -> Option<PathBuf> {
+pub(crate) fn below(root: &Path, rel: &str) -> Option<PathBuf> {
     rel.split('/').try_fold(root.to_path_buf(), |at, part| {
         let exact = at.join(part);
         if exact.exists() || cfg!(windows) {
@@ -516,9 +537,6 @@ mod tests {
             }
         }
         let (top, game) = (disk.0.join(at), disk.0.join(at).join(MAC_DATA));
-        if !game.join("Assets").exists() {
-            return; // this disk tells the letter case apart
-        }
         assert_eq!(game_in(&game), Err(Fault::Incomplete(NEEDED[5..8].iter().map(|n| n.0).collect())));
         std::fs::create_dir_all(game.join("assets/update_1_1_0_0")).unwrap();
         std::fs::create_dir_all(top.join("Sid Meiers Railroads.app/Contents/MacOS")).unwrap();

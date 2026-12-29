@@ -24,6 +24,12 @@ impl Surface {
         // Keep the libraries loaded for the lifetime of the GL dispatch table.
         assert!(dir.is_absolute(), "SMR_ANGLE_DIR must be an absolute path");
         let open = |name: &str| {
+            #[cfg(target_os = "ios")]
+            let name = match name {
+                "libGLESv2.dylib" => "libGLESv2.framework/libGLESv2",
+                "libEGL.dylib" => "libEGL.framework/libEGL",
+                _ => unreachable!(),
+            };
             let path = CString::new(dir.join(name).as_os_str().as_bytes()).unwrap();
             let handle = dlopen(path.as_ptr(), 2 | 4); // RTLD_NOW | RTLD_LOCAL
             if handle.is_null() {
