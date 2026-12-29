@@ -37,24 +37,49 @@ pub struct Layout {
     /// Rebuild pre-audit saves with their original city sites and generated towns.
     #[serde(default)]
     pub regional: bool,
+    /// City sizes affect the spacing and random draws of generated towns.
+    /// Older scenario overlays replaced the common city types before inheriting missing fields.
+    #[serde(default)]
+    pub inherit_city_types: bool,
 }
 
 impl Layout {
     /// Reference fixtures recorded with the original 1.0 game.
     #[cfg(test)]
     pub(crate) fn original(seed: u32) -> Self {
-        Self { seed, apart: false, manhattan: false, regional: false, ..Self::default() }
+        Self { seed, apart: false, manhattan: false, regional: false, inherit_city_types: false, ..Self::default() }
     }
 
     /// What a save that does not say was played on.
     pub fn old() -> Self {
-        Self { exact: false, apart: false, last_try: false, on_map: false, manhattan: false, regional: false, ..Self::default() }
+        Self {
+            exact: false,
+            apart: false,
+            last_try: false,
+            on_map: false,
+            manhattan: false,
+            regional: false,
+            inherit_city_types: false,
+            ..Self::default()
+        }
     }
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { seed: 1830, land: false, cities: false, size: 0, exact: true, apart: true, last_try: true, on_map: true, manhattan: true, regional: true }
+        Self {
+            seed: 1830,
+            land: false,
+            cities: false,
+            size: 0,
+            exact: true,
+            apart: true,
+            last_try: true,
+            on_map: true,
+            manhattan: true,
+            regional: true,
+            inherit_city_types: true,
+        }
     }
 }
 
