@@ -1365,6 +1365,9 @@ impl RenderingBackend for GlContext {
     fn render_pass_color_attachments(&self, render_pass: RenderPass) -> &[TextureId] {
         &self.passes[render_pass.0].color_textures
     }
+    fn render_pass_depth_attachment(&self, render_pass: RenderPass) -> Option<TextureId> {
+        self.passes[render_pass.0].depth_texture
+    }
     fn delete_render_pass(&mut self, render_pass: RenderPass) {
         let pass_id = render_pass.0;
 
