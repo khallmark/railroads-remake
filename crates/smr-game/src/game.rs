@@ -895,7 +895,7 @@ impl Game {
     /// People on the platform of a city's station, and how many of them fill a car: all there is room for when the town has as many as it can hold.
     pub fn people(&self, s: usize) -> (usize, usize) {
         let st = &self.net.stations[s];
-        let good = self.world.goods.iter().position(|g| g.name == "Passengers");
+        let good = self.world.goods.iter().position(|g| g.is_passenger());
         let (Serves::City(c), Some(good)) = (st.serves, good) else { return (0, 0) };
         let town = &self.producers[c];
         let holds: f32 = town.recipes.iter().filter(|r| r.output == Some(good)).map(|r| r.max).sum();
@@ -3443,6 +3443,20 @@ pub(crate) mod tests {
         assert!((40_000..=200_000).contains(&track), "track cost {track}");
         assert_eq!(g.players[0].cash, START_CASH - 2 * 50_000 - track);
         assert!(g.net.route(0, 1).is_some());
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn passenger_platforms_follow_cargo_class() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        let station = 0;
+        let people = g.people(station);
+        assert!(people.1 > 0);
+        let passenger = g.world.goods.iter_mut().find(|g| g.name == "Passengers").unwrap();
+        passenger.name = "Elves".into();
+        assert_eq!(g.people(station), people);
+        assert!(!g.world.goods.iter().find(|g| g.name == "Mail").unwrap().is_passenger());
     }
 
     #[test]
