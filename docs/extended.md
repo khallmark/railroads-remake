@@ -33,3 +33,20 @@ Choose clear skies, mist, rain, snow or changing weather and adjust the intensit
 The clock and weather pause with play. Their phase belongs to the current session and is excluded from saves.
 Loading another save within that session keeps the phase. The effects are cosmetic.
 Noon and Clear give the original daytime conditions.
+
+### Optics
+
+Use **Options → Optics** for the following controls. They start off or at the original resolution.
+
+- **Anisotropic Filtering** keeps angled textures sharper, up to 16× where supported.
+- **Reflection Resolution** sets the shoreline reflection texture to 512, 1024 or 2048 pixels per side.
+- **FXAA** smooths contrast edges in the rendered scene. You can combine it with the hardware
+  anti-aliasing setting under Graphics.
+- **Depth of Field** focuses on the camera target. **Camera Motion Blur** follows the camera as
+  you pan, zoom or rotate. It does not track the speed of individual trains.
+- **Distance Fog** fades distant scenery. **Volumetric Lighting** samples the air between the
+  camera and visible surfaces, taking height, sunlight and the cloud layer into account.
+
+Move a slider fully left to turn that effect off. For a sharper picture, start with anisotropic
+filtering and 1024 reflections. Try Low volumetric lighting before High at full Retina resolution.
+The lens effects run before the HUD. They require a readable scene depth buffer.

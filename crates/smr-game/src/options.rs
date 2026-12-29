@@ -36,6 +36,13 @@ pub struct Options {
     pub weather: usize,
     pub intensity: f32,
     pub lamps: bool,
+    pub anisotropy: u8,
+    pub mirror_quality: usize,
+    pub fxaa: bool,
+    pub focus_blur: f32,
+    pub motion_blur: f32,
+    pub fog: f32,
+    pub volumetrics: usize,
     /// Straight to the main menu (the original's SkipOpeningMovies, which only its Settings.ini has).
     pub skip_opening: bool,
     /// Since 1.1 (SkipEraIntro, CopyConsists, CloudsDisabled).
@@ -102,6 +109,13 @@ impl Default for Options {
             weather: 0,
             intensity: 0.65,
             lamps: true,
+            anisotropy: 1,
+            mirror_quality: 0,
+            fxaa: false,
+            focus_blur: 0.0,
+            motion_blur: 0.0,
+            fog: 0.0,
+            volumetrics: 0,
             skip_opening: false,
             skip_era: false,
             copy_consists: true,
@@ -342,7 +356,7 @@ const NAME_LEN: usize = 20;
 
 type Section = (&'static str, &'static [Row]);
 
-const SECTIONS: [Section; 8] = [
+const SECTIONS: [Section; 9] = [
     (
         "Game",
         &[
@@ -520,6 +534,38 @@ const SECTIONS: [Section; 8] = [
             Row::Slider("Weather Intensity", "Adjust haze and precipitation density.", |o| &mut o.intensity),
         ],
     ),
+    (
+        "Optics",
+        &[
+            Row::Choice(
+                "Anisotropic Filtering",
+                "Sharpen textures seen at an angle. Choices depend on your graphics card.",
+                |_| smr_game::scene3d::anisotropy_levels().iter().map(|n| if *n == 1 { "Off".into() } else { format!("{n}x") }).collect(),
+                |o| smr_game::scene3d::anisotropy_levels().iter().rposition(|&n| n <= o.anisotropy).unwrap_or(0),
+                |o, k| o.anisotropy = smr_game::scene3d::anisotropy_levels()[k],
+            ),
+            Row::Choice(
+                "Reflection Resolution",
+                "Detail of shoreline reflections. Enable Water Reflections under Graphics.",
+                |_| names(&["512", "1024", "2048"]),
+                |o| o.mirror_quality.min(2),
+                |o, k| o.mirror_quality = k,
+            ),
+            Row::Check("FXAA", "Smooth high-contrast edges after rendering. Can be combined with hardware anti-aliasing.", |o| &mut o.fxaa),
+            Row::Slider("Depth of Field", "Keep the map near the camera target sharp. Move fully left to disable.", |o| &mut o.focus_blur),
+            Row::Slider("Camera Motion Blur", "Soften motion when panning or rotating. Move fully left to disable.", |o| {
+                &mut o.motion_blur
+            }),
+            Row::Slider("Distance Fog", "Fade distant scenery into haze. Move fully left to disable.", |o| &mut o.fog),
+            Row::Choice(
+                "Volumetric Lighting",
+                "Sample sunlight through low fog and moving clouds. High costs more GPU time.",
+                |_| names(&["Off", "Low", "High"]),
+                |o| o.volumetrics.min(2),
+                |o, k| o.volumetrics = k,
+            ),
+        ],
+    ),
     // its rows are the commands of the key map
     ("Keyboard", &[]),
     // and here what mods there are
@@ -690,6 +736,12 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
                 n => list(x, y + BOX + 20.0 + (n as f32 - 1.0) * step, wide),
             }
         }
+        "Optics" => match i {
+            0 | 1 => list(50.0, 64.0 + k * 90.0, 300.0),
+            2 => check(50.0, 244.0, 300.0),
+            3..=5 => slider(400.0, 64.0 + (k - 3.0) * 90.0, 300.0),
+            _ => list(400.0, 334.0, 300.0),
+        },
         "Atmosphere" => match i {
             0 => check(50.0, 82.0, 300.0),
             1 => list(50.0, 140.0, 300.0),
@@ -1126,6 +1178,13 @@ mod tests {
     fn display_and_atmosphere_round_trip() {
         let mut o = Options::read(b"{}").unwrap();
         assert_eq!((o.ui_scale, o.weather, o.daylight), (0, 0, 0));
+        o.anisotropy = 8;
+        o.mirror_quality = 2;
+        o.fxaa = true;
+        o.motion_blur = 0.2;
+        o.focus_blur = 0.6;
+        o.volumetrics = 2;
+        o.fog = 0.3;
         o.ui_scale = 250;
         o.daylight = 6;
         o.weather = 4;

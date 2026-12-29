@@ -4,6 +4,7 @@
 mod atmosphere;
 mod finder;
 mod menu;
+mod optics;
 mod options;
 mod sound;
 mod trainsound;
@@ -1096,6 +1097,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // options: current; the main menu may have changed them
     let mut opts = options::Options::load();
     smr_game::scene3d::set_texture_quality(opts.textures);
+    smr_game::scene3d::set_anisotropy(opts.anisotropy);
     loading.step(&mut uitex, 2).await;
     let t0 = std::time::Instant::now();
     let mut terrain = match Terrain3d::new(&game.world, install, opts.shaders) {
@@ -1118,6 +1120,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // the time the wind has blown and the clouds have drifted (`--sky`: at the start)
     let mut wind = args.iter().position(|a| a == "--sky").and_then(|i| args.get(i + 1)?.parse().ok()).unwrap_or(0.0f32);
     // the clouds' own time, and the moment they are shown at
+    let mut optics = optics::Lens::default();
     let mut atmosphere = atmosphere::Sky::default();
     let (mut sky, mut clouds_at) = (wind, wind);
     // the plan the ground is drawn for: its key, what it changed, since when
@@ -2036,6 +2039,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // what the options say of the graphics shows at once (the original wants a new game for
         // the shaders and shadows)
         smr_game::scene3d::set_texture_quality(opts.textures);
+        smr_game::scene3d::set_anisotropy(opts.anisotropy);
         if opts.shaders != terrain.quality() {
             match Terrain3d::new(&game.world, install, opts.shaders) {
                 Ok(t) => terrain = t,
@@ -3473,6 +3477,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let (water, level) = (terrain.quality() > 0 && terrain.water_in(matrix), game.world.water_level(0, 0));
         let mirrors = opts.reflections && water;
         if let Some(m) = models.as_mut().filter(|_| mirrors) {
+            mirror.resolution(opts.mirror_quality);
             mirror.over(matrix, level, |view| m.draw_mirrored(view, camera.position, &game, &terrain, clutter.as_ref()));
         }
         terrain.set_mirror(mirrors.then_some(&mirror));
@@ -3614,6 +3619,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // ---------- 2D overlay ----------
         set_default_camera();
         smr_game::light::set_direction(smr_game::light::SUN);
+        optics.draw(&opts, &camera, sun, if opts.no_clouds { &clear_sky } else { &clouds.picture }, clouds_at, dt);
         atmosphere.draw(&opts, &game, &matrix);
         // what the painting window covers does not see the mouse
         let pointer = mouse;
