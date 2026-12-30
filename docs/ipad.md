@@ -44,6 +44,14 @@ A finger lifting after a pinch cannot issue a tap. The initial pick of a track
 end uses a tap. Aiming begins after that pick. Desktop dialogs outside the
 first route still have small controls and keyboard-oriented interactions.
 
+## Graphics driver
+
+In **Options → Graphics**, choose **ANGLE (Metal)** to translate GL calls to Metal or
+**OpenGL ES 3** to use the older system driver directly. ANGLE is the iPad default.
+Translation can add overhead. OpenGL ES bypasses that work but uses a legacy API.
+Press OK to save, close the app from the app switcher, then reopen it. Cancel
+leaves the saved driver alone. This setting does not change saved railways.
+
 ## Build
 
 Use an Apple silicon Mac with Xcode, the iOS SDK, XcodeGen and the project's

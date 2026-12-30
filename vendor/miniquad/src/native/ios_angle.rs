@@ -7,7 +7,7 @@ use crate::{
 };
 use std::{
     cell::RefCell,
-    ffi::{c_char, c_void, CStr},
+    ffi::{c_char, c_void, CString},
     sync::mpsc,
 };
 
@@ -22,7 +22,7 @@ impl Clipboard for Empty {
 type Factory = Box<dyn FnOnce() -> Box<dyn EventHandler>>;
 struct Window {
     handler: Box<dyn EventHandler>,
-    surface: Surface,
+    surface: Option<Surface>,
     requests: mpsc::Receiver<Request>,
 }
 
@@ -32,20 +32,20 @@ thread_local! {
 }
 
 extern "C" {
-    fn ipad_main();
+    fn ipad_main(angle: bool);
+    fn ipad_gl_proc(name: *const c_char) -> Option<unsafe extern "C" fn()>;
 }
 
-pub unsafe fn run<F>(_: Conf, f: F)
+pub unsafe fn run<F>(conf: Conf, f: F)
 where
     F: 'static + FnOnce() -> Box<dyn EventHandler>,
 {
     START.with(|slot| *slot.borrow_mut() = Some(Box::new(f)));
-    ipad_main();
+    ipad_main(conf.platform.apple_angle);
 }
 
 #[no_mangle]
-unsafe extern "C" fn ipad_frame(layer: *mut c_void, frameworks: *const c_char, width: i32, height: i32, scale: f32) {
-    use std::os::unix::ffi::OsStrExt;
+unsafe extern "C" fn ipad_frame(layer: *mut c_void, width: i32, height: i32, scale: f32) {
     if width <= 0 || height <= 0 {
         return;
     }
@@ -58,8 +58,12 @@ unsafe extern "C" fn ipad_frame(layer: *mut c_void, frameworks: *const c_char, w
                 dpi_scale: scale,
                 ..NativeDisplayData::new(width, height, sender, Box::new(Empty))
             });
-            let path = std::ffi::OsStr::from_bytes(CStr::from_ptr(frameworks).to_bytes());
-            let surface = Surface::new(path.as_ref(), layer, 1, 1);
+            let surface = if layer.is_null() {
+                super::gl::load_gl_funcs(|name| ipad_gl_proc(CString::new(name).unwrap().as_ptr()));
+                None
+            } else {
+                Some(Surface::new(&super::angle_dir().expect("ANGLE frameworks"), layer, 1, 1))
+            };
             let factory = START.with(|slot| slot.take().unwrap());
             Window { handler: factory(), surface, requests }
         });
@@ -77,7 +81,9 @@ unsafe extern "C" fn ipad_frame(layer: *mut c_void, frameworks: *const c_char, w
         while window.requests.try_recv().is_ok() {}
         window.handler.update();
         window.handler.draw();
-        window.surface.present();
+        if let Some(surface) = &window.surface {
+            surface.present();
+        }
     });
 }
 

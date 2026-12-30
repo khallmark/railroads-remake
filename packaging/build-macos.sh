@@ -34,6 +34,7 @@ done
 iconutil -c icns "$target/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 cp LICENSE THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
 cp packaging/README.txt "$pkg/README.txt"
+sh packaging/macos/embed-angle.sh "$app"
 codesign --force --sign - "$app"
 ditto -c -k --norsrc --noextattr "$pkg" "$name-macos.zip"
 echo "ready: $PWD/$name-macos.zip"

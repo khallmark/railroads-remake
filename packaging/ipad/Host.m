@@ -4,13 +4,15 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 extern bool ipad_valid(const char *);
-extern void ipad_frame(void *, const char *, int, int, float);
+extern void ipad_frame(void *, int, int, float);
 extern void ipad_touch(uint64_t, int, float, float);
 
-@interface RailView : UIView
+#import "GLView.h"
+
+@interface RailView : RailGLView
 @end
 @implementation RailView
-+ (Class)layerClass { return CAMetalLayer.class; }
+
 - (void)forward:(NSSet<UITouch *> *)changed {
     for (UITouch *t in changed) {
         CGPoint p = [t locationInView:self];
@@ -133,13 +135,7 @@ void ipad_status(const char *value) {
 }
 
 - (void)draw:(CADisplayLink *)sender {
-    CAMetalLayer *layer = (CAMetalLayer *)self.game.layer;
-    CGFloat scale = self.game.contentScaleFactor;
-    CGSize points = self.game.bounds.size;
-    CGSize size = CGSizeMake(round(points.width * scale), round(points.height * scale));
-    if (!CGSizeEqualToSize(layer.drawableSize, size)) layer.drawableSize = size;
-    ipad_frame((__bridge void *)layer, NSBundle.mainBundle.privateFrameworksPath.fileSystemRepresentation,
-               (int)size.width, (int)size.height, scale);
+    [self.game drawFrame];
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene { self.display.paused = self.importButton != nil; }
 - (void)sceneWillResignActive:(UIScene *)scene { self.display.paused = YES; ipad_touch(0, 4, 0, 0); }
@@ -151,8 +147,13 @@ void ipad_status(const char *value) {
 @implementation RailApplication
 @end
 
-void ipad_main(void) {
+void ipad_main(bool angle) {
     @autoreleasepool {
+        useAngle = angle;
+        if (!angle) {
+            esContext = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
+            if (!esContext) useAngle = YES;
+        }
         UIApplicationMain(0, NULL, nil, NSStringFromClass(RailApplication.class));
     }
 }

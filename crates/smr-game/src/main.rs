@@ -93,6 +93,8 @@ fn asked_size() -> Option<(u32, u32)> {
 fn conf() -> macroquad::conf::Conf {
     monkey::start();
     let opts = options::Options::load();
+    #[cfg(target_vendor = "apple")]
+    let driver = smr_game::driver::Driver::start(opts.driver);
     let (window_width, window_height) = asked_size().unwrap_or_else(|| screen::fitting(opts.window, screen::size()));
     macroquad::conf::Conf {
         miniquad_conf: Conf {
@@ -107,7 +109,12 @@ fn conf() -> macroquad::conf::Conf {
                 medium: *include_bytes!("../icon/32.rgba"),
                 big: *include_bytes!("../icon/64.rgba"),
             }),
-            platform: macroquad::miniquad::conf::Platform { swap_interval: pace::SWAP_INTERVAL, ..Default::default() },
+            platform: macroquad::miniquad::conf::Platform {
+                #[cfg(target_vendor = "apple")]
+                apple_angle: driver == smr_game::driver::Driver::Angle,
+                swap_interval: pace::SWAP_INTERVAL,
+                ..Default::default()
+            },
             ..Default::default()
         },
         // the most one shape may have. Every part of the screen drawn on its own gets buffers of

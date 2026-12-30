@@ -131,6 +131,9 @@ pub struct Platform {
 
     /// Defines which rendering API to use on Apple platforms (Metal or OpenGL).
     pub apple_gfx_api: AppleGfxApi,
+    /// Use ANGLE instead of the system GL context on Apple platforms.
+    #[cfg(target_vendor = "apple")]
+    pub apple_angle: bool,
 
     /// Optional swap interval (vertical sync).
     ///
@@ -189,6 +192,8 @@ impl Default for Platform {
             linux_x11_gl: LinuxX11Gl::default(),
             linux_backend: LinuxBackend::default(),
             apple_gfx_api: AppleGfxApi::default(),
+            #[cfg(target_vendor = "apple")]
+            apple_angle: false,
             webgl_version: WebGLVersion::default(),
             blocking_event_loop: false,
             sleep_interval_ms: None,

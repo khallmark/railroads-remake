@@ -17,6 +17,8 @@ pub mod decor;
 pub mod depots;
 pub mod direct;
 pub mod draws;
+#[cfg(target_vendor = "apple")]
+pub mod driver;
 pub mod earthworks;
 pub mod economy;
 pub mod events;
