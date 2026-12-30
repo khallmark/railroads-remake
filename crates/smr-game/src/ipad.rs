@@ -11,9 +11,61 @@ struct Motion {
     turn: f32,
     zoom: f32,
     tilt: f32,
-    pivot: Vec2,
-    aim: Option<Vec2>,
+    pivot: Option<Vec2>,
     tap: Option<Vec2>,
+}
+
+#[derive(Clone, Copy)]
+enum TwoFinger {
+    Zoom,
+    Pitch,
+    Rotate,
+}
+
+struct Pair {
+    start: [Vec2; 2],
+    last: [Vec2; 2],
+    mode: Option<TwoFinger>,
+    pending: bool,
+}
+
+impl Pair {
+    fn update(&mut self, now: [Vec2; 2], motion: &mut Motion, ending: bool) {
+        // UIKit reports fingers separately. Decide from the complete pair
+        // once per frame, then keep that decision until either finger lifts.
+        let [a, b] = now;
+        let [x, y] = self.last;
+        let shift = ((a - x) + (b - y)) * 0.5;
+        let (before, after) = (x.distance(y), a.distance(b));
+        if self.mode.is_none() {
+            const SLOP: f32 = 6.;
+            let spread = (after - before).abs();
+            let travel = shift.abs().max_element();
+            // A parallel swipe can straddle two display frames. Give
+            // the trailing finger one frame to catch up before zooming.
+            if spread >= SLOP && !ending && (a == x || b == y) && !self.pending {
+                self.pending = true;
+                return;
+            }
+            if spread >= SLOP && spread >= travel {
+                self.mode = Some(TwoFinger::Zoom);
+            } else if travel >= SLOP && (a - x).dot(b - y) > 0. {
+                self.mode = Some(if shift.x.abs() > shift.y.abs() { TwoFinger::Rotate } else { TwoFinger::Pitch });
+            } else {
+                return;
+            }
+        }
+        match self.mode.unwrap() {
+            TwoFinger::Zoom => {
+                // A fixed focus prevents drift when one finger moves faster.
+                motion.pivot = Some((self.start[0] + self.start[1]) * 0.5);
+                motion.zoom += (after.max(16.) / before.max(16.)).ln();
+            }
+            TwoFinger::Rotate => motion.turn += shift.x * 0.5f32.to_radians(),
+            TwoFinger::Pitch => motion.tilt += shift.y * 0.004,
+        }
+        self.last = now;
+    }
 }
 
 #[derive(Default)]
@@ -22,12 +74,22 @@ struct Gesture {
     start: Vec2,
     multi: bool,
     dragged: bool,
-    building: bool,
+    pair: Option<Pair>,
     motion: Motion,
 }
 
 impl Gesture {
+    fn flush_pair(&mut self, ending: bool) {
+        if let (Some(pair), [(_, a), (_, b)]) = (&mut self.pair, self.fingers.as_slice()) {
+            pair.update([*a, *b], &mut self.motion, ending);
+        }
+    }
+
     fn event(&mut self, phase: TouchPhase, id: u64, at: Vec2) {
+        if phase == TouchPhase::Cancelled {
+            *self = Self::default();
+            return;
+        }
         if phase == TouchPhase::Started {
             if self.fingers.is_empty() {
                 self.start = at;
@@ -35,40 +97,28 @@ impl Gesture {
                 self.dragged = false;
             } else {
                 self.multi = true;
+                self.motion = Motion::default();
+                self.pair = if self.fingers.len() == 1 {
+                    let start = [self.fingers[0].1, at];
+                    Some(Pair { start, last: start, mode: None, pending: false })
+                } else {
+                    None
+                };
             }
             self.fingers.push((id, at));
-            return;
-        }
-        if phase == TouchPhase::Cancelled {
-            self.fingers.clear();
-            self.motion = Motion::default();
             return;
         }
         let Some(i) = self.fingers.iter().position(|f| f.0 == id) else { return };
         let old = self.fingers[i].1;
         self.fingers[i].1 = at;
         self.dragged |= at.distance(self.start) > 8.0;
-        if self.fingers.len() == 2 {
-            let other = self.fingers[1 - i].1;
-            let (before, after) = (old - other, at - other);
-            if before.length().min(after.length()) > 16.0 {
-                self.motion.zoom += (after.length() / before.length()).ln();
-                self.motion.turn += before.angle_between(after);
-                self.motion.pivot = (other + at) * 0.5;
-            }
-            if self.building {
-                self.motion.pan += (at - old) * 0.5;
-            } else {
-                self.motion.tilt += (at.y - old.y) * 0.5;
-            }
-        } else if !self.multi && self.dragged {
-            if self.building {
-                self.motion.aim = Some(at - vec2(0., 55.));
-            } else {
-                self.motion.pan += at - old;
-            }
+        if !self.multi && self.dragged {
+            self.motion.pan += at - old;
+            self.motion.pivot = Some(at);
         }
         if phase == TouchPhase::Ended {
+            self.flush_pair(true);
+            self.pair = None;
             if !self.multi && !self.dragged {
                 self.motion.tap = Some(at);
             }
@@ -100,10 +150,8 @@ struct Touch {
     pointer: Vec2,
     click: bool,
     command: Option<Action>,
-    tilt: Option<f32>,
     pin: Option<Vec3>,
     mode: Option<Tool>,
-    aimed: bool,
     saved: bool,
 }
 
@@ -118,26 +166,22 @@ pub fn next() {
     INPUT.with_borrow_mut(|s| {
         s.gesture.motion = Motion::default();
         macroquad::input::utils::repeat_all_miniquad_input(&mut s.gesture, s.subscriber);
+        s.gesture.flush_pair(false);
         let m = s.gesture.motion;
         let k = window::native_dpi_scale() / window::dpi_scale();
-        if m.tap.is_some() || m.aim.is_some() {
+        if m.tap.is_some() {
             s.saved = false;
         }
         s.command = None;
         s.click = false;
-        s.aimed = false;
         if let Some(p) = m.tap.map(|p| p * k) {
             s.command = s.buttons.iter().find(|(r, _)| r.contains(p)).map(|b| b.1);
             if s.command.is_none() {
                 s.pointer = p;
                 s.click = true;
             }
-        } else if let Some(p) = m.aim {
-            s.pointer = p * k;
-            s.aimed = true;
         }
         s.buttons.clear();
-        s.gesture.building = false;
     });
 }
 
@@ -151,39 +195,43 @@ pub fn key(k: KeyCode) -> bool {
     INPUT.with_borrow(|s| s.command == Some(Action::Key(k)))
 }
 
+fn orient(cam: &mut Cam, motion: Motion, limit: f32) {
+    if motion.turn != 0. {
+        cam.turn(motion.turn);
+    }
+    if motion.tilt != 0. {
+        cam.tilt(motion.tilt);
+    }
+    if motion.zoom != 0. {
+        // Otherwise Cam::glide derives a new pitch from distance next frame.
+        cam.manual_pitch = true;
+        cam.dist = (cam.dist * (-motion.zoom).exp()).clamp(super::DIST[0], limit);
+        cam.goal.1 = cam.dist;
+    }
+}
+
 pub fn camera(cam: &mut Cam, limit: f32, half: f32) {
-    INPUT.with_borrow_mut(|s| {
+    INPUT.with_borrow(|s| {
+        if s.command == Some(Action::North) {
+            cam.north();
+            cam.manual_pitch = false;
+            return;
+        }
         let m = s.gesture.motion;
+        if m.pan == Vec2::ZERO && m.zoom == 0. {
+            orient(cam, m, limit);
+            return;
+        }
         let k = window::native_dpi_scale() / window::dpi_scale();
         let size = vec2(screen_width(), screen_height());
         let anchor = |cam: &Cam, p: Vec2| {
             let (a, d) = super::mouse_ray(&cam.camera().matrix(), p, size);
             (d.z < -0.05).then(|| (a + d * ((cam.target.z - a.z) / d.z)).truncate())
         };
-        let pivot = if m.pivot == Vec2::ZERO { size * 0.5 } else { m.pivot * k };
+        let pivot = m.pivot.map_or(size * 0.5, |p| p * k);
         let before = anchor(cam, pivot - m.pan * k);
-        if s.command == Some(Action::North) {
-            cam.yaw = std::f32::consts::FRAC_PI_2;
-            cam.goal.2 = cam.yaw;
-            s.tilt = None;
-            return;
-        }
-        if m.tilt != 0. {
-            s.tilt = Some((s.tilt.unwrap_or(cam.pitch) + m.tilt * 0.004).clamp(0.3, 1.45));
-        }
-        if let Some(pitch) = s.tilt {
-            cam.pitch = pitch;
-        }
-        if m.zoom != 0. {
-            cam.dist = (cam.dist * (-m.zoom).exp()).clamp(super::DIST[0], limit.max(17100.0));
-            cam.goal.1 = cam.dist;
-        }
-        if m.turn != 0. {
-            cam.turn(m.turn);
-        }
-        if (m.pan != Vec2::ZERO || m.zoom != 0. || m.turn != 0.)
-            && let (Some(a), Some(b)) = (before, anchor(cam, pivot))
-        {
+        orient(cam, m, limit);
+        if let (Some(a), Some(b)) = (before, anchor(cam, pivot)) {
             cam.goal.0 = (cam.target.truncate() + a - b).clamp(Vec2::splat(-half), Vec2::splat(half));
             cam.target = cam.goal.0.extend(cam.target.z);
         }
@@ -197,7 +245,7 @@ pub fn placement(tool: Tool, hit: Option<Vec3>, picked: bool, on_map: bool) -> (
             s.mode = Some(tool);
             s.pin = None;
         }
-        if on_map && (picked || s.aimed) {
+        if on_map && picked {
             s.pin = hit;
         }
         (s.pin.map(|p| [p.x, p.y]), on_map && s.pin.is_some() && s.command == Some(Action::Build))
@@ -241,7 +289,6 @@ pub fn bar(tool: Tool, matrix: &Mat4, paused: bool) {
             tool,
             Tool::Station | Tool::Parallel(_) | Tool::Track(Some(_)) | Tool::TrackFree(_) | Tool::TrackCut(..) | Tool::Signal
         );
-        s.gesture.building = building;
         if s.mode != Some(tool) {
             s.pin = None;
         }
@@ -285,6 +332,78 @@ pub fn route_buttons(stops: usize) {
 mod tests {
     use super::*;
     use TouchPhase::*;
+    fn pair() -> Gesture {
+        let mut g = Gesture::default();
+        g.event(Started, 7, vec2(100., 100.));
+        g.event(Started, 3, vec2(200., 100.));
+        g
+    }
+
+    #[test]
+    fn horizontal_swipe_turns_even_with_staggered_events() {
+        let mut g = pair();
+        g.event(Moved, 7, vec2(115., 102.));
+        g.flush_pair(false);
+        assert_eq!(g.motion.zoom, 0.);
+        g.event(Moved, 3, vec2(217., 101.));
+        g.flush_pair(false);
+        assert!((g.motion.turn - 8f32.to_radians()).abs() < 0.0001);
+        assert_eq!((g.motion.zoom, g.motion.tilt, g.motion.pan), (0., 0., Vec2::ZERO));
+    }
+
+    #[test]
+    fn vertical_swipe_only_changes_pitch_until_lift() {
+        let mut g = pair();
+        g.event(Moved, 3, vec2(202., 66.));
+        g.event(Moved, 7, vec2(99., 64.));
+        g.flush_pair(false);
+        assert!((g.motion.tilt + 0.14).abs() < 0.0001);
+        g.event(Moved, 3, vec2(232., 66.));
+        g.event(Moved, 7, vec2(119., 64.));
+        g.flush_pair(false);
+        assert_eq!((g.motion.turn, g.motion.zoom, g.motion.pan), (0., 0., Vec2::ZERO));
+    }
+
+    #[test]
+    fn a_twisting_pinch_changes_only_distance_and_keeps_its_focus() {
+        let mut g = pair();
+        g.event(Moved, 3, vec2(245., 120.));
+        g.event(Moved, 7, vec2(65., 80.));
+        g.flush_pair(false);
+        g.event(Moved, 7, vec2(90., 20.));
+        g.event(Moved, 3, vec2(235., 215.));
+        g.flush_pair(false);
+        assert!(g.motion.zoom > 0.5);
+        assert_eq!((g.motion.turn, g.motion.tilt, g.motion.pan), (0., 0., Vec2::ZERO));
+        assert_eq!(g.motion.pivot, Some(vec2(150., 100.)));
+        let mut cam = Cam {
+            dist: 16000.,
+            yaw: 0.6,
+            pitch: 1.,
+            manual_pitch: false,
+            target: Vec3::ZERO,
+            goal: (Vec2::ZERO, 16000., 0.6),
+            free: false,
+            floor: f32::MIN,
+        };
+        orient(&mut cam, g.motion, 20000.);
+        assert_eq!((cam.yaw, cam.goal.2, cam.pitch), (0.6, 0.6, 1.));
+        assert!(cam.manual_pitch && cam.dist < 16000. && cam.dist == cam.goal.1);
+    }
+
+    #[test]
+    fn pure_twist_and_lingering_finger_do_nothing() {
+        let mut g = pair();
+        g.event(Moved, 7, vec2(150., 50.));
+        g.event(Moved, 3, vec2(150., 150.));
+        g.flush_pair(false);
+        g.event(Ended, 7, vec2(150., 50.));
+        g.event(Moved, 3, vec2(180., 190.));
+        g.event(Ended, 3, vec2(180., 190.));
+        assert_eq!((g.motion.turn, g.motion.tilt, g.motion.zoom, g.motion.pan), (0., 0., 0., Vec2::ZERO));
+        assert!(g.motion.tap.is_none());
+    }
+
     #[test]
     fn one_lift_does_not_end_both_touches_or_make_a_purchase() {
         let mut g = Gesture::default();
@@ -296,13 +415,12 @@ mod tests {
     }
     #[test]
     fn moving_the_map_does_not_move_the_pending_purchase() {
-        let mut g = Gesture { building: true, ..Default::default() };
+        let mut g = Gesture::default();
         g.event(Started, 1, Vec2::ZERO);
-        g.event(Started, 2, vec2(100., 0.));
         g.event(Moved, 1, vec2(0., 35.));
-        g.event(Moved, 2, vec2(100., 35.));
+        g.event(Ended, 1, vec2(0., 35.));
         assert_eq!(g.motion.pan, vec2(0., 35.));
-        assert!(g.motion.aim.is_none() && g.motion.tap.is_none());
+        assert!(g.motion.tap.is_none());
         let target = Some(vec3(15., 20., 0.));
         let moved = Some(vec3(100., 120., 0.));
         assert_eq!(placement(Tool::Station, target, true, true), (Some([15., 20.]), false));
@@ -313,11 +431,11 @@ mod tests {
     }
 
     #[test]
-    fn aiming_and_interruption_never_click() {
-        let mut g = Gesture { building: true, ..Default::default() };
+    fn panning_and_interruption_never_click() {
+        let mut g = Gesture::default();
         g.event(Started, 1, Vec2::ZERO);
         g.event(Moved, 1, vec2(100., 155.));
-        assert_eq!(g.motion.aim, Some(vec2(100., 100.)));
+        assert_eq!(g.motion.pan, vec2(100., 155.));
         g.event(Ended, 1, vec2(100., 155.));
         assert!(g.motion.tap.is_none());
         g.event(Started, 2, Vec2::ZERO);
@@ -345,7 +463,7 @@ pub fn saved() {
 }
 
 #[cfg(target_os = "ios")]
-pub fn announce(mode: &str, game: &super::Game, paused: bool) {
+pub fn announce(mode: &str, game: &super::Game, paused: bool, #[cfg(target_abi = "sim")] cam: &Cam) {
     unsafe extern "C" {
         fn ipad_status(value: *const std::ffi::c_char);
     }
@@ -358,6 +476,8 @@ pub fn announce(mode: &str, game: &super::Game, paused: bool) {
         if game.players[0].delivered.iter().any(|n| *n > 0) { "delivered cargo" } else { "no deliveries" },
         if INPUT.with_borrow(|s| s.saved) { ", saved" } else { "" }
     );
+    #[cfg(target_abi = "sim")]
+    let value = if std::env::var_os("SMR_TEST_CAMERA").is_some() { format!("{value}, camera {}", cam.line()) } else { value };
     thread_local! {static LAST:RefCell<String>=const{RefCell::new(String::new())};}
     LAST.with_borrow_mut(|last| {
         if *last != value {

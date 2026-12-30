@@ -1594,6 +1594,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut message = String::new();
     let mut frame = 0u32;
     let mut time_scale = 1.0f32;
+    // Optional benchmark loop. Return along the same route instead of
+    // measuring a stationary camera once the pan reaches the map edge.
+    let reverse = args.windows(2).find(|a| a[0] == "--pan-reverse").and_then(|a| a[1].parse::<u32>().ok()).filter(|&n| n > 0);
     let mut paused = replayed.is_some();
     // the era introduction: once, as a new game begins (`--era-intro` in scripted runs)
     let intro = new_game && !game.level().train_table && !opts.skip_era && (!scripted || args.iter().any(|a| a == "--era-intro"));
@@ -1957,7 +1960,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 mv += r * right + f * ahead;
             }
         }
-        let mut push = if orbit { mv * pan } else { Vec2::ZERO } + pan_by.unwrap_or_default();
+        let mut push = if orbit { mv * pan } else { Vec2::ZERO };
+        if let Some(step) = pan_by {
+            push += if reverse.is_some_and(|n| (frame - 1) / n % 2 == 1) { -step } else { step };
+        }
         // the pointer at the window's edge or past it scrolls too, once it has moved
         pointer_moved |= mouse_delta_position() != Vec2::ZERO;
         if !cfg!(target_os = "ios") && pointer_moved && mouse_pin.is_none() && shot.is_none() && orbit {
@@ -4424,6 +4430,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             },
             &game,
             paused,
+            #[cfg(target_abi = "sim")]
+            &cam,
         );
         perf::mark("overlay");
         next_frame().await;

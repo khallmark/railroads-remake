@@ -14,13 +14,41 @@ static BOOL useMetal, useRetina;
 
 // Optional on-device A/B test. Use actual presentation times, since display
 // link callbacks include frames the compositor may not have shown.
+// Keep each batch alive until both GPU and presentation callbacks arrive.
+// The next batch starts immediately, without a gap or a main-thread scan.
+@interface RailTrace : NSObject
+@property(nonatomic, strong) NSMutableArray<NSMutableDictionary *> *rows;
+@property(nonatomic) NSUInteger pending;
+@property(nonatomic, copy) NSString *name;
+@end
+@implementation RailTrace
+- (instancetype)initWithCount:(NSUInteger)count name:(NSString *)name {
+    if ((self = [super init])) {
+        _rows = [NSMutableArray arrayWithCapacity:count];
+        _pending = 2 * count;
+        _name = name;
+    }
+    return self;
+}
+- (void)completed {
+    if (--self.pending) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSURL *dir = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+        NSData *json = [NSJSONSerialization dataWithJSONObject:self.rows options:0 error:nil];
+        [json writeToURL:[dir URLByAppendingPathComponent:self.name] atomically:YES];
+    });
+}
+@end
+
 @interface RailView : MTKView
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *times;
 @property(nonatomic, weak) CADisplayLink *clock;
 @property(nonatomic) NSUInteger warmup;
 @property(nonatomic) BOOL measuringPeak;
 @property(nonatomic) NSUInteger traceLimit;
-@property(nonatomic, strong) NSMutableArray<NSMutableDictionary *> *trace;
+@property(nonatomic) NSUInteger batches;
+@property(nonatomic) NSUInteger batch;
+@property(nonatomic, strong) RailTrace *trace;
 @property(nonatomic, strong) NSMutableDictionary *currentSample;
 @end
 @implementation RailView
@@ -58,22 +86,21 @@ static BOOL useMetal, useRetina;
 #if !TARGET_OS_SIMULATOR
 // Only touch sample dictionaries on the main thread. GPU completion and
 // display presentation can arrive in either order, several frames later.
-- (void)finishTraceIfReady {
-    if (self.trace.count != self.traceLimit) return;
-    for (NSDictionary *row in self.trace) {
-        if (!row[@"gpuEnd"] || !row[@"presented"]) return;
+- (void)nextBatch {
+    if (self.batch == self.batches) {
+        self.trace = nil;
+        if (self.batches > 1) UIApplication.sharedApplication.idleTimerDisabled = NO;
+        return;
     }
-    NSArray *rows = self.trace;
-    self.trace = nil;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSURL *dir = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-        NSData *json = [NSJSONSerialization dataWithJSONObject:rows options:0 error:nil];
-        [json writeToURL:[dir URLByAppendingPathComponent:@"frames.json"] atomically:YES];
-    });
+    NSString *name = self.batches == 1 ? @"frames.json" : [NSString stringWithFormat:@"frames-%d-%lu.json",
+        NSProcessInfo.processInfo.processIdentifier, (unsigned long)self.batch];
+    self.trace = [[RailTrace alloc] initWithCount:self.traceLimit name:name];
+    self.batch++;
 }
 - (void)traceCommands:(id<MTLCommandBuffer>)commands passes:(uint64_t)passes uploads:(uint64_t)bytes {
     NSMutableDictionary *row = self.currentSample;
     if (!row) return;
+    RailTrace *trace = self.trace;
     row[@"passes"] = @(passes);
     row[@"uploadBytes"] = @(bytes);
     row[@"submit"] = @(CACurrentMediaTime());
@@ -82,7 +109,7 @@ static BOOL useMetal, useRetina;
         dispatch_async(dispatch_get_main_queue(), ^{
             row[@"gpuStart"] = @(start);
             row[@"gpuEnd"] = @(end);
-            [self finishTraceIfReady];
+            [trace completed];
         });
     }];
 }
@@ -92,22 +119,23 @@ static BOOL useMetal, useRetina;
     id<CAMetalDrawable> drawable = self.currentDrawable;
     if (!drawable) return;
 #if !TARGET_OS_SIMULATOR
-    if (self.trace && self.trace.count < self.traceLimit && self.accessibilityIdentifier) {
+    if (self.trace && self.accessibilityIdentifier) {
+        RailTrace *trace = self.trace;
         ipad_take_asset_reads();
         NSMutableDictionary *row = [@{@"start": @(start), @"drawable": @(CACurrentMediaTime())} mutableCopy];
-        if (!self.trace.count) {
+        if (!trace.rows.count) {
             row[@"pid"] = @(NSProcessInfo.processInfo.processIdentifier);
             row[@"width"] = @(drawable.texture.width);
             row[@"height"] = @(drawable.texture.height);
         }
-        if (self.trace.count % 120 == 0) row[@"thermal"] = @(NSProcessInfo.processInfo.thermalState);
+        if (trace.rows.count % 120 == 0) row[@"thermal"] = @(NSProcessInfo.processInfo.thermalState);
         self.currentSample = row;
-        [self.trace addObject:row];
+        [trace.rows addObject:row];
         [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
             double presented = frame.presentedTime;
             dispatch_async(dispatch_get_main_queue(), ^{
                 row[@"presented"] = @(presented);
-                [self finishTraceIfReady];
+                [trace completed];
             });
         }];
     }
@@ -124,6 +152,9 @@ static BOOL useMetal, useRetina;
         self.currentSample[@"end"] = @(CACurrentMediaTime());
         self.currentSample[@"reads"] = @(ipad_take_asset_reads());
         self.currentSample = nil;
+#if !TARGET_OS_SIMULATOR
+        if (self.trace.rows.count == self.traceLimit) [self nextBatch];
+#endif
     }
 }
 @end
@@ -218,10 +249,13 @@ void ipad_status(const char *value) {
     RailView *metal = useMetal ? (RailView *)self.game : nil;
     metal.clock = self.display;
 #if !TARGET_OS_SIMULATOR
-    if ([NSProcessInfo.processInfo.environment[@"SMR_FRAME_TRACE"] isEqualToString:@"1"]) {
+    if (metal && [NSProcessInfo.processInfo.environment[@"SMR_FRAME_TRACE"] isEqualToString:@"1"]) {
         NSInteger count = [NSProcessInfo.processInfo.environment[@"SMR_TRACE_FRAMES"] integerValue];
         metal.traceLimit = count > 0 ? MIN(count, 7200) : 720;
-        metal.trace = [NSMutableArray arrayWithCapacity:metal.traceLimit];
+        NSInteger batches = [NSProcessInfo.processInfo.environment[@"SMR_TRACE_BATCHES"] integerValue];
+        metal.batches = MAX(1, MIN(batches, 60));
+        if (metal.batches > 1) UIApplication.sharedApplication.idleTimerDisabled = YES;
+        [metal nextBatch];
     } else if ([NSProcessInfo.processInfo.environment[@"SMR_REFRESH_TEST"] isEqualToString:@"1"]) {
         metal.times = [NSMutableArray array];
         metal.warmup = 90;

@@ -20,7 +20,7 @@ and Wilmington above it. There is already a short length of track at Dover.
 
 1. Tap **Track**, then the end of the starting track facing Wilmington. **Next end**
    selects a nearby end. Tap near Wilmington to preview the extension.
-   Move the end until the price is acceptable, tap **Build**, then **Cancel** to
+   Tap to adjust the end until the price is acceptable, tap **Build**, then **Cancel** to
    leave the construction tool.
 2. Tap **Station**, then tap the new track near Wilmington. Check the preview,
    tap **Build**, then **Cancel**.
@@ -38,12 +38,15 @@ regional placement. A regional save needs a build with Super’s version 4 reade
 | Gesture | While exploring | While aiming a build |
 | --- | --- | --- |
 | Tap | Select an object or press a button | Set a preview point |
-| One-finger drag | Pan the map | Aim with the marker 55 points above your finger |
-| Pinch or twist | Zoom or turn around the fingers | Change view while keeping the target fixed in the world |
-| Two fingers moving together | Slide vertically to tilt | Pan the map |
+| One-finger drag | Pan the map | Pan without moving the preview |
+| Pinch or spread | Zoom around the initial midpoint | Zoom without moving the preview |
+| Two fingers sliding vertically | Change the pitch | Tilt without moving the preview |
+| Two fingers sliding horizontally | Rotate the view | Rotate without moving the preview |
 | Release | Finish the gesture | Keep the preview until **Build**, **Place** or **Cancel** |
 
-**North** resets the heading. Track height uses **Lower**, **Ground** and **Raise**.
+The first clear two-finger movement sets the gesture until you lift.
+A twist never rotates the map. Lift and start a new gesture to switch
+between zoom, pitch and rotation. **North** resets heading and automatic pitch. Track height uses **Lower**, **Ground** and **Raise**.
 A finger lifting after a pinch cannot issue a tap. The initial pick of a track
 end uses a tap. Aiming begins after that pick. Desktop dialogs outside the
 first route still have small controls and keyboard-oriented interactions.
@@ -133,8 +136,21 @@ counts render passes, render-thread calls to `Assets::read` and bytes
 uploaded through texture updates. These counters exclude background asset
 reads and buffer uploads. Check the file date, count zero presentation
 timestamps separately and use successive nonzero timestamps for pacing.
-The optional command-line `--pan` benchmark moves the camera every frame.
-Leave it off for manual play.
+
+For a longer test, use a separate app container with a copy of the save.
+Turn off automatic alerts in that copy so a newspaper cannot cover the map.
+Leave autosaves on. Check that render passes and the on-screen scene still
+show a moving game before counting a run.
+
+* Set `SMR_FRAME_TRACE=1`, `SMR_TRACE_FRAMES=3600` and
+  `SMR_TRACE_BATCHES=20` for 72,000 frames, about ten minutes at 120 FPS.
+  Multiple batches (up to 60) keep the screen awake while sampling and
+  write `Library/Caches/frames-<pid>-<index>.json` from index zero.
+* Launch with `--driver metal --load <save> --pan 2,0 --pan-reverse 1800`.
+  The camera reverses every 1,800 frames. Omit both pan arguments for play.
+* Join the batches in numeric order before computing intervals. Include
+  boundary intervals. Compare like parts of the route at similar thermal
+  states. GPU timestamps and CPU spans can overlap and do not measure watts.
 
 ## Verify a full touch session
 

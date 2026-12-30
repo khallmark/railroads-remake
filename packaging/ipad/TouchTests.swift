@@ -1,6 +1,34 @@
 import XCTest
 
 final class TouchTests: XCTestCase {
+    func testMapDragAndPinch() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchEnvironment["SMR_TEST_CAMERA"] = "1"
+        app.launchArguments = ["--scenario", "US_East", "--ai", "0", "--city", "Dover",
+                               "--look", "-650,-5200", "--dist", "17100", "--yaw", "90"]
+        app.launch()
+        let map = app.otherElements["railroad"]
+        XCTAssertTrue(map.waitForExistence(timeout: 120))
+        func view() throws -> [Double] {
+            let text = try XCTUnwrap(map.value as? String)
+            let values = text.components(separatedBy: "camera ").last!.split(separator: " ").compactMap { Double($0) }
+            XCTAssertEqual(values.count, 6, text)
+            return values
+        }
+        let initial = try view()
+        let start = map.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 150, dy: 0)))
+        let moved = try view()
+        XCTAssertNotEqual(initial[0], moved[0])
+        XCTAssertEqual(initial[3...], moved[3...])
+        map.pinch(withScale: 1.6, velocity: 1)
+        let zoomed = try view()
+        XCTAssertLessThan(zoomed[3], moved[3])
+        XCTAssertEqual(zoomed[4...], moved[4...])
+    }
+
     func testBuildRouteAndSave() {
         continueAfterFailure = false
         let app = XCUIApplication()
