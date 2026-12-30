@@ -29,6 +29,7 @@ fn interface_rejects_malformed_content() {
         "return {title='X',tabs={{label='x',rows={{items={{id='test',options={'1','2','3','4','5'},selected=1,style='segments'}}}}}}}",
         "return {title='X',tabs={{label='x',rows={{reset='a',items={{id='a'}}}}}}}",
         "return {title='X',tabs={{label='x',split=90}}}",
+        "local s={} for i=1,3 do s[i]={id='s'..i,options={'1','2'},selected=1,style='slider'} end return {title='X',tabs={{label='x',rows={{items=s}}}}}",
     ] {
         let w = Window { id: "test".into(), code: code.into(), config: json!({}) };
         let mut d = Rules::default();

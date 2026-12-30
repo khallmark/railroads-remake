@@ -261,6 +261,7 @@ impl Window {
             ensure!((15..=60).contains(&tab.split), "Label width outside 15 to 60 percent");
             for r in &tab.rows {
                 ensure!(r.items.len() <= 6, "Too many controls");
+                ensure!(r.items.iter().filter(|i| i.style == Style::Slider).count() <= 2, "Too many sliders in a row");
                 ensure!(r.reset.len() <= 64 && (r.reset.is_empty() || ids.insert(&r.reset)), "Invalid or duplicate reset ID");
             }
         }
