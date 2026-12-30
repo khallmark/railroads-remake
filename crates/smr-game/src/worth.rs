@@ -1095,8 +1095,13 @@ impl Game {
         let level = self.level_of(p);
         let side = self.side(p);
         let mean = |of: &dyn Fn(usize) -> bool| {
-            let all: Vec<f32> =
-                self.world.goods.iter().filter(|g| of(g.class as usize)).map(|g| 0.5 * (g.min_price + g.max_price) as f32).collect();
+            let all: Vec<f32> = self
+                .world
+                .available_goods()
+                .map(|g| &self.world.goods[g])
+                .filter(|g| of(g.class as usize))
+                .map(|g| 0.5 * (g.min_price + g.max_price))
+                .collect();
             all.iter().sum::<f32>() / all.len().max(1) as f32 * level.delivery_earn
         };
         let fare = mean(&|c| c == 1) * self.rules.fares[side];

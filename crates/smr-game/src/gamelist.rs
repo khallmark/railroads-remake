@@ -40,7 +40,7 @@ fn rows(game: &Game, kind: Kind) -> Vec<usize> {
     match kind {
         Kind::Trains => (0..game.trains.len()).filter(|&i| game.trains[i].owner == game.actor).collect(),
         Kind::Goods => {
-            let mut v: Vec<usize> = (0..game.world.goods.len()).collect();
+            let mut v: Vec<usize> = game.world.available_goods().collect();
             v.sort_by_key(|&g| game.price_for_you(g));
             v
         }

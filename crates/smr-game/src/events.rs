@@ -317,6 +317,13 @@ impl Game {
         }
     }
 
+    fn event_available(&self, event: &EventDef) -> bool {
+        event.effects.iter().all(|fx| match *fx {
+            Effect::Good { good, .. } => self.world.good_available(good),
+            Effect::Stock { .. } => true,
+        })
+    }
+
     /// A random event whose dates cover today (`events_tick`, uniform, repeats allowed).
     pub fn fire_event(&mut self) {
         let (m, y) = (self.calendar.month, self.calendar.year);
@@ -324,7 +331,11 @@ impl Game {
             .filter(|&k| {
                 let e = &self.world.events[k];
                 // the boundary-year month tests are inverted in the original
-                e.earliest.1 <= y && y <= e.latest.1 && (y != e.earliest.1 || m <= e.earliest.0) && (y != e.latest.1 || m >= e.latest.0)
+                self.event_available(e)
+                    && e.earliest.1 <= y
+                    && y <= e.latest.1
+                    && (y != e.earliest.1 || m <= e.earliest.0)
+                    && (y != e.latest.1 || m >= e.latest.0)
             })
             .collect();
         if ok.is_empty() {
@@ -336,7 +347,7 @@ impl Game {
 
     /// Event `k`, whatever its dates.
     pub fn fire_event_of(&mut self, k: usize) {
-        let Some(e) = self.world.events.get(k).cloned() else { return };
+        let Some(e) = self.world.events.get(k).filter(|e| self.event_available(e)).cloned() else { return };
         for fx in &e.effects {
             match *fx {
                 Effect::Good { good, min, max, ticks, accel, decel } => {
@@ -494,15 +505,17 @@ impl Game {
         if n == 0 {
             return;
         }
+        let available =
+            |k: usize, game: &Game| !game.events.used[k] && game.world.patents[k].goods.iter().all(|&g| game.world.good_available(g));
         let mut pick = None;
         for _ in 0..100 {
             let k = (self.rand() as usize * n) / 32768;
-            if !self.events.used[k] {
+            if available(k, self) {
                 pick = Some(k);
                 break;
             }
         }
-        let Some(k) = pick.or_else(|| self.events.used.iter().position(|u| !u)) else { return };
+        let Some(k) = pick.or_else(|| (0..n).find(|&k| available(k, self))) else { return };
         self.events.used[k] = true;
         self.auction_queue.push(Auction {
             // (carried out after the next tick, so it begins in the one after that)

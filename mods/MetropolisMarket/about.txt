@@ -1,0 +1,2 @@
+Metropolis Market
+Allow automobiles once three cities reach Metropolis. Checks at game start and every January. Enable on its own to try a different rule.

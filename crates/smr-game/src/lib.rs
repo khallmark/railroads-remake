@@ -57,6 +57,7 @@ pub mod puffs;
 pub mod render_model;
 pub mod rules;
 pub mod scene3d;
+mod scripting;
 mod sliding;
 pub mod stands;
 pub mod steel;

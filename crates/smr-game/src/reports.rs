@@ -833,7 +833,7 @@ impl Reports {
         skin(tex, "report/competition/CS_light_frame.tga", Rect::new(228.0, 186.0, w - 256.0, h - 214.0), [59.0; 4], Fill::Tile, WHITE);
         let mut t = Rect::new(240.0, 198.0, w - 280.0, h - 238.0);
         // (a player's map may have 32 goods: what does not fit goes by)
-        let over = ((277.0 + game.world.goods.len() as f32 * 16.0 - t.h) / 16.0).ceil().max(0.0) as usize;
+        let over = ((277.0 + game.world.available_goods().count() as f32 * 16.0 - t.h) / 16.0).ceil().max(0.0) as usize;
         if over > 0 {
             let seen = (t.h / 16.0) as usize;
             self.scroll = ui::scroll(tex, Rect::new(t.x + t.w - 16.0, t.y, 16.0, t.h), t, seen + over, seen, self.scroll, mouse);
@@ -877,7 +877,7 @@ impl Reports {
         row("Revenues:", ["This Year".into(), year(1), year(2), "Lifetime".into()], 3, &mut y, LARGE);
         // what the goods brought, then the railroad's own industries
         let mut profit = [0i64; 4];
-        let goods = game.world.goods.iter().map(|g| (&*g.name, &*g.name));
+        let goods = game.world.available_goods().map(|g| (&*game.world.goods[g].name, &*game.world.goods[g].name));
         for (name, l) in goods.chain([("Industries", "Industry shares")]) {
             let v = get(l);
             (0..4).for_each(|k| profit[k] += v[k]);
@@ -1322,10 +1322,11 @@ impl Reports {
 
     fn goods(&mut self, game: &Game, tex: &mut UiTex, mouse: Vec2) {
         self.page(tex, Strip::Once("int_goods_headerback.dds"), "Goods", &[212.0]);
-        self.good = self.good.filter(|&g| g < game.world.goods.len());
+        self.good = self.good.filter(|&g| game.world.good_available(g));
         let mut rows = vec![("Overview".to_string(), INK, Hit::Good(None))];
-        rows.extend(game.world.goods.iter().enumerate().map(|(g, good)| (good.name.clone(), INK, Hit::Good(Some(g)))));
-        self.list(tex, &rows, Some(self.good.map_or(0, |g| g + 1)), mouse);
+        rows.extend(game.world.available_goods().map(|g| (game.world.goods[g].name.clone(), INK, Hit::Good(Some(g)))));
+        let selected = rows.iter().position(|row| row.2 == Hit::Good(self.good));
+        self.list(tex, &rows, selected, mouse);
         match self.good {
             Some(g) => self.good_page(game, tex, g),
             None => self.goods_overview(game, tex, mouse),
@@ -1338,7 +1339,7 @@ impl Reports {
         let o = chart_frame(tex, 228.0 + ((w - 256.0 - 624.0) * 0.5).floor(), 148.0, 600.0, 300.0);
         draw_rectangle(o.x, o.y, 600.0, 300.0, Color::from_rgba(238, 238, 238, 120));
         draw_rectangle_lines(o.x, o.y, 600.0, 300.0, 2.0, Color::from_rgba(204, 204, 204, 255));
-        let shown: Vec<usize> = (0..game.world.goods.len()).collect();
+        let shown: Vec<usize> = game.world.available_goods().collect();
         let color = |g: usize| {
             let c = game.world.goods[g].color;
             Color::from_rgba(c[0], c[1], c[2], 255)
@@ -1362,7 +1363,8 @@ impl Reports {
         c.axes(Color::from_rgba(254, 254, 254, 255), Color::from_rgba(160, 128, 64, 255), Color::from_rgba(204, 204, 204, 255), true);
         // the first good's line lies on top
         for (&g, v) in shown.iter().zip(&prices).rev() {
-            c.line(spread(v, years), 3.0, color(g));
+            let start = years - v.len() as f32;
+            c.line(spread(v, years - start).map(|(x, y)| (x + start, y)), 3.0, color(g));
         }
         put("Goods", o.x + 300.0, o.y + 19.0, 29.0, Face::Sans, BLACK, At::Mid);
         draw_rectangle_lines(key.x, key.y, key.w, key.h, 2.0, BLACK);

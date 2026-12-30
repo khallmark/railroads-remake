@@ -74,6 +74,8 @@ pub struct Options {
     pub engines: crate::enginesui::Filter,
     /// Mods whose switch is not as they come (`files::Mod::id`), in order.
     pub mods_turned: Vec<String>,
+    /// An asset folder that was previously switched off must never opt into running code.
+    pub lua_enabled: Vec<String>,
 }
 
 /// As the original starts: it scrolls 500 a second by keys and by the edge, and every
@@ -122,6 +124,7 @@ impl Default for Options {
             last_rules: Default::default(),
             engines: Default::default(),
             mods_turned: Vec::new(),
+            lua_enabled: Vec::new(),
         }
     }
 }
@@ -555,7 +558,7 @@ pub fn folder_told() -> String {
 
 impl Options {
     fn uses(&self, m: &Mod) -> bool {
-        m.waits == self.mods_turned.binary_search(&m.id).is_ok()
+        if m.scripted { self.lua_enabled.binary_search(&m.id).is_ok() } else { m.waits == self.mods_turned.binary_search(&m.id).is_ok() }
     }
 
     /// The mods the game does without.
@@ -964,9 +967,10 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
     if ui.tab == MODS
         && let Some((_, m)) = mods().iter().skip(ui.top).take(MODS_SEEN).enumerate().find(|(k, _)| mod_rect(*k).contains(mouse))
     {
-        match opts.mods_turned.binary_search(&m.id) {
-            Ok(i) => drop(opts.mods_turned.remove(i)),
-            Err(i) => opts.mods_turned.insert(i, m.id.clone()),
+        let switches = if m.scripted { &mut opts.lua_enabled } else { &mut opts.mods_turned };
+        match switches.binary_search(&m.id) {
+            Ok(i) => drop(switches.remove(i)),
+            Err(i) => switches.insert(i, m.id.clone()),
         }
     }
     if let Some((_, row)) = rows().iter().enumerate().find(|(i, _)| place(*i).1.contains(mouse)) {
@@ -1185,6 +1189,12 @@ mod tests {
         let folder = folder_told();
         assert!(folder.ends_with("mods") && !std::path::Path::new(&folder).is_absolute(), "{folder}");
         UI.set(State { tab: 0, ..UI.get() });
+    }
+
+    #[test]
+    fn asset_switches_do_not_grant_script_permission() {
+        let opts = Options::read(br#"{"mods_turned":["Example"]}"#).unwrap();
+        assert!(opts.lua_enabled.is_empty());
     }
 
     #[test]

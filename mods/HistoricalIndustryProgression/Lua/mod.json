@@ -1,0 +1,15 @@
+{
+  "api": 1,
+  "id": "IndustryProgression",
+  "config": {
+    "goods": {
+      "Steel": 1856,
+      "Arms": 1856,
+      "Oil": 1859,
+      "Automobiles": 1896
+    },
+    "industries": {
+      "Power Plant": 1882
+    }
+  }
+}
