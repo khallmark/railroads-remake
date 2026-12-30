@@ -8,6 +8,7 @@ MyMod/
 ├── off.txt
 ├── CustomAssets/
 ├── Resource/
+├── Lua/
 ├── Lists/
 └── UserMaps/
 ```
@@ -19,6 +20,7 @@ MyMod/
 | `CustomAssets` | Models, textures and sounds. They are used instead of the files in `Assets` of the original game. Keep the same subfolders as in `Assets` |
 | `Resource` | The same for the `Resource` folder of the original game |
 | `Lists` | New or changed entries for the lists of the game, such as `RRT_Trains.xml` |
+| `Lua` | Optional gameplay script and manifest, disabled by default |
 | `UserMaps` | Custom maps that come with the mod |
 
 ## Lists
@@ -55,45 +57,94 @@ The name shown in the game goes in `Lists/Names_ENU.xml`:
 </Names>
 ```
 
-## Historical Industry Progression
+## Lua gameplay prototype
 
-Copy [HistoricalIndustryProgression](../mods/HistoricalIndustryProgression) into your Extended mods folder.
-Enable **Historical Industry Progression** in **Mods & Maps** and start a new game. This requires an
-Extended build with support for `Lists/IndustryProgression.json`. The mod ships disabled. Classic
-uses its own executable and ignores this folder.
+See the [maintainer demo](lua-prototype.md). This experimental API runs in Extended. Keep the
+mod in a folder of its own and enable it in **Mods & Maps**. Only use scripts from authors you
+trust. A mod with a Lua manifest has a `[Lua]` label and starts disabled even without `off.txt`.
+The `lua_enabled` option stores these choices separately from asset toggles.
 
-The dates are gameplay choices for industrial-scale trade. On maps with the relevant goods, steel
-mills and steel-based arms production open in 1856, oil wells and refineries in 1859, power plants in
-1882 and automobile factories in 1896. Coal remains available throughout. A furniture plant can still
-supply manufactured goods before the first refinery opens.
+### Create a mod
 
-The map keeps its planned sites. When their year arrives, rural industries open and city industries
-open if the city still has a free lot and no duplicate. You can use the lot before then.
-Cities still need to reach the size that demands each good. Rivals use the same sources, customers
-and cargo as the player. Calendar skips and later starts also apply the schedule.
-
-Switching the mod on or off affects new games only. Saves stay at version 2. The optional
-`mod_data.IndustryProgression` section stores its own version, the combined schedule, the current
-year and unopened sites. This build preserves other mods’ entries when saving. Ordinary games
-omit `mod_data` when it is empty.
-
-Keep a copy before using an older Extended build. It can open the active map but cannot run
-the schedule, and saving there drops the mod data.
-
-### Making another schedule
-
-Add `Lists/IndustryProgression.json` to your own mod. Use exact internal names from the scenario's
-goods and industry lists. Each entry gives the first calendar year the item can appear.
+Give the folder a name such as `CityNews`. Put this manifest in `CityNews/Lua/mod.json`.
 
 ```json
 {
-  "goods": { "Automobiles": 1908 },
-  "industries": { "Power Plant": 1882 }
+  "api": 1,
+  "id": "CityNews",
+  "config": { "level": 3 }
 }
 ```
 
-Either section can be omitted. Higher-priority mods replace individual dates. An industry waits for
-its own date and every input and output it lists. A product also waits for the earliest industry
-type that can make it, unless a city can produce it directly. These rules apply across production,
-city recipes, freight orders, markets, goods events and patent auctions. They do not rewrite scenario
-goals or deadlines. Check that the schedule leaves enough time to play each era.
+Use a unique ID of 1–64 ASCII letters, digits, dots, underscores or hyphens. Keep it stable across
+releases. The optional config object is copied into each call. Put the code in `CityNews/Lua/main.lua`.
+
+```lua
+if game.event == "start" then state.reported = false end
+if game.event == "year_changed" and not state.reported then
+    for _, city in ipairs(game.cities) do
+        if city.level >= config.level then
+            notify(city.name .. " has reached the target size.")
+            state.reported = true
+            break
+        end
+    end
+end
+```
+
+Start a new game. The first January with a qualifying city emits one news item. Local variables
+last one invocation. Only `state` persists. Changes to script files take effect when opening a game.
+
+### API 1
+
+The host evaluates the script in a fresh Lua 5.4 environment for each event. Every script sees
+the same snapshot. Lists use `ipairs` in stable order. Editing the snapshot has no effect on the game.
+
+| Input | Contents |
+| --- | --- |
+| `game.event` | `start` before producers exist, `start_changed` for a chosen starting year, `year_changed` each January, `load` when restoring the script |
+| `game.year`, `game.cities` | Calendar year and records with `name` and `level` (0–3 on the standard maps) |
+| `game.goods`, `game.city_products` | Internal names of goods and of products with a direct city source |
+| `game.industries` | Types with `name`, `inputs` and `outputs` |
+| `game.sites` | Planned sites with `id` and `industry`. All at startup, then only those still held |
+| `state` | This mod’s saved record. Use string keys and nested records, finite numbers, booleans or UTF-8 strings |
+
+Each event declares the **complete set** of restrictions still wanted by this mod.
+
+| Call | Effect |
+| --- | --- |
+| `block_good(name)` | Exclude a good from trade, recipes, demand, prices, rival plans, events and train orders |
+| `block_industry(name)` | Prevent construction of an industry type. Hold any planned sites of this type too |
+| `hold_site(id)` | Withhold a planned site. Stop issuing this call to release it. A city still needs an available lot and no duplicate |
+| `notify(text)` | Send one news item up to 1,024 bytes per event. Load messages are discarded |
+
+Any mod can veto availability. Once play starts a mod may only relax its own restrictions. This
+protects live trains, orders, auctions and producer indices. Scripts cannot remove active producers
+or create arbitrary geometry. An error during startup or load aborts that operation. A bad annual
+update leaves every mod’s previous decisions and state intact and reports the error.
+
+### Saves and limits
+
+Version 2 saves keep each script’s private data in `mod_data[id]` and shared site geometry and
+decisions in `mod_data["@lua"]`. The save contains no code. Only scripts required by the save run
+on load. Install and enable them first. Their load decisions must match the saved decisions.
+An ordinary save stays ordinary even when a script is now enabled. Unknown mod entries are
+preserved. Older builds can drop this section when saving. Use copies for prototype testing.
+
+Only `assert`, `error`, `ipairs`, `type`, the above data and the four commands are exposed.
+There is no file access, package loading, clock or random number API. The prototype accepts
+up to 16 scripts. Each invocation gets 8 MiB of Lua memory and an instruction hook at one
+million instructions. Manifest and source are each limited to 128 KiB. Private state has a
+128 KiB budget including field overhead and a nesting limit of 16. This is an in-process
+prototype for trusted scripts. It has not had a security audit.
+
+## Historical Industry Progression
+
+[The historical mod](../mods/HistoricalIndustryProgression/Lua/main.lua) computes dependencies,
+allows alternative suppliers, chooses sites to hold, saves its schedule and writes announcements.
+Its [manifest](../mods/HistoricalIndustryProgression/Lua/mod.json) sets illustrative trade dates
+for steel and arms (1856), oil (1859), power plants (1882) and automobiles (1896). Coal and furniture
+can still supply earlier markets. The mod leaves scenario deadlines alone.
+
+[Metropolis Market](../mods/MetropolisMarket/Lua/main.lua) uses city growth alone. It checks at
+startup and on calendar changes. With both scripts enabled, automobiles need both conditions.

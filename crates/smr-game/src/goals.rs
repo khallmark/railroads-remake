@@ -479,7 +479,7 @@ impl Game {
         let _ = month;
         self.calendar = crate::economy::Calendar::starting(year, self.calendar.turns);
         let year = self.calendar.year;
-        self.advance_industries(false);
+        self.script_event("start_changed");
         self.year_seen = year;
         self.players[0].worth = self.net_worth(0);
         let era = self.world.eras.iter().position(|e| e.end.1 > year).unwrap_or(self.world.eras.len());

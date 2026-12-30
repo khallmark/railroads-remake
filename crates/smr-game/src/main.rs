@@ -1059,16 +1059,26 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         layout = l;
     }
     loading.step(&mut uitex, 0).await;
-    let w = match World::load_layout(install, &folder, layout) {
+    let mut w = match World::load_layout(install, &folder, layout) {
         Ok(w) => w,
         Err(e) => return cannot_open(e, scripted, &loading, &mut uitex).await,
     };
     loading.step(&mut uitex, 1).await;
+    if let Err(e) = w.enable_scripts(install, &options::Options::load().lua_enabled) {
+        return cannot_open(e, scripted, &loading, &mut uitex).await;
+    }
     // a saved game goes on the map as it was before any track
     let untouched = load_arg.is_some().then(|| w.clone());
     set_currency(&w.currency);
     smr_game::lang::cities(w.cities.iter().map(|c| &c.name));
-    let mut game = Game::new(w);
+    let mut game = if untouched.is_some() {
+        Game::new(w)
+    } else {
+        match Game::start(w) {
+            Ok(game) => game,
+            Err(e) => return cannot_open(e, scripted, &loading, &mut uitex).await,
+        }
+    };
     // `--rules FILE`: rules of its own, as the window with them keeps them
     let file = args.iter().position(|a| a == "--rules").and_then(|i| args.get(i + 1));
     let rules = file.and_then(|f| smr_game::rules::Rules::read(f.as_ref()).map_err(|e| eprintln!("rules: {e:#}")).ok());
@@ -1140,6 +1150,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     ask("File Error", &file_error(&p, &format!("{e:#}.")), &["OK"], false).await;
                     return After::Menu;
                 }
+                return After::Quit;
             }
         }
         game.open_towns(install);

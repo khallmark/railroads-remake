@@ -2453,7 +2453,7 @@ mod tests {
     #[test]
     #[ignore = "needs the original game"]
     fn progression_refreshes_rival_supply_and_demand() {
-        let mut g = crate::progression::historical(World::load_us_east(&install_dir()).unwrap());
+        let mut g = crate::scripting::tests::historical(World::load_us_east(&install_dir()).unwrap());
         g.add_ai(1);
         g.set_city_level(0, 3);
         let cars = g.world.goods.iter().position(|x| x.name == "Automobiles").unwrap();

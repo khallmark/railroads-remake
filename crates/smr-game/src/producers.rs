@@ -274,6 +274,61 @@ impl Producer {
     }
 }
 
+impl crate::game::Game {
+    /// Restore eligible recipes and append newly placed sites. Existing indices,
+    /// stocks, contracts and prices must survive an availability change.
+    pub(crate) fn apply_supply(&mut self, ready: Vec<crate::industries::Industry>, new_goods: &[usize]) {
+        let before = market_capacity(&self.producers, self.markets.len());
+        if !new_goods.is_empty() {
+            for (c, city) in self.world.cities.iter().enumerate() {
+                let Some(kind) = self.world.city_type(city.level) else { continue };
+                for r in kind.recipes.iter().filter_map(|d| recipe(&self.world, d, d.max)) {
+                    if [r.input, r.output].into_iter().flatten().any(|g| new_goods.contains(&g)) {
+                        self.producers[c].recipes.push(r);
+                    }
+                }
+            }
+            for i in 0..self.world.industries.len() {
+                let p = &mut self.producers[self.world.cities.len() + i];
+                for r in industry_producer(&self.world, i).recipes {
+                    if [r.input, r.output].into_iter().flatten().any(|g| new_goods.contains(&g)) {
+                        p.recipes.push(r);
+                    }
+                }
+            }
+        }
+        for ind in ready {
+            // A railroad may have built on a free lot in the meantime.
+            if ind.city.is_some_and(|c| self.check_industry_lot(c, ind.ty).is_err()) {
+                continue;
+            }
+            let i = self.world.industries.len();
+            self.world.industries.push(ind);
+            let mut producer = industry_producer(&self.world, i);
+            if !producer.in_city
+                && let Some(towns) = &mut self.towns
+            {
+                towns.add_yard(&self.world, &self.net, i);
+            }
+            for r in producer.recipes.iter_mut().filter(|r| r.input.is_none()) {
+                r.stock_out = 0.25 * r.max;
+            }
+            self.producers.push(producer);
+        }
+
+        let after = market_capacity(&self.producers, self.markets.len());
+        for (g, m) in self.markets.iter_mut().enumerate() {
+            if new_goods.contains(&g) {
+                *m = crate::economy::Market::start(after[g]);
+            } else {
+                m.c += after[g] - before[g];
+                m.b += after[g] - before[g];
+            }
+        }
+        self.refresh_trade();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

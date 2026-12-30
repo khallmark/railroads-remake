@@ -381,9 +381,18 @@ pub struct Partner {
 }
 
 impl Game {
-    pub fn new(mut world: World) -> Self {
+    /// Initialize user-selected scripts once, before building the first producers.
+    pub fn start(mut world: World) -> Result<Self> {
         let start = world_start(&world);
-        world.start_industries(start.year);
+        let news = world.start_scripts(start.year)?;
+        let mut game = Self::new(world);
+        game.news.extend(news);
+        Ok(game)
+    }
+
+    /// Assemble an already prepared world. Loading a save must not fire startup callbacks.
+    pub fn new(world: World) -> Self {
+        let start = world_start(&world);
         let producers = producers(&world);
         // B = C at scenario start; C over producers listing the good
         let markets = market_capacity(&producers, world.goods.len()).into_iter().map(Market::start).collect();
@@ -581,7 +590,7 @@ impl Game {
 
     fn save_file(&self) -> Result<SaveFile> {
         let mut mod_data = self.other_mod_data.clone();
-        self.world.save_progression(&mut mod_data)?;
+        self.world.save_scripts(&mut mod_data)?;
         Ok(SaveFile {
             version: SAVE_VERSION,
             scenario: self.world.name.clone(),
@@ -689,12 +698,10 @@ impl Game {
         for (c, p) in world.cities.iter_mut().zip(&f.producers) {
             c.level = p.level;
         }
-        // The save owns the timeline and the already active sites, even if the mod was toggled.
-        world.progression = None;
         world.industries = f.industries;
+        world.restore_scripts(&mut f.mod_data, f.calendar.year)?;
         let mut g = Game::new(world);
         g.saved_towns = f.towns;
-        g.world.restore_progression(&mut f.mod_data)?;
         g.other_mod_data = f.mod_data;
         g.set_rules(f.rules);
         g.net = f.net;
@@ -2408,7 +2415,7 @@ impl Game {
         if self.calendar.step(self.waiting) {
             let turned = self.calendar.year != self.year_seen;
             if turned {
-                self.advance_industries(true);
+                self.script_event("year_changed");
             }
             if self.level().train_table || self.unlimited {
                 self.players[0].cash = TABLE_CASH;

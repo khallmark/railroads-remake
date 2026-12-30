@@ -184,7 +184,7 @@ fn holding(top: &Path, parts: &[&str], depth: u32, out: &mut Vec<PathBuf>) {
     let is = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| parts.iter().any(|x| n.eq_ignore_ascii_case(x)));
     if depth < DEPTH && crate::maps::is_map(top) && !(inside.iter().any(is) && crate::maps::several(top)) {
         // a player's map changes only its own game (but a mod may bring several, unpacked too)
-    } else if inside.iter().any(is) {
+    } else if inside.iter().any(is) || top.join("Lua/mod.json").is_file() {
         out.push(top.to_path_buf());
         if depth == DEPTH {
             // unpacked straight into the folder with mods: the other folders there are mods all the same
@@ -206,7 +206,7 @@ pub fn is_mod(folder: &Path) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mod {
     /// The folder with its `Assets`, `CustomAssets`, `Resource` or `Lists`.
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     /// What [`leave_out`] knows it by: where it lies below the folder with mods.
     pub id: String,
     /// The first line of its `about.txt`, or its folder's name; and the rest of that file.
@@ -215,6 +215,8 @@ pub struct Mod {
     /// It has an `off.txt`: the player is to ask for it. So are those that change how the game
     /// itself looks.
     pub waits: bool,
+    /// Executable mods require their own explicit opt-in.
+    pub scripted: bool,
 }
 
 /// A path from the folder with mods on.
@@ -229,7 +231,15 @@ impl Mod {
         let text = said("about.txt").unwrap_or_default();
         let (title, about) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
         let title = if title.is_empty() { id.clone() } else { title.trim().to_string() };
-        Self { title, about: about.split_whitespace().collect::<Vec<_>>().join(" "), id, waits: said("off.txt").is_some(), root }
+        let scripted = root.join("Lua/mod.json").is_file();
+        Self {
+            title: if scripted { format!("[Lua] {title}") } else { title },
+            scripted,
+            about: about.split_whitespace().collect::<Vec<_>>().join(" "),
+            id,
+            waits: scripted || said("off.txt").is_some(),
+            root,
+        }
     }
 
     /// What it adds to the common list of that name.
