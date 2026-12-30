@@ -49,8 +49,12 @@ plutil -replace CFBundleIdentifier -string "$id" "$app/Contents/Info.plist"
 # Assets.car holds the layered icon and plain pictures of it for systems before macOS 26. This needs Xcode 26.
 xcrun actool packaging/apple/AppIcon.icon --compile "$app/Contents/Resources" --app-icon AppIcon --platform macosx \
   --target-device mac --minimum-deployment-target "$MACOSX_DEPLOYMENT_TARGET" --warnings --errors \
-  --output-partial-info-plist "$target/AppIcon.plist" > /dev/null
-[ -f "$app/Contents/Resources/Assets.car" ] || { echo "The icon did not compile. Use Xcode 26 or newer." >&2; exit 1; }
+  --output-partial-info-plist "$target/AppIcon.plist" > "$target/AppIcon.log" || true
+[ -f "$app/Contents/Resources/Assets.car" ] || {
+  cat "$target/AppIcon.log" >&2
+  echo "The icon did not compile. Use Xcode 26 or newer." >&2
+  exit 1
+}
 cp LICENSE THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
 sh packaging/macos/embed-angle.sh "$app"
 codesign --force --sign - "$app"
