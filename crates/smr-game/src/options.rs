@@ -61,6 +61,10 @@ pub struct Options {
     #[cfg(target_vendor = "apple")]
     #[serde(default, deserialize_with = "Driver::read", skip_serializing_if = "Option::is_none")]
     pub driver: Option<Driver>,
+    /// None preserves the original per-driver backing scale on iPad.
+    #[cfg(any(target_os = "ios", test))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retina: Option<bool>,
     /// Texture, Shadow and Shader Quality from 0 to 2, Tree Density from 0 to 3.
     pub textures: u8,
     pub shadows: u8,
@@ -133,6 +137,8 @@ impl Default for Options {
             samples: 4,
             #[cfg(target_vendor = "apple")]
             driver: None,
+            #[cfg(any(target_os = "ios", test))]
+            retina: None,
             textures: 2,
             shadows: 2,
             shaders: 1,
@@ -285,6 +291,7 @@ const QUALITY: [&str; 3] = ["Low", "Medium", "High"];
 
 /// Sizes for the window: those of common screens that are no larger than this one, from the
 /// original's least on, and what it has now.
+#[cfg(not(target_os = "ios"))]
 fn sizes(o: &Options) -> Vec<(u32, u32)> {
     let screen = screen::for_list();
     // the game takes the whole screen as it is
@@ -340,6 +347,7 @@ enum Ask {
     Reset,
     WasReset,
     /// Keep the window's new size? Else, and after ten seconds, it gets this one back.
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     Size((u32, u32), f64),
     Restart,
     NoFolder,
@@ -431,6 +439,21 @@ const SECTIONS: [Section; 9] = [
                 "If selected, the game will run in full-screen mode.  Changes to this setting will take place immediately.",
                 |o| &mut o.full_screen,
             ),
+            #[cfg(target_os = "ios")]
+            Row::Choice(
+                "Render Resolution",
+                "Auto uses full Retina on Native Metal and 1x on GL. Full Retina draws four times as many pixels as 1x. Restart to apply.",
+                |_| names(&["Auto", "Standard (1x)", "Full Retina (2x)"]),
+                |o| o.retina.map_or(0, |on| 1 + usize::from(on)),
+                |o, k| {
+                    let next = [None, Some(false), Some(true)][k];
+                    if next != o.retina {
+                        o.retina = next;
+                        ask(Ask::Restart);
+                    }
+                },
+            ),
+            #[cfg(not(target_os = "ios"))]
             Row::Choice(
                 "Screen Resolution",
                 "Full screen uses the display’s native drawable pixels. Window sizes are in points on Mac.",
@@ -1357,6 +1380,17 @@ mod tests {
             o.driver = Some(d);
             let loaded = Options::read(&serde_json::to_vec(&o).unwrap()).unwrap();
             assert_eq!((loaded.samples, loaded.driver), (2, Some(d)));
+        }
+    }
+
+    #[test]
+    fn retina_is_independent_of_legacy_window_size() {
+        let mut o = Options::read(br#"{"window":[1280,900]}"#).unwrap();
+        assert_eq!(o.retina, None);
+        for mode in [Some(false), Some(true), None] {
+            o.retina = mode;
+            let loaded = Options::read(&serde_json::to_vec(&o).unwrap()).unwrap();
+            assert_eq!((loaded.retina, loaded.window), (mode, (1280, 900)));
         }
     }
 

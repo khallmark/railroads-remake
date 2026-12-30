@@ -8,6 +8,8 @@
     <key>CFBundleExecutable</key><string>Railroads</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleShortVersionString</key><string>0.2.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
+    <key>GCSupportsGameMode</key><true/>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>MinimumOSVersion</key><string>16.0</string>
     <key>UIStatusBarHidden</key><true/>

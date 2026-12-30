@@ -37,7 +37,7 @@ impl Driver {
     pub fn description(self) -> [&'static str; 2] {
         match self {
             Self::OpenGl => ["Uses Apple's built-in graphics driver.", "No translation, but a legacy API."],
-            Self::Metal => ["Direct Metal rendering, no translation.", "No MSAA or depth-based effects."],
+            Self::Metal => ["Direct Metal rendering, no translation.", "FXAA available, no MSAA."],
             Self::Angle => ["Runs GL shaders on Metal.", "Translation can add overhead."],
         }
     }

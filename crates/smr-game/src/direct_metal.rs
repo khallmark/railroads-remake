@@ -74,6 +74,7 @@ pub struct Paint(Material);
 impl Paint {
     pub fn new(_: &str, _: &str, params: MaterialParams) -> Result<Self> {
         let program = match params.textures.first().map(String::as_str) {
+            Some("Depth") => source!("optics"),
             Some("Glow") => source!("quad", "#define GLOW 1\n"),
             Some("Still") => source!("quad", "#define SHADOW 1\n"),
             Some("Casters") => source!("quad", "#define HALL 1\n"),
@@ -158,6 +159,7 @@ impl Pen<'_> {
 }
 thread_local! {
     static DRAWN: Cell<[usize; 2]> = const { Cell::new([0; 2]) };
+    static SCISSOR: Cell<Option<[i32; 4]>> = const { Cell::new(None) };
     static PART: Cell<Option<[i32; 4]>> = const { Cell::new(None) };
     // One per render thread, shared by every shadow atlas.
     static CLEAR: OnceCell<(mq::Pipeline, mq::BufferId)> = const { OnceCell::new() };
@@ -192,6 +194,12 @@ pub fn prepare_shadows() {
     shadow_clear(unsafe { get_internal_gl() }.quad_context);
 }
 
+pub fn clipped(rect: Option<[i32; 4]>, what: impl FnOnce()) {
+    let previous = SCISSOR.replace(rect);
+    what();
+    SCISSOR.set(previous);
+}
+
 pub fn within(part: [i32; 4], what: impl FnOnce()) {
     PART.set(Some(part));
     draw(|pen| {
@@ -213,6 +221,8 @@ pub fn draw(what: impl FnOnce(&mut Pen)) {
     ctx.begin_pass(pass, mq::PassAction::Nothing);
     if let Some([x, y, w, h]) = PART.get() {
         ctx.apply_viewport(x, y, w, h);
+        ctx.apply_scissor_rect(x, y, w, h);
+    } else if let Some([x, y, w, h]) = SCISSOR.get() {
         ctx.apply_scissor_rect(x, y, w, h);
     }
     what(&mut Pen { ctx, line: None, pictures: vec![] });

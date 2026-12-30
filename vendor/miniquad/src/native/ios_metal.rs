@@ -32,7 +32,7 @@ thread_local! {
 }
 
 extern "C" {
-    fn ipad_main(metal: bool, angle: bool);
+    fn ipad_main(metal: bool, angle: bool, retina: bool);
     fn ipad_gl_proc(name: *const c_char) -> Option<unsafe extern "C" fn()>;
 }
 
@@ -41,7 +41,7 @@ where
     F: 'static + FnOnce() -> Box<dyn EventHandler>,
 {
     START.with(|slot| *slot.borrow_mut() = Some((conf.platform.apple_gfx_api, Box::new(f))));
-    ipad_main(conf.platform.apple_gfx_api == AppleGfxApi::Metal, conf.platform.apple_angle);
+    ipad_main(conf.platform.apple_gfx_api == AppleGfxApi::Metal, conf.platform.apple_angle, conf.high_dpi);
 }
 
 #[no_mangle]

@@ -151,8 +151,8 @@ impl From<TextureFormat> for MTLPixelFormat {
     fn from(format: TextureFormat) -> Self {
         match format {
             TextureFormat::RGBA8 => MTLPixelFormat::RGBA8Unorm,
-            //TODO: Depth16Unorm ?
-            TextureFormat::Depth => MTLPixelFormat::Depth32Float_Stencil8,
+            // The backend uses depth tests only. Keep stencil out of tile memory.
+            TextureFormat::Depth => MTLPixelFormat::Depth32Float,
             TextureFormat::RGBA16F => MTLPixelFormat::RGBA16Float,
             _ => todo!(),
         }
@@ -168,6 +168,8 @@ fn roundup_ub_buffer(current_buffer: u64) -> u64 {
 // encoded draws can keep their previous bytes until their command buffer retires.
 struct Buffer {
     raw: ObjcId,
+    stream: bool,
+    offset: usize,
     size: usize,
     element_size: usize,
 }
@@ -195,7 +197,8 @@ struct ShaderInternal {
 struct RenderPassInternal {
     render_pass_desc: ObjcId,
     texture: Vec<TextureId>,
-    owned_depth: Option<TextureId>,
+    depth: TextureId,
+    owns_depth: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -256,12 +259,20 @@ pub struct MetalContext {
     // A logical pass may finish before the tile contents need to be stored.
     target: Option<RenderPass>,
     pending_encoder: Option<ObjcId>,
+    // Macroquad clears the window before any offscreen cameras. A later
+    // opaque pass usually replaces that clear without ever reading it.
+    window_clear: Option<(f32, f32, f32, f32)>,
     view: ObjcId,
     device: ObjcId,
     current_frame_index: usize,
     uniform_buffers: [ObjcId; 3],
     // cached index_buffer from apply_bindings
-    index_buffer: Option<(ObjcId, usize)>,
+    index_buffer: Option<(ObjcId, usize, usize)>,
+    // Append-only storage for short-lived geometry. Each logical buffer
+    // retains its slice's backing allocation until its next update.
+    stream: ObjcId,
+    stream_end: usize,
+    bound_images: [(ObjcId, ObjcId); 16],
     target_size: (i32, i32),
     submitted: [ObjcId; NUM_INFLIGHT_FRAMES],
     // cached pipeline from apply_pipeline
@@ -275,6 +286,22 @@ impl Default for MetalContext {
     }
 }
 
+// Align vertex attributes and both index widths. Never reuse bytes from
+// an earlier draw, even when the same buffer is updated twice in one frame.
+fn stream_slice(end: usize, bytes: usize, capacity: usize) -> (usize, usize) {
+    let aligned = (end + 15) & !15;
+    let start = if aligned + bytes > capacity { 0 } else { aligned };
+    (start, start + bytes)
+}
+
+fn window_action(clear: Option<(f32, f32, f32, f32)>, action: PassAction) -> PassAction {
+    match (clear, action) {
+        (Some(c), PassAction::Nothing) => PassAction::Clear { color: Some(c), depth: None, stencil: None },
+        (Some(c), PassAction::Clear { color: None, depth, stencil }) => PassAction::Clear { color: Some(c), depth, stencil },
+        (_, action) => action,
+    }
+}
+
 fn continues_pass(old: Option<RenderPass>, new: Option<RenderPass>, action: &PassAction) -> bool {
     old == new && matches!(action, PassAction::Nothing)
 }
@@ -282,6 +309,23 @@ fn continues_pass(old: Option<RenderPass>, new: Option<RenderPass>, action: &Pas
 #[cfg(test)]
 mod pass_tests {
     use super::*;
+
+    #[test]
+    fn stream_slices_align_without_overwriting_prior_draws() {
+        assert_eq!(stream_slice(0, 6, 64), (0, 6));
+        assert_eq!(stream_slice(6, 48, 64), (16, 64));
+        assert_eq!(stream_slice(63, 2, 64), (0, 2));
+    }
+
+    #[test]
+    fn window_clear_survives_until_replaced() {
+        let c = Some((1., 0., 0., 1.));
+        assert!(matches!(window_action(c, PassAction::Nothing), PassAction::Clear { color, .. } if color == c));
+        let depth_only = PassAction::Clear { color: None, depth: Some(1.), stencil: None };
+        assert!(matches!(window_action(c, depth_only), PassAction::Clear { color, depth: Some(1.), .. } if color == c));
+        let next = PassAction::clear_color(0., 0., 1., 1.);
+        assert!(matches!(window_action(c, next), PassAction::Clear { color: Some((0., 0., 1., 1.)), .. }));
+    }
 
     #[test]
     fn only_adjacent_loads_of_the_same_target_can_share_tiles() {
@@ -296,8 +340,21 @@ mod pass_tests {
 }
 
 impl MetalContext {
-    fn finish_pending(&mut self) {
+    fn flush_window_clear(&mut self) {
+        if self.window_clear.is_some() {
+            self.begin_default_pass(PassAction::Nothing);
+            self.end_render_pass();
+        }
+    }
+
+    fn finish_pending(&mut self, presenting: bool) {
         if let Some(encoder) = self.pending_encoder.take() {
+            // Only discard the drawable's depth on the last encoder of
+            // the frame. Intermediate camera changes may resume its pass.
+            if self.target.is_none() {
+                let store = if presenting { MTLStoreAction::DontCare } else { MTLStoreAction::Store };
+                unsafe { msg_send_![encoder, setDepthStoreAction:store] };
+            }
             unsafe { msg_send_![encoder, endEncoding] };
         }
     }
@@ -395,6 +452,7 @@ impl MetalContext {
                 render_encoder: None,
                 target: None,
                 pending_encoder: None,
+                window_clear: None,
                 view,
                 device,
                 buffers: vec![],
@@ -403,6 +461,9 @@ impl MetalContext {
                 textures: Textures(Vec::new()),
                 passes: vec![],
                 index_buffer: None,
+                stream: nil,
+                stream_end: 0,
+                bound_images: [(nil, nil); 16],
                 target_size: (0, 0),
                 submitted: [nil; NUM_INFLIGHT_FRAMES],
                 current_pipeline: None,
@@ -533,7 +594,12 @@ impl RenderingBackend for MetalContext {
         unimplemented!()
     }
     fn texture_generate_mipmaps(&mut self, texture: TextureId) {
-        self.finish_pending();
+        // A 1x1 fallback has no lower level for a blit encoder to fill.
+        let levels: u64 = unsafe { msg_send![self.textures.get(texture).texture, mipmapLevelCount] };
+        if levels < 2 {
+            return;
+        }
+        self.finish_pending(false);
         unsafe {
             if self.command_buffer.is_none() {
                 self.command_buffer = Some(msg_send![self.command_queue, commandBuffer]);
@@ -555,7 +621,10 @@ impl RenderingBackend for MetalContext {
     }
 
     fn clear(&mut self, color: Option<(f32, f32, f32, f32)>, depth: Option<f32>, stencil: Option<i32>) {
-        // TODO: begin_pass/end_pass works, but is far from optimal
+        if color.is_some() && depth.is_none() && stencil.is_none() {
+            self.window_clear = color;
+            return;
+        }
         self.begin_default_pass(PassAction::Clear { color, depth, stencil });
         self.end_render_pass();
     }
@@ -600,11 +669,8 @@ impl RenderingBackend for MetalContext {
                 msg_send_![depth_attachment, setLoadAction: MTLLoadAction::Clear];
                 msg_send_![depth_attachment, setStoreAction: MTLStoreAction::Store];
                 msg_send_![depth_attachment, setClearDepth:1.];
-
-                let stencil_attachment = msg_send_![render_pass_desc, stencilAttachment];
-                msg_send_![stencil_attachment, setTexture: depth_texture];
             }
-            let pass = RenderPassInternal { render_pass_desc, texture: color_img.to_vec(), owned_depth: owns_depth.then_some(depth_img) };
+            let pass = RenderPassInternal { render_pass_desc, texture: color_img.to_vec(), depth: depth_img, owns_depth };
 
             self.passes.push(pass);
 
@@ -613,27 +679,31 @@ impl RenderingBackend for MetalContext {
     }
 
     fn delete_render_pass(&mut self, render_pass: RenderPass) {
-        self.finish_pending();
+        self.finish_pending(false);
         let render_pass = &self.passes[render_pass.0];
         unsafe {
             msg_send_![render_pass.render_pass_desc, release];
-            if let Some(id) = render_pass.owned_depth {
-                self.delete_texture(id);
+            if render_pass.owns_depth {
+                self.delete_texture(render_pass.depth);
             }
         }
+    }
+
+    fn render_pass_depth_attachment(&self, pass: RenderPass) -> Option<TextureId> {
+        Some(self.passes[pass.0].depth)
     }
 
     fn render_pass_color_attachments(&self, render_pass: RenderPass) -> &[TextureId] {
         &self.passes[render_pass.0].texture
     }
 
-    fn new_buffer(&mut self, _: BufferType, _: BufferUsage, data: BufferSource) -> BufferId {
+    fn new_buffer(&mut self, _: BufferType, usage: BufferUsage, data: BufferSource) -> BufferId {
         let (size, element_size) = match &data {
             BufferSource::Slice(d) => (d.size, d.element_size),
             BufferSource::Empty { size, element_size } => (*size, *element_size),
         };
         let id = BufferId(self.buffers.len());
-        self.buffers.push(Buffer { raw: nil, size, element_size });
+        self.buffers.push(Buffer { raw: nil, stream: usage == BufferUsage::Stream, offset: 0, size, element_size });
         if let BufferSource::Slice(_) = data {
             self.buffer_update(id, data);
         }
@@ -648,7 +718,25 @@ impl RenderingBackend for MetalContext {
             return;
         }
         unsafe {
-            let raw: ObjcId = msg_send![self.device,newBufferWithBytes:d.ptr length:d.size options:MTLResourceOptions::StorageModeShared];
+            const PAGE: usize = 256 * 1024;
+            let raw: ObjcId = if b.stream && d.size <= PAGE / 2 {
+                let (offset, end) = stream_slice(self.stream_end, d.size, PAGE);
+                if offset == 0 {
+                    if !self.stream.is_null() {
+                        msg_send_![self.stream, release];
+                    }
+                    self.stream = msg_send![self.device, newBufferWithLength:PAGE options:MTLResourceOptions::StorageModeShared];
+                    assert!(!self.stream.is_null());
+                }
+                let dest: *mut u8 = msg_send![self.stream, contents];
+                std::ptr::copy_nonoverlapping(d.ptr.cast::<u8>(), dest.add(offset), d.size);
+                self.stream_end = end;
+                b.offset = offset;
+                msg_send![self.stream, retain]
+            } else {
+                b.offset = 0;
+                msg_send![self.device,newBufferWithBytes:d.ptr length:d.size options:MTLResourceOptions::StorageModeShared]
+            };
             assert!(!raw.is_null());
             if !b.raw.is_null() {
                 msg_send_![b.raw, release];
@@ -921,11 +1009,7 @@ impl RenderingBackend for MetalContext {
             }
             msg_send_![
                 descriptor,
-                setDepthAttachmentPixelFormat: MTLPixelFormat::Depth32Float_Stencil8
-            ];
-            msg_send_![
-                descriptor,
-                setStencilAttachmentPixelFormat: MTLPixelFormat::Depth32Float_Stencil8
+                setDepthAttachmentPixelFormat: MTLPixelFormat::Depth32Float
             ];
 
             let mut error: ObjcId = nil;
@@ -1022,22 +1106,23 @@ impl RenderingBackend for MetalContext {
                 let buffer = &mut self.buffers[vertex_buffer.0];
                 let () = msg_send![render_encoder,
                                    setVertexBuffer:buffer.raw
-                                   offset:0
+                                   offset:buffer.offset
                                    atIndex:(index + 1) as u64];
             }
             let index_buffer = &mut self.buffers[index_buffer.0];
-            self.index_buffer = Some((index_buffer.raw, index_buffer.element_size));
+            self.index_buffer = Some((index_buffer.raw, index_buffer.element_size, index_buffer.offset));
 
-            let img_count = textures.len();
-            if img_count > 0 {
-                for (n, img) in textures.iter().enumerate() {
-                    let Texture { sampler, texture, .. } = self.textures.get(*img);
-                    msg_send_![render_encoder, setFragmentSamplerState:sampler
-                               atIndex:n
-                    ];
-                    msg_send_![render_encoder, setFragmentTexture:texture
-                               atIndex:n
-                    ];
+            for (n, img) in textures.iter().enumerate() {
+                let Texture { sampler, texture, .. } = self.textures.get(*img);
+                let old = self.bound_images.get(n).copied().unwrap_or((nil, nil));
+                if sampler != old.0 {
+                    msg_send_![render_encoder, setFragmentSamplerState:sampler atIndex:n];
+                }
+                if texture != old.1 {
+                    msg_send_![render_encoder, setFragmentTexture:texture atIndex:n];
+                }
+                if let Some(slot) = self.bound_images.get_mut(n) {
+                    *slot = (sampler, texture);
                 }
             }
         }
@@ -1092,6 +1177,11 @@ impl RenderingBackend for MetalContext {
 
     fn begin_pass(&mut self, pass: Option<RenderPass>, action: PassAction) {
         assert!(self.render_encoder.is_none(), "nested Metal render passes");
+        let action = if pass.is_none() {
+            window_action(self.window_clear.take(), action)
+        } else {
+            action
+        };
         if self.pending_encoder.is_some() && continues_pass(self.target, pass, &action) {
             self.render_encoder = self.pending_encoder.take();
             // A shadow tile or clipped UI batch may have changed either rect.
@@ -1100,7 +1190,7 @@ impl RenderingBackend for MetalContext {
             self.apply_scissor_rect(0, 0, w, h);
             return;
         }
-        self.finish_pending();
+        self.finish_pending(false);
         self.target = pass;
         unsafe {
             if self.command_buffer.is_none() {
@@ -1139,7 +1229,8 @@ impl RenderingBackend for MetalContext {
             } else {
                 msg_send_![depth,setLoadAction:MTLLoadAction::Load];
             }
-            msg_send_![depth,setStoreAction:MTLStoreAction::Store];
+            let store = if pass.is_none() { MTLStoreAction::Unknown } else { MTLStoreAction::Store };
+            msg_send_![depth,setStoreAction:store];
 
             let color_attachments = msg_send_![descriptor, colorAttachments];
             let color_attachment = msg_send_![color_attachments, objectAtIndexedSubscript: 0];
@@ -1168,6 +1259,7 @@ impl RenderingBackend for MetalContext {
                 renderCommandEncoderWithDescriptor: descriptor
             ];
 
+            self.bound_images.fill((nil, nil));
             self.render_encoder = Some(render_encoder);
         }
     }
@@ -1184,13 +1276,13 @@ impl RenderingBackend for MetalContext {
         assert!(self.render_encoder.is_some(), "draw before begin_pass!");
         let render_encoder = self.render_encoder.unwrap();
         assert!(self.index_buffer.is_some());
-        let (index_buffer, width) = self.index_buffer.unwrap();
+        let (index_buffer, width, start) = self.index_buffer.unwrap();
         let kind = match width {
             2 => MTLIndexType::UInt16,
             4 => MTLIndexType::UInt32,
             _ => panic!("unsupported index size"),
         };
-        let offset = base_element as usize * width;
+        let offset = start + base_element as usize * width;
         unsafe {
             msg_send_![render_encoder, drawIndexedPrimitives:MTLPrimitiveType::Triangle
                        indexCount:num_elements as u64
@@ -1218,7 +1310,8 @@ impl RenderingBackend for MetalContext {
     }
     // Screenshots and paused-game backgrounds are the only synchronous reads.
     fn capture_rgba(&mut self) -> (u32, u32, Vec<u8>) {
-        self.finish_pending();
+        self.flush_window_clear();
+        self.finish_pending(false);
         assert!(self.render_encoder.is_none());
         unsafe {
             let drawable: ObjcId = msg_send![self.view, currentDrawable];
@@ -1253,7 +1346,8 @@ impl RenderingBackend for MetalContext {
         }
     }
     fn commit_frame(&mut self) {
-        self.finish_pending();
+        self.flush_window_clear();
+        self.finish_pending(true);
         let Some(cb) = self.command_buffer.take() else { return };
         unsafe {
             let drawable: ObjcId = msg_send!(self.view, currentDrawable);

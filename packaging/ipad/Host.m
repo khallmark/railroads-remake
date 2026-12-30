@@ -10,7 +10,7 @@ extern void ipad_touch(uint64_t, int, float, float);
 
 #import "GLView.h"
 
-static BOOL useMetal;
+static BOOL useMetal, useRetina;
 
 // Optional on-device A/B test. Use actual presentation times, since display
 // link callbacks include frames the compositor may not have shown.
@@ -19,6 +19,7 @@ static BOOL useMetal;
 @property(nonatomic, weak) CADisplayLink *clock;
 @property(nonatomic) NSUInteger warmup;
 @property(nonatomic) BOOL measuringPeak;
+@property(nonatomic) NSUInteger traceLimit;
 @property(nonatomic, strong) NSMutableArray<NSMutableDictionary *> *trace;
 @property(nonatomic, strong) NSMutableDictionary *currentSample;
 @end
@@ -58,7 +59,7 @@ static BOOL useMetal;
 // Only touch sample dictionaries on the main thread. GPU completion and
 // display presentation can arrive in either order, several frames later.
 - (void)finishTraceIfReady {
-    if (self.trace.count != 720) return;
+    if (self.trace.count != self.traceLimit) return;
     for (NSDictionary *row in self.trace) {
         if (!row[@"gpuEnd"] || !row[@"presented"]) return;
     }
@@ -91,9 +92,15 @@ static BOOL useMetal;
     id<CAMetalDrawable> drawable = self.currentDrawable;
     if (!drawable) return;
 #if !TARGET_OS_SIMULATOR
-    if (self.trace && self.trace.count < 720 && self.accessibilityIdentifier) {
+    if (self.trace && self.trace.count < self.traceLimit && self.accessibilityIdentifier) {
         ipad_take_asset_reads();
         NSMutableDictionary *row = [@{@"start": @(start), @"drawable": @(CACurrentMediaTime())} mutableCopy];
+        if (!self.trace.count) {
+            row[@"pid"] = @(NSProcessInfo.processInfo.processIdentifier);
+            row[@"width"] = @(drawable.texture.width);
+            row[@"height"] = @(drawable.texture.height);
+        }
+        if (self.trace.count % 120 == 0) row[@"thermal"] = @(NSProcessInfo.processInfo.thermalState);
         self.currentSample = row;
         [self.trace addObject:row];
         [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
@@ -165,13 +172,17 @@ void ipad_status(const char *value) {
     } else if (useMetal) {
         RailView *view = [[RailView alloc] initWithFrame:CGRectZero device:MTLCreateSystemDefaultDevice()];
         view.paused = YES;
+        view.autoResizeDrawable = NO;
         view.enableSetNeedsDisplay = NO;
-        view.depthStencilPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+        view.depthStencilPixelFormat = MTLPixelFormatDepth32Float;
         view.framebufferOnly = NO;
         self.game = view;
     } else {
         self.game = [RailGLView new];
     }
+    CGFloat scale = useRetina ? self.window.windowScene.screen.scale : 1.0;
+    self.game.contentScaleFactor = scale;
+    self.game.layer.contentsScale = scale;
     activeView = self.game;
     root.game = self.game;
     self.game.isAccessibilityElement = YES;
@@ -208,7 +219,9 @@ void ipad_status(const char *value) {
     metal.clock = self.display;
 #if !TARGET_OS_SIMULATOR
     if ([NSProcessInfo.processInfo.environment[@"SMR_FRAME_TRACE"] isEqualToString:@"1"]) {
-        metal.trace = [NSMutableArray arrayWithCapacity:720];
+        NSInteger count = [NSProcessInfo.processInfo.environment[@"SMR_TRACE_FRAMES"] integerValue];
+        metal.traceLimit = count > 0 ? MIN(count, 7200) : 720;
+        metal.trace = [NSMutableArray arrayWithCapacity:metal.traceLimit];
     } else if ([NSProcessInfo.processInfo.environment[@"SMR_REFRESH_TEST"] isEqualToString:@"1"]) {
         metal.times = [NSMutableArray array];
         metal.warmup = 90;
@@ -270,8 +283,13 @@ void ipad_status(const char *value) {
 }
 
 - (void)draw:(CADisplayLink *)sender {
-    if (useMetal) [(RailView *)self.game draw];
-    else [(RailGLView *)self.game drawFrame];
+    if (useMetal) {
+        RailView *view = (RailView *)self.game;
+        CGFloat scale = view.contentScaleFactor;
+        CGSize pixels = CGSizeMake(round(view.bounds.size.width * scale), round(view.bounds.size.height * scale));
+        if (!CGSizeEqualToSize(view.drawableSize, pixels)) view.drawableSize = pixels;
+        [view draw];
+    } else [(RailGLView *)self.game drawFrame];
 }
 - (void)matchScreen {
     if (useMetal) {
@@ -294,9 +312,10 @@ void ipad_status(const char *value) {
 @implementation RailApplication
 @end
 
-void ipad_main(bool metal, bool angle) {
+void ipad_main(bool metal, bool angle, bool retina) {
     @autoreleasepool {
         useMetal = metal;
+        useRetina = retina;
         useAngle = angle;
         if (!metal && !angle) {
             esContext = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];

@@ -51,11 +51,17 @@ first route still have small controls and keyboard-oriented interactions.
 ## Graphics driver
 
 In **Options → Graphics**, the default **Native Metal** path avoids translation
-but skips MSAA and optional depth-based effects. **ANGLE (Metal)** translates
+and supports FXAA, focus and motion blur, fog and volumetric lighting.
+MSAA is unavailable on this path. **ANGLE (Metal)** translates
 GL calls to Metal. **OpenGL ES 3** uses the legacy system driver directly.
 To enable ANGLE, set the Xcode build setting `SMR_ANGLE_XCFRAMEWORKS` to a
 trusted directory containing matching libEGL and libGLESv2 XCFrameworks with
 device and simulator slices. Without them only the system drivers are listed.
+
+**Render Resolution** applies to all three drivers. Auto selects full Retina
+for Native Metal and standard resolution for the GL drivers. To compare
+drivers on the same workload, explicitly select Full Retina (2x) or
+Standard (1x). Full Retina draws four times as many pixels on a 2x display.
 Press OK to save, close the app from the app switcher, then reopen it. Cancel
 leaves the saved driver alone. This setting does not change saved railways.
 
@@ -117,7 +123,11 @@ missed refreshes. Unset the variable for normal launches.
 For a breakdown of dense scenes, use `SMR_FRAME_TRACE=1` alone on a
 physical device. It leaves the refresh target and camera alone. Once the
 map is playable, the app records 720 frames in `Library/Caches/frames.json`.
-Each row includes frame start, drawable acquisition, submission, CPU return
+Set `SMR_TRACE_FRAMES` to request a different length, up to 7,200 frames.
+The first row includes the process ID and drawable width and height in
+pixels. Check the ID against the launch before using the file. Every 120
+frames the trace samples the system thermal state (0 nominal, 1 fair,
+2 serious, 3 critical). Each row includes frame start, drawable acquisition, submission, CPU return
 (`end`), GPU start and end, and presentation times in seconds. It also
 counts render passes, render-thread calls to `Assets::read` and bytes
 uploaded through texture updates. These counters exclude background asset

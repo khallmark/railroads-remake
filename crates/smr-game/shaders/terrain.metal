@@ -16,22 +16,38 @@ fragment float4 fragmentShader() { return 0; }
 #else
 #define TINT 6
 #endif
+constexpr sampler tiled(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
 fragment float4 fragmentShader(Surface f [[stage_in]], constant float *u [[buffer(0)]], MAPS(TINT+2)) {
     float3 p=f.world, view=normalize(v3(u+32)-p), sun=v3(u+35);
     float3 sum=0;
 #ifdef BUMPS
     float2 bumps=0;
+    float4 pair=0;
+    bool havePair=false;
 #endif
     float total=0;
-    for (int i=0; i<int(u[51]); ++i) {
+    // Keep texture indices static. Adjacent layers share a packed normal
+    // map, and only need a second fetch when their projections differ.
+    #pragma clang loop unroll(full)
+    for (int i=0; i<6; ++i) {
+        if (i>=int(u[51])) break;
+        // Keep texture gradients defined on the entire pixel quad. Most
+        // triangles have zero weight in several slots of their tile.
+        float blend=i<4 ? f.first[i] : f.last[i-4];
+#ifdef BUMPS
+        if (i%2==0) havePair=false;
+#endif
+        if (!quad_any(blend!=0)) continue;
         float mode=u[45+i];
         float2 uv=(mode<0.5 ? float2(p.x,-p.y) : mode<1.5 ? p.xz : p.yz)*u[38];
-        float4 layer=READ(i,uv);
-        float weight=(i<4 ? f.first[i] : f.last[i-4])*pow(layer.a,4.0);
+        float4 layer=tex[i].sample(tiled,uv);
+        float a=layer.a*layer.a;
+        float weight=blend*a*a;
         sum+=(layer.rgb*layer.rgb)*weight;
         total+=weight;
 #ifdef BUMPS
-        float4 pair=READ(6+i/2,uv);
+        if (!havePair || mode!=u[44+i]) pair=tex[6+i/2].sample(tiled,uv);
+        havePair=true;
         bumps+=(i%2==0 ? pair.xy : pair.zw)*weight;
 #endif
     }
@@ -57,9 +73,11 @@ fragment float4 fragmentShader(Surface f [[stage_in]], constant float *u [[buffe
     }
     float2 mapUV=clamp(p.xy*float2(1,-1)/64+grid*0.5,0.5,grid-0.5)/atlas;
     c*=pow(READ(TINT,mapUV).rgb,float3(2));
-    float depth=saturate((585.6-p.z)/sqrt(max(view.z,0.01f))/500);
-    float part=pow(depth,0.2);
-    c=mix(c,mix(v3(u+39)*v3(u+39),v3(u+42)*v3(u+42),part),min(part,5*depth));
+    if (p.z<585.6) {
+        float depth=saturate((585.6-p.z)*rsqrt(max(view.z,0.01f))/500);
+        float part=pow(depth,0.2);
+        c=mix(c,mix(v3(u+39)*v3(u+39),v3(u+42)*v3(u+42),part),min(part,5*depth));
+    }
     return float4(landscape(sqrt(c),p.xy,u+52),1);
 }
 #endif

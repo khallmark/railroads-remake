@@ -30,6 +30,16 @@ fn material() -> anyhow::Result<Paint> {
 // Macroquad 0.4.16 leaves depth_texture empty even for a depth pass.
 // Borrow its backend attachment and match the window's 24+8 format.
 fn target(w: u32, h: u32) -> Option<RenderTarget> {
+    if smr_game::native_metal() {
+        // The Metal backend supplies and owns the depth attachment even on a
+        // color-only target. Borrow it until this render pass is dropped.
+        let mut scene = render_target_ex(w, h, RenderTargetParams { depth: false, sample_count: 1 });
+        // SAFETY: render thread, before the pass starts.
+        let ctx = unsafe { get_internal_gl() }.quad_context;
+        let depth = ctx.render_pass_depth_attachment(scene.render_pass.raw_miniquad_id())?;
+        scene.render_pass.depth_texture = Some(Texture2D::from_miniquad_texture(depth));
+        return Some(scene);
+    }
     use mq::gl::*;
     const DEPTH24_STENCIL8: i32 = 0x88F0;
     const DEPTH_STENCIL: u32 = 0x84F9;
@@ -82,12 +92,14 @@ fn resolve(scene: &RenderTarget, w: i32, h: i32) -> bool {
 }
 
 impl Lens {
-    pub fn draw(&mut self, o: &Options, camera: &Camera3D, sun: [f32; 3], clouds: &Texture2D, time: f32, dt: f32) {
+    /// Metal renders directly into the lens input. GL resolves the window
+    /// after drawing to retain its multisample and depth behavior.
+    pub fn world_target(&mut self, o: &Options) -> Option<RenderTarget> {
         let (w, h) = screen::pixels();
-        if smr_game::native_metal() || !enabled(o) || self.failed || w == 0 || h == 0 {
+        if !enabled(o) || self.failed || w == 0 || h == 0 {
             self.scene = None;
             self.previous = None;
-            return;
+            return None;
         }
         if self.shader.is_none() {
             match material() {
@@ -95,7 +107,7 @@ impl Lens {
                 Err(e) => {
                     eprintln!("Optics: {e:#}");
                     self.failed = true;
-                    return;
+                    return None;
                 }
             }
         }
@@ -103,14 +115,23 @@ impl Lens {
             self.previous = None;
             self.scene = target(w, h);
         }
-        let Some(scene) = self.scene.as_ref() else {
+        if self.scene.is_none() {
             self.failed = true;
             eprintln!("Optics: depth attachment unavailable");
-            return;
-        };
-        if !resolve(scene, w as i32, h as i32) {
+        }
+        if smr_game::native_metal() { self.scene.clone() } else { None }
+    }
+
+    pub fn draw(&mut self, o: &Options, camera: &Camera3D, sun: [f32; 3], clouds: &Texture2D, time: f32, dt: f32) {
+        let Some(scene) = self.scene.as_ref() else { return };
+        let (w, h) = screen::pixels();
+        if !smr_game::native_metal() && !resolve(scene, w as i32, h as i32) {
             self.failed = true;
             return;
+        }
+        if smr_game::native_metal() {
+            // New drawable, completely covered by the optics pass. Avoid a tile load.
+            clear_background(BLACK);
         }
         let shader = self.shader.as_ref().unwrap();
         let matrix = camera.matrix();
@@ -142,6 +163,15 @@ impl Lens {
 fn optional_pass_is_idle_by_default() {
     let mut o = Options::default();
     assert!(!enabled(&o));
+    o.focus_blur = 0.5;
+    assert!(enabled(&o));
+    o.focus_blur = 0.;
+    o.motion_blur = 0.5;
+    assert!(enabled(&o));
+    o.motion_blur = 0.;
+    o.fog = 0.5;
+    assert!(enabled(&o));
+    o.fog = 0.;
     o.volumetrics = 1;
     assert!(enabled(&o));
     o.volumetrics = 0;

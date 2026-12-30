@@ -12,6 +12,7 @@ use macroquad::prelude::{Material, MaterialParams, Texture2D};
 use std::rc::Rc;
 
 pub use gl::Takes;
+pub(crate) use metal::clipped;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Picture {

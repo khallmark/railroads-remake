@@ -635,12 +635,20 @@ const _: () = {
     assert!(std::mem::offset_of!(WaterUniforms, haze) == 55 * size_of::<f32>());
 };
 
+struct WaterTile {
+    mesh: Still,
+    #[cfg(target_vendor = "apple")]
+    patches: Vec<[Vec4; 2]>,
+}
+
 /// The water's surface.
 struct Water {
     line: Line,
     uniforms: WaterUniforms,
     /// Of each tile of the terrain; none where it is dry.
-    tiles: Vec<Option<Still>>,
+    tiles: Vec<Option<WaterTile>>,
+    #[cfg(target_vendor = "apple")]
+    slope: f32,
     /// Its normal map animation.
     frames: Vec<Texture2D>,
     sky: Texture2D,
@@ -666,6 +674,20 @@ impl Water {
         // the simple water lets the ground through
         let blend = BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::OneMinusValue(BlendValue::SourceAlpha));
         let side = crate::light::SIDE;
+        #[cfg(target_vendor = "apple")]
+        let mut slope = 0.0f32;
+        let frames = (1..=32)
+            .map(|k| {
+                let path = dir.join(format!("water_{k:03}.dds"));
+                #[cfg(target_vendor = "apple")]
+                if crate::native_metal() {
+                    let image = dds::decode(&std::fs::read(&path).with_context(|| path.display().to_string())?)?;
+                    slope = slope.max(wave_slope(&image));
+                    return Ok(upload(image.width, image.height, &image.pixels, true, true));
+                }
+                load_dds(&path, true)
+            })
+            .collect::<Result<_>>()?;
         Ok(Self {
             line: pipeline(
                 WATER_VS,
@@ -684,8 +706,10 @@ impl Water {
                 plain: 0.0,
                 haze: world.haze_bounds(),
             },
-            tiles: (0..tiles_per_side(world.grid).pow(2)).map(|t| water_mesh(world, t).map(|m| Still::new(&m, 0.0))).collect(),
-            frames: (1..=32).map(|k| load_dds(&dir.join(format!("water_{k:03}.dds")), true)).collect::<Result<_>>()?,
+            tiles: (0..tiles_per_side(world.grid).pow(2)).map(|t| water_mesh(world, t)).collect(),
+            #[cfg(target_vendor = "apple")]
+            slope,
+            frames,
             sky: upload(side, side, &crate::light::octahedral(&dir.join("water_env_5.dds"))?, false, false),
             plain: load_dds(&dir.join("SimpleWater.dds"), true)?,
             clouds: None,
@@ -761,7 +785,7 @@ pub struct Terrain3d {
     /// The same of larger squares, to be seen from far out; empty until they are wanted.
     far: Vec<Vec<Batch>>,
     /// Tiles no longer shown.
-    replaced: Retired<(Vec<Batch>, Option<Still>)>,
+    replaced: Retired<(Vec<Batch>, Option<WaterTile>)>,
     mats: Vec<u8>,
     weights: terrain_mat::Weights,
     by_name: HashMap<String, Texture2D>,
@@ -893,7 +917,7 @@ impl Terrain3d {
         }
         for (&t, data) in changed.iter().zip(tile_meshes(world, &self.weights, &changed, 1)) {
             let new = build_tile(data, &mut self.by_name, &self.tex_dir, self.quality > 1)?;
-            let water = water_mesh(world, t).map(|m| Still::new(&m, 0.0));
+            let water = water_mesh(world, t);
             self.replaced.put(get_time(), (std::mem::replace(&mut self.tiles[t], new), std::mem::replace(&mut self.water.tiles[t], water)));
         }
         Ok(())
@@ -1000,7 +1024,19 @@ impl Terrain3d {
     /// Whether there is water in this view.
     pub fn water_in(&self, view_proj: Mat4) -> bool {
         let frustum = Frustum::new(view_proj);
-        self.water.tiles.iter().flatten().any(|m| m.seen(&frustum))
+        self.water.tiles.iter().flatten().any(|m| m.mesh.seen(&frustum))
+    }
+
+    /// Only shade the part of the mirror which visible water can sample.
+    pub fn reflect(&self, camera: Mat4, mirror: Mat4, side: f32, draw: impl FnOnce()) {
+        #[cfg(target_vendor = "apple")]
+        if crate::native_metal() {
+            let visible = Frustum::new(camera);
+            let patches = self.water.tiles.iter().flatten().filter(|t| t.mesh.seen(&visible)).flat_map(|t| &t.patches);
+            return direct::clipped(reflection_bounds(&visible, mirror, side, self.water.slope, patches), draw);
+        }
+        let _ = (camera, mirror, side);
+        draw();
     }
 
     /// What stands by the water, for it to mirror; None: nothing.
@@ -1039,7 +1075,7 @@ impl Terrain3d {
             pen.line(&w.line);
             pen.numbers(&uniforms);
             pen.pictures(&images, images.len());
-            w.tiles.iter().flatten().filter(|m| m.seen(&frustum)).for_each(|m| m.draw(pen));
+            w.tiles.iter().flatten().map(|t| &t.mesh).filter(|m| m.seen(&frustum)).for_each(|m| m.draw(pen));
         });
     }
 
@@ -1188,7 +1224,9 @@ fn water_vertex(pos: Vec3, depth: f32) -> Vertex {
 
 /// The water of a tile of the terrain, all of it as high as that of its first sample: every triangle
 /// that has a corner it reaches.
-fn water_mesh(world: &World, tile: usize) -> Option<Mesh> {
+fn water_mesh(world: &World, tile: usize) -> Option<WaterTile> {
+    #[cfg(target_vendor = "apple")]
+    let mut patches = vec![[Vec4::INFINITY, Vec4::NEG_INFINITY]; (TILE / 4).pow(2)];
     let n = tiles_per_side(world.grid);
     let (c0, r0) = (tile % n * TILE, tile / n * TILE);
     let level = world.water_level(c0, r0);
@@ -1199,6 +1237,8 @@ fn water_mesh(world: &World, tile: usize) -> Option<Mesh> {
         for c in c0..c0 + TILE {
             let corners = [(c, r), (c + 1, r), (c, r + 1), (c + 1, r + 1)];
             let ground = corners.map(|(c, r)| world.heights[world.index(c, r)]);
+            #[cfg(target_vendor = "apple")]
+            let patch = (r - r0) / 4 * (TILE / 4) + (c - c0) / 4;
             for k in [[0, 1, 2], [1, 3, 2]].into_iter().filter(|t| t.iter().any(|&k| ground[k] <= level)).flatten() {
                 let (c, r) = corners[k];
                 let s = &mut slot[(r - r0) * side + (c - c0)];
@@ -1207,11 +1247,98 @@ fn water_mesh(world: &World, tile: usize) -> Option<Mesh> {
                     let p = world.grid_to_world([c as f32, r as f32]);
                     vertices.push(water_vertex(vec3(p[0], p[1], level), level - ground[k]));
                 }
+                #[cfg(target_vendor = "apple")]
+                if crate::native_metal() {
+                    let bounds = &mut patches[patch];
+                    let v = &vertices[*s as usize];
+                    let p = v.position.extend(v.normal.w);
+                    bounds[0] = bounds[0].min(p);
+                    bounds[1] = bounds[1].max(p);
+                }
                 indices.push(*s);
             }
         }
     }
-    (!indices.is_empty()).then_some(Mesh { vertices, indices, texture: None })
+    if indices.is_empty() {
+        return None;
+    }
+    #[cfg(target_vendor = "apple")]
+    patches.retain(|p| p[0].x <= p[1].x);
+    Some(WaterTile {
+        mesh: Still::new(&Mesh { vertices, indices, texture: None }, 0.0),
+        #[cfg(target_vendor = "apple")]
+        patches,
+    })
+}
+
+/// An upper bound on |normal.xy| / normal.z for any filtered water
+/// sample. Include one byte of rounding per mip level. A non-positive
+/// z falls back to the full unit-normal bound, including for modded maps.
+#[cfg(any(target_vendor = "apple", test))]
+fn wave_slope(image: &dds::Rgba) -> f32 {
+    let pad = image.width.max(image.height).ilog2() as f32 + 1.;
+    image.pixels.as_chunks::<4>().0.iter().fold(0.0f32, |max, p| {
+        let xy = (p[0] as f32 - 127.5).abs().max((p[1] as f32 - 127.5).abs());
+        let z = (p[2] as f32 - 127.5 - pad).max(0.);
+        max.max((xy + pad) / z)
+    })
+}
+
+/// Bounds in bottom-left texture pixels, including bilinear filtering.
+/// water.metal shifts by 0.35 * normal.xy * sqrt(depth). Bound each
+/// component using the deepest vertex in the patch and a unit normal.
+#[cfg(any(target_vendor = "apple", test))]
+fn reflection_bounds<'a>(
+    visible: &Frustum,
+    mirror: Mat4,
+    side: f32,
+    slope: f32,
+    patches: impl Iterator<Item = &'a [Vec4; 2]>,
+) -> Option<[i32; 4]> {
+    let (mut lo, mut hi) = (Vec2::ONE, Vec2::ZERO);
+    for &[a, b] in patches {
+        if !visible.sees_box([a.truncate(), b.truncate()], Mat4::IDENTITY) {
+            continue;
+        }
+        let depth = (b.w / 550.).clamp(0., 1.);
+        // The shader scales z up in shallow water before normalizing.
+        let margin = 0.35 * depth.sqrt() * (slope / (4. - 3. * depth)).min(1.);
+        for x in [a.x, b.x] {
+            for y in [a.y, b.y] {
+                let p = mirror * vec4(x, y, a.z, 1.);
+                if p.w <= 0. {
+                    return None;
+                }
+                let uv = p.truncate().truncate() * (0.5 / p.w) + 0.5;
+                lo = lo.min(uv - margin);
+                hi = hi.max(uv + margin);
+            }
+        }
+    }
+    let min = ((lo * side).floor() - 1.).max(Vec2::ZERO).as_ivec2();
+    let max = ((hi * side).ceil() + 1.).min(Vec2::splat(side)).as_ivec2();
+    let size = max - min;
+    (size.min_element() > 0).then_some([min.x, min.y, size.x, size.y])
+}
+
+#[test]
+fn wave_bounds_allow_flat_and_inverted_modded_normals() {
+    let mut image = dds::Rgba { width: 1, height: 1, pixels: vec![128, 128, 255, 255] };
+    assert!(wave_slope(&image) < 0.02);
+    image.pixels[2] = 0;
+    assert!(wave_slope(&image).is_infinite());
+}
+
+#[test]
+fn reflections_cover_waves_and_filtering_at_the_edges() {
+    let view = Frustum::new(Mat4::IDENTITY);
+    let patch = [vec4(0.5, -0.5, 0., 0.), vec4(1., 0., 0., 0.)];
+    let far = [vec4(-3., 0., 0., 0.), vec4(-2., 1., 0., 0.)];
+    let clip = |p: [Vec4; 2], m| reflection_bounds(&view, m, 100., f32::INFINITY, [p, far].iter());
+    assert_eq!(clip(patch, Mat4::IDENTITY), Some([74, 24, 26, 27]));
+    let [x, y, w, h] = clip([patch[0], patch[1] + Vec4::W * 550.], Mat4::IDENTITY).unwrap();
+    assert!(x <= 39 && x + w == 100 && y == 0 && h >= 86);
+    assert_eq!(clip(patch, Mat4::ZERO), None);
 }
 
 /// Terrain hit of a ray (origin, normalised direction) by marching and bisection; none past the land

@@ -125,6 +125,9 @@ fn conf() -> macroquad::conf::Conf {
             window_title: "railroads-re experimental".into(),
             window_width: window_width as i32,
             window_height: window_height as i32,
+            #[cfg(target_os = "ios")]
+            high_dpi: opts.retina.unwrap_or_else(smr_game::native_metal),
+            #[cfg(not(target_os = "ios"))]
             high_dpi: !cli.headless,
             hidden: cli.headless,
             sample_count: if smr_game::native_metal() { 1 } else { opts.samples.max(1) },
@@ -2873,7 +2876,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         let view = flying.unwrap_or(if riding { ride } else { cam });
         smr_game::far::look(view.dist);
-        let camera = view.camera();
+        let mut camera = view.camera();
         let matrix = camera.matrix();
         monkey::see(&game, &matrix);
         if let (Some(sfx), Some(music)) = (sfx.as_mut(), music.as_mut()) {
@@ -3796,7 +3799,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let mirrors = opts.reflections && water;
         if let Some(m) = models.as_mut().filter(|_| mirrors) {
             mirror.resolution(opts.mirror_quality);
-            mirror.over(matrix, level, |view| m.draw_mirrored(view, camera.position, &game, &terrain, clutter.as_ref()));
+            let side = mirror.picture.width();
+            mirror.over(matrix, level, |view| {
+                terrain.reflect(matrix, view, side, || m.draw_mirrored(view, camera.position, &game, &terrain, clutter.as_ref()));
+            });
         }
         terrain.set_mirror(mirrors.then_some(&mirror));
         if water {
@@ -3844,8 +3850,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         smr_game::light::set_direction(sun);
         // so the edge of the map shows, and through the edges of the gravel
-        clear_background(smr_game::scene3d::HAZE);
+        camera.render_target = optics.world_target(&opts);
         set_camera(&camera);
+        clear_background(smr_game::scene3d::HAZE);
         perf::mark("maps");
         if let Some(m) = models.as_mut() {
             m.cache.set_eye(Some(camera.position));

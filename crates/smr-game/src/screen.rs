@@ -23,11 +23,13 @@ pub fn size() -> (u32, u32) {
 
 /// The screen the options compare window sizes with. When Linux cannot ask the display,
 /// a large one, so a big screen does not lose sizes from the list.
+#[cfg(not(target_os = "ios"))]
 pub fn for_list() -> (u32, u32) {
     listed(found())
 }
 
 /// What the options use: the screen that was found, or 3840x2160 when it was not.
+#[cfg(any(not(target_os = "ios"), test))]
 fn listed(found: Option<(u32, u32)>) -> (u32, u32) {
     found.filter(|&(w, h)| w > 0 && h > 0).unwrap_or((3840, 2160))
 }

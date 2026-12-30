@@ -40,7 +40,11 @@ the GPU. The macOS and iPadOS targets share the MSL sources in
 Choose **Options → Graphics → Graphics Driver**, confirm with OK and fully
 restart the app. Native Metal is the default and avoids GL translation.
 Apple OpenGL uses the legacy driver directly. ANGLE translates the GL
-shaders to Metal. Both GL drivers retain the optional depth-based effects.
+shaders to Metal. All three drivers support FXAA, depth of field, camera
+motion blur, fog and volumetric lighting. Metal renders into a full-size
+color and depth target when any of these effects are active. The lens runs
+before weather and UI. Metal uses a single sample per pixel and supports
+FXAA for smoothing edges.
 For one launch, use `--driver metal`, `--driver opengl` or `--driver angle`.
 
 To include ANGLE, set `SMR_ANGLE_XCFRAMEWORKS` to the directory containing
