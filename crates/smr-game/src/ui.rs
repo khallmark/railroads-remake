@@ -862,7 +862,11 @@ fn lighten(draw: impl FnOnce()) {
     const VERT: &str = "#version 100\nattribute vec3 position; attribute vec2 texcoord; varying vec2 uv; uniform mat4 Model; uniform mat4 Projection;\nvoid main() { gl_Position = Projection * Model * vec4(position, 1.0); uv = texcoord; }";
     const FRAG: &str = "#version 100\nprecision mediump float; varying vec2 uv; uniform sampler2D Texture;\nvoid main() { gl_FragColor = vec4(texture2D(Texture, uv).rgb, 0.0); }";
     thread_local!(static ADD: Option<Material> = load_material(
-        if cfg!(target_vendor="apple"){ShaderSource::Msl{program:concat!(include_str!("../shaders/common.metal"),include_str!("../shaders/quad.metal"))}}else{ShaderSource::Glsl { vertex: VERT, fragment: FRAG }},
+        if smr_game::native_metal() {
+            ShaderSource::Msl { program: concat!(include_str!("../shaders/common.metal"), include_str!("../shaders/quad.metal")) }
+        } else {
+            ShaderSource::Glsl { vertex: VERT, fragment: FRAG }
+        },
         MaterialParams {
             pipeline_params: PipelineParams { color_blend: Some(BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::One)), ..Default::default() },
             ..Default::default()
