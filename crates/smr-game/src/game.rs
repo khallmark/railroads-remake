@@ -139,6 +139,8 @@ pub struct Game {
     pub towns: Option<crate::towns::Towns>,
     /// Kept until the city models are loaded.
     saved_towns: Option<crate::towns::Saved>,
+    /// Keep data for mods this build does not understand, even across a load and save.
+    other_mod_data: ModData,
     /// The date, rivals, events and mayors wait for the first transaction.
     pub waiting: bool,
     /// Test mode (ours): the human's cash never runs out, rivals play as usual and the
@@ -217,8 +219,8 @@ struct SaveFile {
     industries: Vec<crate::industries::Industry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     towns: Option<crate::towns::Saved>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    progression: Option<crate::progression::Progression>,
+    #[serde(default, skip_serializing_if = "ModData::is_empty")]
+    mod_data: ModData,
     ticks: u64,
     rng: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -320,8 +322,9 @@ fn world_start(world: &World) -> Calendar {
 pub const TABLE_CASH: i64 = 99_999_999;
 
 const SAVE_VERSION: u32 = 2;
-// Older readers would silently discard future sites and the schedule when saving again.
-const PROGRESSION_VERSION: u32 = 3;
+
+/// Optional JSON sections keyed by a stable mod namespace. Each owner versions its own data.
+pub(crate) type ModData = std::collections::BTreeMap<String, serde_json::Value>;
 
 /// Auction length in world ticks (30 s) and the minimum left after a bid.
 pub const AUCTION_TICKS: i32 = 120;
@@ -432,6 +435,7 @@ impl Game {
             held: None,
             towns: None,
             saved_towns: None,
+            other_mod_data: ModData::new(),
             waiting: false,
             unlimited: false,
             metric: false,
@@ -563,21 +567,23 @@ impl Game {
 
     /// Write the game to `path` (JSON).
     pub fn save_game(&self, path: &std::path::Path) -> Result<()> {
-        self.save_file().write(path)
+        self.save_file()?.write(path)
     }
 
     /// The same for the game as it is now, written on another thread; tells when that is done.
     pub fn save_aside(&self, path: std::path::PathBuf) -> std::sync::mpsc::Receiver<Result<()>> {
         let (file, (tx, rx)) = (self.save_file(), std::sync::mpsc::channel());
         std::thread::spawn(move || {
-            let _ = tx.send(file.write(&path));
+            let _ = tx.send(file.and_then(|file| file.write(&path)));
         });
         rx
     }
 
-    fn save_file(&self) -> SaveFile {
-        SaveFile {
-            version: if self.world.progression.is_some() { PROGRESSION_VERSION } else { SAVE_VERSION },
+    fn save_file(&self) -> Result<SaveFile> {
+        let mut mod_data = self.other_mod_data.clone();
+        self.world.save_progression(&mut mod_data)?;
+        Ok(SaveFile {
+            version: SAVE_VERSION,
             scenario: self.world.name.clone(),
             folder: self.world.files.folder.clone(),
             layout: self.world.layout,
@@ -598,7 +604,7 @@ impl Game {
             year_seen: self.year_seen,
             industries: self.world.industries.clone(),
             towns: self.towns.as_ref().map(|t| t.save()).or_else(|| self.saved_towns.clone()),
-            progression: self.world.progression.clone(),
+            mod_data,
             ticks: self.ticks,
             rng: self.rng,
             streams: self.streams.clone(),
@@ -616,7 +622,7 @@ impl Game {
             pending_takeover: self.pending_takeover,
             rules: self.rules.clone(),
             terrain: Some(crate::earthworks::export(&self.world)),
-        }
+        })
     }
 
     /// The scenario's folder (or the player's map) and the map layout of a save, to load its world first.
@@ -653,7 +659,7 @@ impl Game {
         let bytes = std::fs::read(path).unwrap_or_default();
         match serde_json::from_slice::<Head>(&bytes) {
             Err(_) => Some("The file type is incorrect."),
-            Ok(h) if !matches!(h.version, SAVE_VERSION | PROGRESSION_VERSION) => Some("The file version is invalid."),
+            Ok(h) if h.version != SAVE_VERSION => Some("The file version is invalid."),
             Ok(_) => serde_json::from_slice::<SaveFile>(&bytes).is_err().then_some("File version may be incorrect."),
         }
     }
@@ -661,8 +667,7 @@ impl Game {
     /// Load a game saved by [`Game::save_game`] onto freshly loaded scenario data.
     pub fn load_game(mut world: World, path: &std::path::Path) -> Result<Self> {
         let mut f: SaveFile = serde_json::from_slice(&std::fs::read(path)?)?;
-        let expected = if f.progression.is_some() { PROGRESSION_VERSION } else { SAVE_VERSION };
-        ensure!(f.version == expected, "Save version {} is not supported", f.version);
+        ensure!(f.version == SAVE_VERSION, "Save version {} is not supported", f.version);
         ensure!(f.scenario == world.name, "Save is for {}, not {}", f.scenario, world.name);
         ensure!(f.layout == world.layout, "Save is for another map of {}", world.name);
         ensure!(f.producers.len() == world.cities.len() + f.industries.len(), "Save does not match the map");
@@ -673,8 +678,7 @@ impl Game {
             f.goods.iter().map(|n| world.goods.iter().position(|g| g.name == *n)).collect()
         };
         // kinds of industries, bridges and tunnels, and patents it has only by number
-        let known = f.progression.as_ref().is_none_or(|p| p.valid(&world))
-            && f.industries.iter().all(|i| i.ty < world.industry_types.len())
+        let known = f.industries.iter().all(|i| i.ty < world.industry_types.len())
             && f.net.pieces.iter().flat_map(|p| &p.spans).all(|s| {
                 let kind = world.structures.types(s.kind).get(s.ty);
                 kind.is_some_and(|t| s.pieces.iter().all(|&k| k < t.list(s.side).len()))
@@ -690,7 +694,8 @@ impl Game {
         world.industries = f.industries;
         let mut g = Game::new(world);
         g.saved_towns = f.towns;
-        g.world.progression = f.progression;
+        g.world.restore_progression(&mut f.mod_data)?;
+        g.other_mod_data = f.mod_data;
         g.set_rules(f.rules);
         g.net = f.net;
         g.net.stations.iter_mut().for_each(|s| g.world.depots.know(s));

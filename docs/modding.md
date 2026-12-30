@@ -72,8 +72,13 @@ open if the city still has a free lot and no duplicate. You can use the lot befo
 Cities still need to reach the size that demands each good. Rivals use the same sources, customers
 and cargo as the player. Calendar skips and later starts also apply the schedule.
 
-The save keeps the schedule and any unopened sites. Switching the mod on or off affects new games
-only. Progression saves use version 3 so older builds will reject them. Ordinary saves stay at version 2.
+Switching the mod on or off affects new games only. Saves stay at version 2. The optional
+`mod_data.IndustryProgression` section stores its own version, the combined schedule, the current
+year and unopened sites. This build preserves other mods’ entries when saving. Ordinary games
+omit `mod_data` when it is empty.
+
+Keep a copy before using an older Extended build. It can open the active map but cannot run
+the schedule, and saving there drops the mod data.
 
 ### Making another schedule
 

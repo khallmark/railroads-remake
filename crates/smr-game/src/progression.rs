@@ -1,11 +1,11 @@
 //! Optional introduction years from Extended mods. Keep the indices of goods, industry
 //! types and existing producers stable for trains, stations, auctions and saved games.
 use crate::economy::Market;
-use crate::game::Game;
+use crate::game::{Game, ModData};
 use crate::industries::{Industry, IndustryType};
 use crate::producers::{industry_producer, market_capacity, recipe};
 use crate::world::World;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -51,14 +51,23 @@ impl Schedule {
     }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+// All timeline layers resolve to one economy, regardless of the mod folders' names.
+const NAMESPACE: &str = "IndustryProgression";
+const VERSION: u32 = 1;
+
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Progression {
+    version: u32,
     schedule: Schedule,
     pending: Vec<Industry>,
     year: u32,
 }
 
 impl Progression {
+    fn new(schedule: Schedule) -> Self {
+        Self { version: VERSION, schedule, pending: Vec::new(), year: 0 }
+    }
+
     pub fn load(install: &Path) -> Result<Option<Self>> {
         let mut schedule = Schedule::default();
         for path in crate::files::lists(install, "IndustryProgression.json") {
@@ -66,15 +75,31 @@ impl Progression {
             schedule.goods.extend(layer.goods);
             schedule.industries.extend(layer.industries);
         }
-        Ok((!schedule.goods.is_empty() || !schedule.industries.is_empty()).then_some(Self { schedule, ..Default::default() }))
+        Ok((!schedule.goods.is_empty() || !schedule.industries.is_empty()).then_some(Self::new(schedule)))
     }
 
-    pub fn valid(&self, world: &World) -> bool {
+    fn valid(&self, world: &World) -> bool {
         self.pending.iter().all(|i| i.ty < world.industry_types.len() && i.city.is_none_or(|c| c < world.cities.len()))
     }
 }
 
 impl World {
+    pub(crate) fn save_progression(&self, data: &mut ModData) -> Result<()> {
+        if let Some(p) = &self.progression {
+            data.insert(NAMESPACE.into(), serde_json::to_value(p)?);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore_progression(&mut self, data: &mut ModData) -> Result<()> {
+        let Some(value) = data.remove(NAMESPACE) else { return Ok(()) };
+        ensure!(value["version"] == VERSION, "Unsupported {NAMESPACE} data version");
+        let p: Progression = serde_json::from_value(value).context("Invalid industry progression data")?;
+        ensure!(p.valid(self), "Industry progression sites do not match this map");
+        self.progression = Some(p);
+        Ok(())
+    }
+
     pub(crate) fn start_industries(&mut self, year: u32) {
         let Some(mut p) = self.progression.take() else { return };
         p.schedule.resolve(self);
@@ -169,7 +194,7 @@ const MOD: &str = include_str!("../../../mods/HistoricalIndustryProgression/List
 
 #[cfg(test)]
 pub(crate) fn historical(mut world: World) -> Game {
-    world.progression = Some(Progression { schedule: serde_json::from_str(MOD).unwrap(), ..Default::default() });
+    world.progression = Some(Progression::new(serde_json::from_str(MOD).unwrap()));
     Game::new(world)
 }
 
@@ -177,6 +202,24 @@ pub(crate) fn historical(mut world: World) -> Game {
 mod tests {
     use super::*;
     use crate::world::install_dir;
+
+    #[test]
+    fn progression_only_claims_its_own_save_data() {
+        let mut data = ModData::from([("OtherMod".into(), serde_json::json!({"key": [1, 2]}))]);
+        let original = data.clone();
+        let mut w = World::default();
+        w.save_progression(&mut data).unwrap();
+        assert_eq!(data, original);
+        w.progression = Some(Progression::new(serde_json::from_str(MOD).unwrap()));
+        w.start_industries(1830);
+        w.save_progression(&mut data).unwrap();
+        let mut loaded = World::default();
+        loaded.restore_progression(&mut data).unwrap();
+        assert_eq!(data, original);
+        let p = loaded.progression.unwrap();
+        assert_eq!(p.year, 1830);
+        assert_eq!(p.schedule.good("Automobiles"), 1896);
+    }
 
     #[test]
     fn progression_uses_enabled_mod_lists_only() {
@@ -314,24 +357,38 @@ mod tests {
         g.save_game(&path).unwrap();
         assert_eq!(Game::bad_save(&path), None);
         let save: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_ne!(save["version"], 2);
+        assert_eq!(save["version"], 2);
+        assert!(save.get("progression").is_none());
+        assert_eq!(save["mod_data"][NAMESPACE]["version"], 1);
+        assert_eq!(save["mod_data"][NAMESPACE]["schedule"]["goods"]["Automobiles"], 1896);
+        assert!(!save["mod_data"][NAMESPACE]["pending"].as_array().unwrap().is_empty());
+        let mut save = save;
+        let unknown = serde_json::json!({"version": 42, "visited": ["Rome", "Paris"]});
+        save["mod_data"]["AnotherMod"] = unknown.clone();
+        std::fs::write(&path, serde_json::to_vec(&save).unwrap()).unwrap();
         let mut h = Game::load_game(w.clone(), &path).unwrap();
         assert!(!h.world.good_available(auto));
         assert_eq!(h.world.industries.len(), g.world.industries.len());
         h.set_start(1, 1931);
         assert!(h.world.good_available(auto));
         let count = h.world.industries.len();
-        h.save_game(&path).unwrap();
+        h.save_aside(path.clone()).recv().unwrap().unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["mod_data"]["AnotherMod"], unknown);
+        assert!(saved["mod_data"][NAMESPACE]["pending"].as_array().unwrap().is_empty());
         let mut again = Game::load_game(w.clone(), &path).unwrap();
         again.set_start(1, 1940);
         assert_eq!(again.world.industries.len(), count);
         assert_eq!(again.producers.len(), count + w.cities.len());
+        save["mod_data"][NAMESPACE]["version"] = 99.into();
+        std::fs::write(&path, serde_json::to_vec(&save).unwrap()).unwrap();
+        assert!(Game::load_game(w.clone(), &path).err().unwrap().to_string().contains(NAMESPACE));
         let plain = Game::new(w.clone());
         assert!(plain.world.good_available(auto));
         plain.save_game(&path).unwrap();
         let save: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(save["version"], 2);
-        assert!(save.get("progression").is_none());
+        assert!(save.get("mod_data").is_none());
         let mut enabled = w;
         enabled.progression = g.world.progression;
         let old = Game::load_game(enabled, &path).unwrap();
