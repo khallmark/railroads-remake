@@ -71,6 +71,10 @@ pub struct Options {
     pub reflections: bool,
     #[cfg(target_os = "macos")]
     pub ray_water: bool,
+    #[cfg(target_os = "macos")]
+    pub ray_ao: bool,
+    #[cfg(target_os = "macos")]
+    pub ray_shadows: bool,
     /// Size of the window when it opens, and how many samples make a dot of it (0: one).
     pub window: (u32, u32),
     pub samples: i32,
@@ -153,6 +157,10 @@ impl Default for Options {
             reflections: true,
             #[cfg(target_os = "macos")]
             ray_water: false,
+            #[cfg(target_os = "macos")]
+            ray_ao: false,
+            #[cfg(target_os = "macos")]
+            ray_shadows: false,
             window: (1280, 900),
             samples: 4,
             metal_samples: 0,
@@ -208,6 +216,12 @@ impl Options {
         let resize = false;
         let format = cfg!(target_os = "macos") && next != Driver::Metal && self.samples != before.samples;
         (next != Driver::active() || resize || format).then_some(next)
+    }
+
+    /// Bits read by the contact visibility pass in contacts.metal.
+    #[cfg(target_os = "macos")]
+    pub fn contact_mask(&self) -> u8 {
+        u8::from(self.ray_ao) | (u8::from(self.ray_shadows) << 1)
     }
 
     fn aa(&self) -> i32 {
@@ -691,6 +705,18 @@ const SECTIONS: [Section; 9] = [
                 "Experimental. Trace shoreline and bridge reflections on supported Macs. Requires Native Metal and Water Reflections. Costs GPU time.",
                 |o| &mut o.ray_water,
             ),
+            #[cfg(target_os = "macos")]
+            Row::Check(
+                "Ray-Traced Ambient Occlusion",
+                "Darken recesses near buildings, bridges and terrain. Requires ray tracing in Native Metal. Costs GPU time.",
+                |o| &mut o.ray_ao,
+            ),
+            #[cfg(target_os = "macos")]
+            Row::Check(
+                "Ray-Traced Shadows",
+                "Trace contact shadows toward the sun. For a moving sun, enable Dynamic Lighting and choose a cycle under Atmosphere. Requires Native Metal.",
+                |o| &mut o.ray_shadows,
+            ),
         ],
     ),
     // its rows are the commands of the key map
@@ -866,7 +892,7 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
             0 | 1 => list(50.0, 64.0 + k * 90.0, 300.0),
             2 => check(50.0, 244.0, 300.0),
             #[cfg(target_os = "macos")]
-            7 => check(50.0, 304.0, 300.0),
+            7..=9 => check(50.0, 292.0 + (k - 7.0) * 48.0, 300.0),
             3 => check(400.0, 64.0, 300.0),
             4..=5 => slider(400.0, 64.0 + (k - 3.0) * 90.0, 300.0),
             _ => list(400.0, 334.0, 300.0),
@@ -1455,16 +1481,28 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn ray_water_is_opt_in_and_independent_of_planar_reflections() {
+    fn ray_effects_are_independent_and_opt_in() {
         let mut legacy = Options::read(br#"{"reflections":false}"#).unwrap();
-        assert!(!legacy.ray_water);
+        assert!(!legacy.ray_water && !legacy.ray_ao && !legacy.ray_shadows);
+        assert_eq!(legacy.contact_mask(), 0);
+        legacy.ray_shadows = true;
+        assert_eq!(legacy.contact_mask(), 2);
+        legacy.ray_shadows = false;
+        legacy.ray_ao = true;
+        let ao = Options::read(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(ao.contact_mask(), 1);
+        assert!(!ao.ray_water);
+        legacy.ray_shadows = true;
         legacy.ray_water = true;
         let read = Options::read(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(read.contact_mask(), 3);
         assert!(read.ray_water && !read.reflections);
         let rows = SECTIONS.iter().find(|s| s.0 == "Optics").unwrap().1;
         assert!(matches!(rows[2], Row::Check("FXAA", ..)));
         assert!(matches!(rows[6], Row::Choice("Volumetric Lighting", ..)));
         assert!(matches!(rows[7], Row::Check("Ray-Traced Water", ..)));
+        assert!(matches!(rows[8], Row::Check("Ray-Traced Ambient Occlusion", ..)));
+        assert!(matches!(rows[9], Row::Check("Ray-Traced Shadows", ..)));
     }
 
     #[cfg(target_vendor = "apple")]

@@ -10,9 +10,15 @@ pub struct Lens {
     previous: Option<Mat4>,
     failed: bool,
     samples: i32,
+    #[cfg(target_os = "macos")]
+    contacts: Option<Result<Contacts, ()>>,
 }
 
 fn enabled(o: &Options) -> bool {
+    #[cfg(target_os = "macos")]
+    if smr_game::native_metal() && o.contact_mask() != 0 {
+        return true;
+    }
     o.fxaa || o.fog > 0.0 || o.volumetrics > 0 || o.motion_blur > 0.0 || o.depth_of_field
 }
 
@@ -31,7 +37,11 @@ fn blur_scale(fovy: f32, pixels: Vec2, focus: f32) -> f32 {
     focal_px * focal_mm / (2. * F_NUMBER * (focus - focal_mm))
 }
 
-fn material() -> anyhow::Result<Paint> {
+fn material(contacts: bool) -> anyhow::Result<Paint> {
+    let mut textures = vec!["Depth".into(), "Clouds".into()];
+    if contacts {
+        textures.push("Contacts".into());
+    }
     use UniformType::{Float4, Mat4};
     let uniforms = [("back", Mat4), ("last", Mat4), ("eye", Float4), ("sun", Float4), ("effects", Float4), ("viewport", Float4)]
         .map(|(name, kind)| UniformDesc::new(name, kind))
@@ -39,7 +49,7 @@ fn material() -> anyhow::Result<Paint> {
     Paint::new(
         "#version 150\nin vec3 position; uniform mat4 Projection, Model; void main(){ gl_Position=Projection*Model*vec4(position,1.0); }",
         include_str!("optics.glsl"),
-        MaterialParams { uniforms, textures: vec!["Depth".into(), "Clouds".into()], ..Default::default() },
+        MaterialParams { uniforms, textures, ..Default::default() },
     )
 }
 
@@ -107,10 +117,84 @@ fn resolve(scene: &RenderTarget, w: i32, h: i32) -> bool {
     true
 }
 
+/// Trace a lower-resolution visibility field, then reconstruct it at the
+/// full scene resolution in the optics pass. The HUD is drawn afterwards.
+#[cfg(target_os = "macos")]
+struct Contacts {
+    line: smr_game::direct::Line,
+    triangle: smr_game::direct::Mesh,
+    visibility: RenderTarget,
+    composite: Paint,
+}
+
+#[cfg(target_os = "macos")]
+impl Contacts {
+    // Above 1080p, limit ray bandwidth to one sample per 4 x 4 pixels.
+    // Round up so the last row and column cover odd drawable dimensions.
+    fn field_size(pixels: Vec2) -> Vec2 {
+        (pixels / if pixels.y > 1080. { 4. } else { 3. }).ceil()
+    }
+
+    fn new(size: Vec2) -> anyhow::Result<Self> {
+        use smr_game::direct::{Buffer, Line, Mesh, Takes};
+        let line = Line::new(
+            "",
+            "",
+            &Takes {
+                pictures: &["ContactDepth"],
+                numbers: &[
+                    UniformDesc::new("back", UniformType::Mat4),
+                    UniformDesc::new("sun", UniformType::Float4),
+                    UniformDesc::new("size", UniformType::Float4),
+                ],
+                vertex: &[mq::VertexAttribute::new("position", mq::VertexFormat::Float2)],
+                copies: &[],
+            },
+            Default::default(),
+        )?;
+        let vertices = [[-1f32, -1.], [3., -1.], [-1., 3.]];
+        let triangle = Mesh::new(vec![std::rc::Rc::new(Buffer::new(&vertices, false))], &[0u16, 1, 2]);
+        Ok(Self { line, triangle, visibility: render_target(size.x as u32, size.y as u32), composite: material(true)? })
+    }
+
+    fn trace(&mut self, scene: &mq::TriangleScene, depth: &Texture2D, back: Mat4, sun: [f32; 3], o: &Options) -> &Paint {
+        use smr_game::direct::{self, Pen};
+        let size = Self::field_size(depth.size());
+        if self.visibility.texture.size() != size {
+            self.visibility = render_target(size.x as u32, size.y as u32);
+        }
+        let uniforms = [
+            back.x_axis,
+            back.y_axis,
+            back.z_axis,
+            back.w_axis,
+            Vec3::from(sun).extend(o.contact_mask() as f32),
+            vec4(1. / size.x, 1. / size.y, 1. / depth.width(), 1. / depth.height()),
+        ];
+        set_camera(&Camera2D { render_target: Some(self.visibility.clone()), ..Default::default() });
+        direct::draw(|pen| {
+            pen.line(&self.line);
+            if let Pen::Metal(p) = pen {
+                p.bind_scene(scene);
+            }
+            pen.numbers(&uniforms);
+            pen.pictures(&[direct::picture(depth)], 1);
+            pen.draw(&self.triangle, 1);
+        });
+        set_default_camera();
+        self.composite.set_texture("Contacts", self.visibility.texture.clone());
+        &self.composite
+    }
+}
+
 impl Lens {
     /// Metal renders directly into the lens input. GL resolves the window
     /// after drawing to retain its multisample and depth behavior.
     pub fn world_target(&mut self, o: &Options) -> Option<RenderTarget> {
+        #[cfg(target_os = "macos")]
+        if o.contact_mask() == 0 {
+            self.contacts = None;
+        }
         let (w, h) = screen::pixels();
         let samples = if smr_game::native_metal() { o.metal_samples } else { 0 };
         if (!enabled(o) && samples < 2) || self.failed || w == 0 || h == 0 {
@@ -119,7 +203,7 @@ impl Lens {
             return None;
         }
         if self.shader.is_none() {
-            match material() {
+            match material(false) {
                 Ok(shader) => self.shader = Some(shader),
                 Err(e) => {
                     eprintln!("Optics: {e:#}");
@@ -152,26 +236,47 @@ impl Lens {
         if smr_game::native_metal() { self.scene.clone() } else { None }
     }
 
-    pub fn draw(&mut self, o: &Options, camera: &Camera3D, sun: [f32; 3], clouds: &Texture2D, time: f32, dt: f32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &mut self,
+        o: &Options,
+        camera: &Camera3D,
+        sun: [f32; 3],
+        clouds: &Texture2D,
+        time: f32,
+        dt: f32,
+        #[cfg(target_os = "macos")] contacts: Option<&mq::TriangleScene>,
+    ) {
         let Some(scene) = self.scene.as_ref() else { return };
         let (w, h) = screen::pixels();
         if !smr_game::native_metal() && !resolve(scene, w as i32, h as i32) {
             self.failed = true;
             return;
         }
+        let matrix = camera.matrix();
+        let back = matrix.inverse();
+        let depth = scene.render_pass.depth_texture.as_ref().unwrap();
+        let shader = self.shader.as_ref().unwrap();
+        #[cfg(target_os = "macos")]
+        let shader = if let Some(world) = contacts
+            && let Ok(pass) = self.contacts.get_or_insert_with(|| {
+                Contacts::new(Contacts::field_size(depth.size())).map_err(|e| eprintln!("Metal contacts unavailable: {e:#}"))
+            }) {
+            pass.trace(world, depth, back, sun, o)
+        } else {
+            shader
+        };
         if smr_game::native_metal() {
             // New drawable, completely covered by the optics pass. Avoid a tile load.
             clear_background(BLACK);
         }
-        let shader = self.shader.as_ref().unwrap();
-        let matrix = camera.matrix();
         let last = self.previous.replace(matrix).unwrap_or(matrix);
         let focus = camera.position.distance(camera.target);
         let shutter = (1.0 / (120.0 * dt.max(0.001))).min(1.0);
         let drift = smr_game::clouds::Clouds::drift(time);
-        shader.set_texture("Depth", scene.render_pass.depth_texture.as_ref().unwrap().clone());
+        shader.set_texture("Depth", depth.clone());
         shader.set_texture("Clouds", clouds.clone());
-        shader.set_uniform("back", matrix.inverse());
+        shader.set_uniform("back", back);
         shader.set_uniform("last", last);
         shader.set_uniform("eye", camera.position.extend(focus));
         shader.set_uniform("sun", Vec3::from(sun).extend([0., 4., 10.][o.volumetrics.min(2)]));
@@ -188,6 +293,14 @@ impl Lens {
         );
         gl_use_default_material();
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn contact_field_covers_retina_and_odd_window_sizes() {
+    assert_eq!(Contacts::field_size(vec2(3456., 2234.)), vec2(864., 559.));
+    assert_eq!(Contacts::field_size(vec2(1220., 901.)), vec2(407., 301.));
+    assert_eq!(Contacts::field_size(Vec2::ONE), Vec2::ONE);
 }
 
 #[test]

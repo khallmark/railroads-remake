@@ -3831,11 +3831,11 @@ async fn play(
         }
         let mut meshes = Vec::new();
         let sun = atmosphere.advance(&opts, if held { 0.0 } else { dt });
-        if sun != atmosphere.previous {
+        if atmosphere.shadow_sun != atmosphere.previous {
             shadows.forget();
-            atmosphere.previous = sun;
+            atmosphere.previous = atmosphere.shadow_sun;
         }
-        smr_game::light::set_direction(sun);
+        smr_game::light::set_direction(atmosphere.shadow_sun);
         // station buildings and signals
         let mut small: Vec<(String, Mat4)> = Vec::new();
         let mut stand: Vec<(usize, Mat4)> = Vec::new();
@@ -3942,6 +3942,7 @@ async fn play(
             terrain.set_shadows(&shadows);
             shared.borrow_mut().cache.set_shadows(&shadows);
         }
+        smr_game::light::set_direction(sun);
         perf::mark("shadows");
         let (water, level) = (terrain.quality() > 0 && terrain.water_in(matrix), game.world.water_level(0, 0));
         let mirrors = opts.reflections && water;
@@ -4094,7 +4095,26 @@ async fn play(
         // ---------- 2D overlay ----------
         set_default_camera();
         smr_game::light::set_direction(smr_game::light::SUN);
-        optics.draw(&opts, &camera, sun, if opts.no_clouds { &clear_sky } else { &clouds.picture }, clouds_at, dt);
+        #[cfg(target_os = "macos")]
+        let contacts = models.as_ref().filter(|m| !m.bare).and_then(|m| {
+            terrain.contact_scene(
+                opts.contact_mask() != 0,
+                m.track_key,
+                m.buildings.as_ref().map(|b| b.0),
+                m.track.iter().filter_map(|(_, piece)| piece.bridges.as_ref()),
+                || m.cache.city_geometry(&game),
+            )
+        });
+        optics.draw(
+            &opts,
+            &camera,
+            sun,
+            if opts.no_clouds { &clear_sky } else { &clouds.picture },
+            clouds_at,
+            dt,
+            #[cfg(target_os = "macos")]
+            contacts,
+        );
         atmosphere.draw(&opts, &game, &matrix);
         // what the painting window covers does not see the mouse
         let pointer = mouse;

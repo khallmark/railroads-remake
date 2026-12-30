@@ -28,6 +28,8 @@ Medium or High shader quality.
 In **Options → Atmosphere**, choose noon, dawn, sunset, night or a 3, 10 or 30 minute day.
 Dynamic Lighting moves the light source with the time of day. Enable shadows in Graphics to see
 the shadows move too. Town Lights adds warm points of light after dark.
+On a Mac with Native Metal, the light moves every frame during a cycle. The cached shadow
+map updates every eighth of a degree. Noon, dawn, sunset and night keep the light fixed.
 
 Choose clear skies, mist, rain, snow or changing weather and adjust the intensity.
 The clock and weather pause with play. Their phase belongs to the current session and is excluded from saves.
@@ -46,6 +48,13 @@ Use **Options → Optics** for the following controls. They start off or at the 
   shoreline and bridge triangles. The mirrored view supplies color, including moving trains.
   Planar reflections continue while geometry builds or if the GPU cannot trace rays.
   Water-heavy views can cost extra GPU time. Turn the option off to compare the same scene.
+- **Ray-Traced Ambient Occlusion** darkens recesses and the ground near structures.
+  **Ray-Traced Shadows** traces toward the current sun or moon for short-range shadows.
+  These independent options start off and require a Mac with Native Metal ray tracing.
+  They share a scene built from terrain, bridges and city buildings. The renderer traces
+  at reduced resolution and uses depth to reconstruct the lighting at display resolution.
+  Keep Shadow Quality on for moving trains, trees and other casters outside that scene.
+  The normal shadow maps remain active during a rebuild or if tracing is unavailable.
 - **FXAA** smooths contrast edges in the rendered scene. You can combine it with the hardware
   anti-aliasing setting under Graphics.
 - **Depth of Field** is a single switch. The lens focuses on the camera target at f/8.

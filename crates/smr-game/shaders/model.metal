@@ -121,6 +121,17 @@ fragment float4 fragmentShader(Part f [[stage_in]], constant float *u [[buffer(0
     if (size>1e-20) n=normalize((tangent*b.x+bitangent*b.y)*rsqrt(size)+n*b.z);
     float3 v=normalize(cam-f.world);
     float3 d=lin(READ(CUBE,octa(n+float3(0,0,0.5))).rgb)*gain.x;
+#ifdef SOLAR
+    // The cube light was baked at noon. Apply only the change in direct
+    // exposure so midday and indoor lighting retain their original color.
+#ifdef INSTANCED
+    float3 daylight=v3(u+16);
+#else
+    float3 daylight=v3(u+52);
+#endif
+    float shift=saturate(dot(n,daylight))-saturate(dot(n,float3(0.484275,-0.279596,0.829038)));
+    d*=1+0.65f*shift;
+#endif
     float shine=pow(max(dot(n,(v+n)*0.5),0.0f),gain.z);
     float3 spec=(gain.z>20 ? float3(shine) : saturate(shine*d))*lin(READ(MAP+1,f.uv).rgb);
     float3 r=reflect(-v,n);

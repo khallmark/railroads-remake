@@ -44,9 +44,31 @@ constant float2 disk[10] = {
     float2(0.86601203,0.31626440),
     float2(-0.90093984,0.37189705)
 };
+#ifdef CONTACTS
+// Depth-aware bilinear reconstruction. Reject taps from other surfaces
+// so a building cannot project a dark border onto the sky behind it.
+half visibility(texture2d<half> field,float2 uv,float z) {
+    int2 size=int2(field.get_width(),field.get_height());
+    float2 p=uv*float2(size)-0.5;
+    float2 f=fract(p);
+    float blocked=0, weight=0;
+    for (int y=0;y<2;++y) for (int x=0;x<2;++x) {
+        int2 at=clamp(int2(floor(p))+int2(x,y),int2(0),size-1);
+        float4 sample=float4(field.read(uint2(at)));
+        float delta=abs(dot(sample.ba,float2(65280,255))-z);
+        float w=(x ? f.x : 1-f.x)*(y ? f.y : 1-f.y)*saturate(1-delta/max(6.0f,0.009f*z));
+        blocked+=w*dot(sample.rg,float2(0.36,0.21));
+        weight+=w;
+    }
+    return half(1-blocked/max(weight,0.16f));
+}
+#endif
 fragment half4 fragmentShader(float4 pos [[position]], uint lane [[thread_index_in_quadgroup]],
                               constant LensUniforms &u [[buffer(0)]],
                               texture2d<half> image [[texture(0)]], depth2d<float> depth [[texture(2)]],
+#ifdef CONTACTS
+                              texture2d<half> contacts [[texture(4)]],
+#endif
                               texture2d<half> clouds [[texture(3)]], sampler sky [[sampler(3)]]) {
     float2 px=u.viewport.xy, uv=pos.xy*px;
     half3 c=image.read(uint2(pos.xy)).rgb;
@@ -74,6 +96,9 @@ fragment half4 fragmentShader(float4 pos [[position]], uint lane [[thread_index_
         }
         c=sum/12.0h;
     }
+#ifdef CONTACTS
+    c*=visibility(contacts,uv,1/h.w);
+#endif
     const half3 haze=half3(0.76h,0.84h,0.91h);
     float air=min(dist,40000.0f);
     float fog=u.effects.z*max(air-0.5*u.eye.w,0.0f)/6500;

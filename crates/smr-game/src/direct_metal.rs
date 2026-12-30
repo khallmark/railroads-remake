@@ -16,6 +16,13 @@ struct Program {
 }
 
 macro_rules! source {
+    ("model" $(,$define:literal)?) => {
+        if cfg!(target_os = "macos") {
+            concat!("#define SOLAR 1\n", $($define,)? include_str!("../shaders/common.metal"), include_str!("../shaders/model.metal"))
+        } else {
+            concat!($($define,)? include_str!("../shaders/common.metal"), include_str!("../shaders/model.metal"))
+        }
+    };
     ($file:literal $(,$define:literal)?) => {
         concat!($($define,)? include_str!("../shaders/common.metal"),include_str!(concat!("../shaders/",$file,".metal")))
     }
@@ -44,6 +51,8 @@ impl Line {
             Some("S0") if takes.pictures.len() == 11 => source!("terrain", "#define BUMPS 1\n"),
             Some("S0") => source!("terrain"),
             Some("N0") => source!("water"),
+            #[cfg(target_os = "macos")]
+            Some("ContactDepth") => source!("contacts"),
             #[cfg(target_os = "macos")]
             Some("RayWater") => source!("water", "#define TRACE_WATER 1\n"),
             Some("Foam") => source!("wave"),
@@ -76,6 +85,8 @@ pub struct Paint(Material);
 impl Paint {
     pub fn new(_: &str, _: &str, params: MaterialParams) -> Result<Self> {
         let program = match params.textures.first().map(String::as_str) {
+            #[cfg(target_os = "macos")]
+            Some("Depth") if params.textures.len() == 3 => source!("optics", "#define CONTACTS 1\n"),
             Some("Depth") => source!("optics"),
             Some("Glow") => source!("quad", "#define GLOW 1\n"),
             Some("Still") => source!("quad", "#define SHADOW 1\n"),

@@ -11,10 +11,15 @@ pub struct Sky {
     night: f32,
     gold: f32,
     pub previous: [f32; 3],
+    pub shadow_sun: [f32; 3],
 }
 
 impl Sky {
     pub fn advance(&mut self, o: &Options, dt: f32) -> [f32; 3] {
+        self.solar_step(o, dt, cfg!(target_os = "macos") && smr_game::native_metal())
+    }
+
+    fn solar_step(&mut self, o: &Options, dt: f32, continuous: bool) -> [f32; 3] {
         self.seconds += dt;
         let phase = match o.daylight {
             0 => 0.0,
@@ -30,10 +35,16 @@ impl Sky {
         let altitude = (phase * TAU).cos();
         self.night = (0.33 - altitude * 1.6).clamp(0.0, 1.0);
         self.gold = (1.0 - altitude.abs() * 2.2).max(0.0).powi(2);
-        // A stable shadow atlas between solar steps. Keep the moon high
-        // enough that the shadow camera never grazes the ground.
-        let step = (phase * 180.0).round() * TAU / 180.0;
-        if !o.lighting || step == 0.0 {
+        // Update the cached atlas every eighth of a degree on Mac Metal.
+        // Between refreshes, lights and contact rays still move every frame.
+        let phase = if o.lighting { phase } else { 0. };
+        let steps = if continuous { 2880. } else { 180. };
+        self.shadow_sun = Self::direction((phase * steps).round() * TAU / steps);
+        if continuous { Self::direction(phase * TAU) } else { self.shadow_sun }
+    }
+
+    fn direction(step: f32) -> [f32; 3] {
+        if step == 0.0 {
             return SUN;
         }
         let heading = step + SUN[1].atan2(SUN[0]);
@@ -152,6 +163,29 @@ mod tests {
         assert_eq!(sky.advance(&o, 90.), SUN);
         o.lighting = false;
         assert_eq!(sky.advance(&o, 45.), SUN);
+    }
+
+    #[test]
+    fn mac_sun_moves_between_shadow_steps_and_stops_when_paused() {
+        let mut sky = Sky::default();
+        let mut o = Options::default();
+        o.daylight = 5;
+        let next = sky.solar_step(&o, 1.0 / 120., true);
+        assert_ne!(next, SUN);
+        assert_eq!(sky.shadow_sun, SUN);
+        sky.solar_step(&o, 0.25, true);
+        assert_ne!(sky.shadow_sun, SUN);
+        let next = sky.solar_step(&o, 0., true);
+        assert_eq!(sky.solar_step(&o, 0., true), next);
+        assert_eq!(sky.solar_step(&o, 0., false), SUN);
+        o.daylight = 1;
+        let dawn = sky.solar_step(&o, 0., true);
+        o.daylight = 2;
+        let dusk = sky.solar_step(&o, 0., true);
+        assert!((Vec3::from(dawn) + Vec3::from(dusk)).truncate().length() < 0.0001);
+        assert!(dawn[2] < SUN[2]);
+        o.lighting = false;
+        assert_eq!(sky.solar_step(&o, 0., true), SUN);
     }
 
     #[test]

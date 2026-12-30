@@ -818,7 +818,16 @@ impl<T> Retired<T> {
     }
 }
 
+#[cfg(target_os = "macos")]
+struct ContactScene {
+    key: (u64, Option<u32>),
+    scene: Option<mq::TriangleScene>,
+    ready: bool,
+}
+
 pub struct Terrain3d {
+    #[cfg(target_os = "macos")]
+    contacts: Option<ContactScene>,
     /// `TerrainShaderLevel` (Options: Shader Quality): 0 plain ground and water, 1 no bumps on
     /// the ground and only the large waves, 2 everything.
     quality: u8,
@@ -888,6 +897,8 @@ impl Terrain3d {
         let water_dir = Folder::new(install, "Assets/Terrain/Water");
         let colors = world.water_colors.map(|c| Vec3::from(c.map(|v| v as f32 / 255.0)));
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            contacts: None,
             quality,
             tiles,
             far: Vec::new(),
@@ -941,6 +952,10 @@ impl Terrain3d {
     /// Rebuild the terrain under samples `c0..c1`, `r0..r1` after `world` heights or
     /// materials changed there (track earthworks).
     pub fn refresh(&mut self, world: &World, (c0, c1, r0, r1): (usize, usize, usize, usize)) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            self.contacts = None;
+        }
         #[cfg(target_os = "macos")]
         if let Some(rays) = &mut self.water.rays {
             rays.scene = None;
@@ -1067,6 +1082,54 @@ impl Terrain3d {
             self.water(view_proj, eye, true);
         }
         self.draw_waves(view_proj);
+    }
+
+    /// The short-range rays need dry land and buildings too. Rebuild only
+    /// on geometry changes. The existing shadow map handles moving casters.
+    #[cfg(target_os = "macos")]
+    pub fn contact_scene<'a>(
+        &mut self,
+        enabled: bool,
+        track: u64,
+        town: Option<u32>,
+        bridges: impl Iterator<Item = &'a crate::meshes::GpuModel>,
+        buildings: impl FnOnce() -> Option<direct::Mesh>,
+    ) -> Option<&mq::TriangleScene> {
+        if !enabled || !crate::native_metal() {
+            self.contacts = None;
+            return None;
+        }
+        let key = (track, town);
+        if self.contacts.as_ref().is_none_or(|r| r.key != key) {
+            let houses = buildings();
+            let land = self.tiles.iter().flatten().flat_map(|b| &b.meshes).map(Still::geometry);
+            let buffers: Vec<_> = land
+                .chain(bridges.flat_map(|b| b.bridge_meshes()))
+                .chain(houses.as_ref())
+                .filter_map(|m| match m {
+                    direct::Mesh::Metal(mesh) => Some(mesh.triangles()),
+                    _ => None,
+                })
+                .collect();
+            // SAFETY: render thread. The build command retains the immutable
+            // input buffers after the temporary city mesh is released.
+            let scene = unsafe { get_internal_gl() }.quad_context.triangle_scene(&buffers);
+            if scene.is_none() {
+                eprintln!("Metal contact tracing unavailable, retaining shadow maps");
+            }
+            self.contacts = Some(ContactScene { key, scene, ready: false });
+        }
+        let r = self.contacts.as_mut()?;
+        if !r.ready {
+            if !r.scene.as_mut()?.poll()? {
+                eprintln!("Metal contact scene build failed, retaining shadow maps");
+                r.scene = None;
+                return None;
+            }
+            r.ready = true;
+            eprintln!("Metal contact scene ready");
+        }
+        r.scene.as_ref()
     }
 
     /// Static world geometry survives camera movement. Moving trains, trees and
