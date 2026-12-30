@@ -14,6 +14,8 @@ use smr_game::rules::{self, Kind, Row, Rules};
 use smr_game::world::{self, Difficulty};
 use std::path::{Path, PathBuf};
 
+mod window;
+
 const TITLE: &str = "Game Rules";
 /// Rules that have no name.
 const OWN: &str = "Custom";
@@ -33,9 +35,12 @@ type Known = (String, Rules, bool);
 /// Those that come with the game, then the player's own.
 fn known() -> Vec<Known> {
     let ready = rules::ready().into_iter().map(|(n, r)| (n.to_string(), r, false));
+    ready.chain(saved()).collect()
+}
+
+fn saved() -> Vec<Known> {
     let dir = folder();
-    let own = rules::saved(&dir).into_iter().filter_map(|n| Some((n.clone(), Rules::read(&rules::file(&dir, &n)).ok()?, true)));
-    ready.chain(own).collect()
+    rules::saved(&dir).into_iter().filter_map(|n| Some((n.clone(), Rules::read(&rules::file(&dir, &n)).ok()?, true))).collect()
 }
 
 /// What these rules are called.
@@ -181,6 +186,26 @@ pub async fn choose(
     start: (usize, &Rules),
     mut game: Option<&mut Game>,
 ) -> Option<(usize, Rules)> {
+    let enabled = crate::options::Options::load().lua_enabled;
+    match smr_game::interface::discover(install, &enabled) {
+        Ok(windows) if !windows.is_empty() => {
+            let pick = window::pick(&windows).await;
+            if let Some(w) = windows.get(pick) {
+                match window::show(w, tex, install, metric, levels, start, game.as_deref_mut()).await {
+                    Ok(result) => return result,
+                    Err(e) => {
+                        if crate::ask("Interface error", &format!("{}: {e:#}", w.id), &["Use native editor", "Cancel"], true).await != 0 {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            crate::ask("Interface error", &format!("{e:#}"), &["Use native editor"], true).await;
+        }
+        _ => (),
+    }
     let engines = world::engines(install).unwrap_or_default();
     let _plain = smr_game::lang::plain();
     let mut draft = Draft::new(levels, start, game.is_some());

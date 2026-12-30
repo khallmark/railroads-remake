@@ -22,9 +22,9 @@ pub struct Now {
     who: usize,
     city: usize,
     industry: usize,
-    said: String,
+    pub(super) said: String,
     /// Ticks still to skip, and all of them.
-    skip: (u32, u32),
+    pub(super) skip: (u32, u32),
 }
 
 impl Now {
@@ -180,7 +180,7 @@ impl Now {
     }
 
     /// Skips on for a frame.
-    fn go_on(&mut self, g: &mut Game) {
+    pub(super) fn go_on(&mut self, g: &mut Game) {
         let began = std::time::Instant::now();
         while self.skip.0 > 0 && began.elapsed().as_secs_f64() < WORK {
             let steps = self.skip.0.min(4);
