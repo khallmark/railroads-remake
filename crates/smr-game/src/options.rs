@@ -542,7 +542,7 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
 }
 
 const GROUPS_KEYS: [&str; 5] = ["All", "Camera", "Building", "Trains", "Game"];
-const KEY_ROWS: usize = 12;
+const KEY_ROWS: usize = 11;
 const ROW_HEIGHT: f32 = 27.0;
 
 fn actions(group: usize) -> Vec<usize> {
@@ -576,15 +576,20 @@ fn actions(group: usize) -> Vec<usize> {
         .collect()
 }
 
+fn layout_rect(left: bool) -> Rect {
+    let p = page();
+    Rect::new(p.x + 95.0 + if left { 140.0 } else { 0.0 }, p.y + 12.0, 132.0, 20.0)
+}
+
 fn group_rect(i: usize) -> Rect {
     let p = page();
     let w = (p.w - 32.0) / GROUPS_KEYS.len() as f32;
-    Rect::new(p.x + 20.0 + w * i as f32, p.y + 17.0, w - 8.0, 20.0)
+    Rect::new(p.x + 20.0 + w * i as f32, p.y + 43.0, w - 8.0, 20.0)
 }
 
 fn key_row(row: usize) -> Rect {
     let p = page();
-    Rect::new(p.x + 17.0, p.y + 68.0 + ROW_HEIGHT * row as f32, p.w - 54.0, ROW_HEIGHT)
+    Rect::new(p.x + 17.0, p.y + 94.0 + ROW_HEIGHT * row as f32, p.w - 54.0, ROW_HEIGHT)
 }
 
 fn edit_buttons(r: Rect) -> [Rect; 2] {
@@ -617,6 +622,12 @@ fn edit_keys(state: &mut State, mouse: Vec2, click: bool, escape: bool) -> bool 
     }
     if !click {
         return false;
+    }
+    if let Some(left) = [false, true].into_iter().find(|&left| layout_rect(left).contains(mouse)) {
+        // Reapply even the active preset so one click can undo custom bindings.
+        // Like individual edits, this is only written when the player chooses OK.
+        keys::choose_layout(left);
+        return true;
     }
     if let Some(group) = (0..GROUPS_KEYS.len()).find(|&i| group_rect(i).contains(mouse)) {
         state.group = group;
@@ -697,7 +708,7 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
                 Ask::ResetKeys if agreed => keys::reset(),
                 Ask::Reset if agreed => {
                     opts.restore(Options::default());
-                    keys::reset();
+                    keys::choose_layout(false);
                     ui.ask = Ask::WasReset;
                 }
                 _ => {}
@@ -837,6 +848,12 @@ fn draw_list(tex: &mut ui::UiTex, i: usize, r: Rect, labels: &[&str], mouse: Vec
 
 fn draw_keyboard(tex: &mut ui::UiTex, mouse: Vec2) {
     let mut state = UI.get();
+    let left = keys::left_hand();
+    label("Layout", vec2(page().x + 23.0, page().y + 16.0));
+    ui::toggle(layout_rect(false), "Original (Default)", !left, mouse);
+    ui::toggle(layout_rect(true), "Left-Handed", left, mouse);
+    let hint = if left { "WASD move, Q/E turn, R/F tilt, Z/X zoom" } else { "Arrow keys move, Shift+X/Z zoom" };
+    label(hint, vec2(page().x + 380.0, page().y + 16.0));
     for (i, name) in GROUPS_KEYS.iter().enumerate() {
         ui::toggle(group_rect(i), name, state.group == i, mouse);
     }
@@ -883,7 +900,7 @@ fn draw_keyboard(tex: &mut ui::UiTex, mouse: Vec2) {
     let help = if state.hot {
         "Press a key combination. Esc cancels."
     } else {
-        "Click an action to rebind it. OK saves changes. Cancel discards them."
+        "A layout replaces all shortcuts. Click an action to edit it. OK saves. Cancel undoes."
     };
     label(help, vec2(area.x + 6.0, area.bottom() + 13.0));
     label(

@@ -138,7 +138,7 @@ pub fn now(line: Line) -> String {
         return line.0.into();
     }
     let keys: Vec<_> = ids.iter().map(|&(id, ctrl)| display(bound(id, ctrl).unwrap_or(UNBOUND))).collect();
-    if keys.is_empty() { "-".into() } else { keys.join(" / ") }
+    if keys.iter().all(|key| key == "Unbound") { "Unbound".into() } else { keys.join(" / ") }
 }
 
 /// Where a key counts: the same one may do another thing elsewhere.
@@ -465,20 +465,60 @@ fn start(id: KeyCode, ctrl: bool) -> Chord {
     Chord { key, held: [ctrl, shift, matches!(id, A | D | Q | R)] }
 }
 
-/// What a KeyMap.xml changes.
+/// Keep the existing camera layout as the internal baseline for saved editor maps.
+/// The original layout leaves the ten new movement commands available to bind.
+fn original() -> Bindings {
+    use KeyCode::*;
+    let mut bindings = Bindings::new();
+    for &id in &CAMERA_IDS[..10] {
+        bindings.insert((id, true), UNBOUND);
+    }
+    for key in [A, D, Q, R, E, X, Z] {
+        bindings.insert((key, false), Chord { key, held: [false; 3] });
+    }
+    bindings.insert((E, true), Chord { key: E, held: [false, true, false] });
+    bindings
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct Profile {
+    left_hand: bool,
+    bindings: Bindings,
+}
+
+impl Profile {
+    fn load(xml: &str) -> Self {
+        let left_hand = xml.contains("<LeftHandCamera>true</LeftHandCamera>");
+        Self { left_hand, bindings: read_layout(xml, left_hand) }
+    }
+
+    fn xml(&self) -> String {
+        write_layout(&self.bindings, self.left_hand)
+    }
+}
+
+#[cfg(test)]
 fn read(xml: &str) -> Bindings {
+    read_layout(xml, true)
+}
+
+fn read_layout(xml: &str, left_hand: bool) -> Bindings {
     let field = |b: &str, tag: &str| Some(b.split_once(&format!("<{tag}>"))?.1.split_once("</")?.0.trim().to_string());
-    let mut out = Bindings::new();
+    let mut out = if left_hand { Bindings::new() } else { original() };
     let mut present = std::collections::HashSet::new();
-    let legacy = !xml.contains("<LeftHandCamera>true</LeftHandCamera>");
+    let legacy = left_hand && !xml.contains("<LeftHandCamera>true</LeftHandCamera>");
     for b in xml.split("<Command>").skip(1) {
         let (Some(name), Some(key)) = (field(b, "szName"), field(b, "szKey")) else { continue };
         let Some(&(_, _, id, ctrl, _)) = COMMANDS.iter().find(|c| c.0 == name) else { continue };
         present.insert((id, ctrl));
         let held = |tag| field(b, tag).is_some_and(|v| v.eq_ignore_ascii_case("true"));
         let new = named(&key).map(|key| Chord { key, held: ["bCtrl", "bShift", "bAlt"].map(held) });
-        if let Some(c) = new.filter(|&c| c != start(id, ctrl)) {
-            out.insert((id, ctrl), c);
+        if let Some(c) = new {
+            if c == start(id, ctrl) {
+                out.remove(&(id, ctrl));
+            } else {
+                out.insert((id, ctrl), c);
+            }
         }
     }
     // Resolve old defaults only after reading all custom shortcuts, regardless of XML order.
@@ -504,10 +544,12 @@ fn read(xml: &str) -> Bindings {
     }
     // An older file may already use a new shortcut. Keep the user's assignment.
     for &(_, _, id, ctrl, context) in &COMMANDS {
+        let default = out.get(&(id, ctrl)).copied().unwrap_or_else(|| start(id, ctrl));
         if !present.contains(&(id, ctrl))
+            && default != UNBOUND
             && COMMANDS
                 .iter()
-                .any(|&(_, _, k, c, other)| overlaps(context, other, start(id, ctrl)) && out.get(&(k, c)) == Some(&start(id, ctrl)))
+                .any(|&(_, _, k, c, other)| (k, c) != (id, ctrl) && overlaps(context, other, default) && out.get(&(k, c)) == Some(&default))
         {
             out.insert((id, ctrl), UNBOUND);
         }
@@ -515,10 +557,15 @@ fn read(xml: &str) -> Bindings {
     out
 }
 
+#[cfg(test)]
 fn write(map: &Bindings) -> String {
-    let mut out =
-        "<?xml version=\"1.0\"?>\n<KeyMap>\n\t<KeyMapVersion>2</KeyMapVersion>\n\t<LeftHandCamera>true</LeftHandCamera>\n\t<Commands>\n"
-            .to_string();
+    write_layout(map, true)
+}
+
+fn write_layout(map: &Bindings, left_hand: bool) -> String {
+    let mut out = format!(
+        "<?xml version=\"1.0\"?>\n<KeyMap>\n\t<KeyMapVersion>2</KeyMapVersion>\n\t<LeftHandCamera>{left_hand}</LeftHandCamera>\n\t<Commands>\n"
+    );
     for (command, about, id, ctrl, place) in COMMANDS {
         let c = map.get(&(id, ctrl)).copied().unwrap_or(start(id, ctrl));
         let (key, [ctrl, shift, alt]) = (name(c.key).unwrap_or_default(), c.held);
@@ -534,35 +581,45 @@ fn dir() -> std::path::PathBuf {
 }
 
 /// KeyMap.xml in our folder, else the original's own one.
-fn stored() -> Bindings {
+fn stored() -> Profile {
     let theirs = dir().parent().map(|d| d.join("My Games/Sid Meier's Railroads!"));
     [Some(dir()), theirs]
         .into_iter()
         .flatten()
         .find_map(|d| std::fs::read_to_string(d.join("KeyMap.xml")).ok())
-        .map_or_else(first, |x| read(&x))
+        .map_or_else(|| first(false), |x| Profile::load(&x))
 }
 
 /// The keys the original begins with in the player's language; [`COMMANDS`] has the English ones.
 /// Those of the Mac version move F9, F12 and Delete to where ours are not.
-fn first() -> Bindings {
-    if crate::locate::mac_version(&crate::world::install_dir()) {
-        return Bindings::default();
-    }
+fn first(left_hand: bool) -> Profile {
+    let install = crate::world::install_dir();
     let name = format!("Assets/Localization/KeyMap_{}.xml", crate::lang::code());
-    let theirs = std::fs::read(crate::files::file(&crate::world::install_dir(), &name));
-    theirs.map(|x| read(&String::from_utf8_lossy(&x))).unwrap_or_default()
+    let xml = if crate::locate::mac_version(&install) {
+        Vec::new()
+    } else {
+        std::fs::read(crate::files::file(&install, &name)).unwrap_or_default()
+    };
+    Profile { left_hand, bindings: read_layout(&String::from_utf8_lossy(&xml), left_hand) }
 }
 
-fn map() -> std::sync::MutexGuard<'static, Bindings> {
-    static MAP: std::sync::LazyLock<std::sync::Mutex<Bindings>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(stored()));
+fn map() -> std::sync::MutexGuard<'static, Profile> {
+    static MAP: std::sync::LazyLock<std::sync::Mutex<Profile>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(stored()));
     MAP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn left_hand() -> bool {
+    map().left_hand
+}
+
+pub fn choose_layout(left_hand: bool) {
+    *map() = first(left_hand);
 }
 
 /// The key a command is on, by the one the code knows it by; None when no command goes by it.
 pub fn bound(id: KeyCode, ctrl: bool) -> Option<Chord> {
     let known = COMMANDS.iter().any(|c| (c.2, c.3) == (id, ctrl));
-    known.then(|| map().get(&(id, ctrl)).copied().unwrap_or(start(id, ctrl)))
+    known.then(|| map().bindings.get(&(id, ctrl)).copied().unwrap_or(start(id, ctrl)))
 }
 
 /// How a command's key is shown.
@@ -589,7 +646,7 @@ pub fn in_use(c: Chord) -> bool {
 }
 
 pub fn occupied(c: Chord, train: bool, track: TrackStage) -> bool {
-    occupied_in(&map(), c, train, track)
+    occupied_in(&map().bindings, c, train, track)
 }
 
 fn occupied_in(map: &Bindings, c: Chord, train: bool, track: TrackStage) -> bool {
@@ -632,7 +689,7 @@ fn overlaps(a: Place, b: Place, chord: Chord) -> bool {
 
 pub fn default_for(i: usize) -> Chord {
     let (_, _, id, ctrl, _) = COMMANDS[i];
-    first().get(&(id, ctrl)).copied().unwrap_or_else(|| start(id, ctrl))
+    first(left_hand()).bindings.get(&(id, ctrl)).copied().unwrap_or_else(|| start(id, ctrl))
 }
 
 fn conflicts(map: &Bindings, i: usize, new: Chord) -> Vec<usize> {
@@ -653,7 +710,7 @@ fn conflicts(map: &Bindings, i: usize, new: Chord) -> Vec<usize> {
 }
 
 pub fn taken(i: usize, new: Chord) -> Vec<usize> {
-    conflicts(&map(), i, new)
+    conflicts(&map().bindings, i, new)
 }
 
 fn replace(map: &mut Bindings, i: usize, new: Chord) {
@@ -666,12 +723,12 @@ fn replace(map: &mut Bindings, i: usize, new: Chord) {
 pub const UNBOUND: Chord = Chord { key: KeyCode::Unknown, held: [false; 3] };
 
 pub fn assign(i: usize, new: Chord) {
-    replace(&mut map(), i, new);
+    replace(&mut map().bindings, i, new);
 }
 
 /// Every command back on its first key.
 pub fn reset() {
-    *map() = first();
+    choose_layout(left_hand());
 }
 
 /// Forget changes that were not kept.
@@ -686,7 +743,7 @@ pub fn save() -> std::io::Result<()> {
         std::fs::create_dir_all(dir())?;
         let path = dir().join("KeyMap.xml");
         let tmp = path.with_extension("xml.tmp");
-        std::fs::write(&tmp, write(&map))?;
+        std::fs::write(&tmp, map.xml())?;
         std::fs::rename(tmp, path)?;
     }
     Ok(())
@@ -729,6 +786,31 @@ mod tests {
         if let Some(xml) = theirs.ok().filter(|_| !crate::locate::mac_version(&install)) {
             assert!(read(&xml).is_empty(), "the original's own map is our default: {:?}", read(&xml));
         }
+    }
+
+    #[test]
+    fn layouts_keep_their_commands_and_customizations_after_reload() {
+        use KeyCode::*;
+        let classic = Profile::load("");
+        assert!(!classic.left_hand);
+        for key in [A, D, Q, R, E, X, Z] {
+            assert_eq!(classic.bindings[&(key, false)], Chord { key, held: [false; 3] });
+        }
+        assert_eq!(classic.bindings[&(E, true)].held, [false, true, false]);
+        for &id in &CAMERA_IDS[..10] {
+            assert_eq!(classic.bindings[&(id, true)], UNBOUND);
+        }
+        assert_eq!(Profile::load(&classic.xml()), classic);
+        let old = Profile::load("<Command><szName>Pause</szName><szKey>Q</szKey></Command>");
+        assert_eq!(old.bindings[&(Q, false)], UNBOUND);
+        assert_eq!(old.bindings[&(P, false)].key, Q);
+        let mut left = Profile::load(&write(&Bindings::new()));
+        assert!(left.left_hand && left.bindings.is_empty());
+        left.bindings.insert((F13, true), UNBOUND);
+        assert_eq!(Profile::load(&left.xml()), left);
+        let mut custom = classic;
+        custom.bindings.remove(&(F13, true));
+        assert_eq!(Profile::load(&custom.xml()), custom);
     }
 
     #[test]
