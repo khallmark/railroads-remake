@@ -94,6 +94,9 @@ impl From<TextureFormat> for (GLenum, GLenum, GLenum) {
             TextureFormat::RGB8 => (GL_RGB, GL_RGB, GL_UNSIGNED_BYTE),
             TextureFormat::RGBA8 => (GL_RGBA, GL_RGBA, GL_UNSIGNED_BYTE),
             TextureFormat::RGBA16F => (GL_RGBA16F, GL_RGBA, GL_FLOAT),
+            #[cfg(target_os = "ios")]
+            TextureFormat::Depth => (GL_DEPTH_COMPONENT16, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT),
+            #[cfg(not(target_os = "ios"))]
             TextureFormat::Depth => (GL_DEPTH_COMPONENT, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT),
             TextureFormat::Depth32 => (GL_DEPTH_COMPONENT, GL_DEPTH_COMPONENT, GL_FLOAT),
             #[cfg(target_arch = "wasm32")]
@@ -819,7 +822,7 @@ fn load_shader_internal(
 
 // The game uses desktop GLSL 1.50 with ES-compatible bodies. Macroquad
 // also submits ES 1.00 shaders, which must keep their original version.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 fn shader_for_context(source: &str, version: &[u8]) -> String {
     if version.starts_with(b"OpenGL ES 3") {
         if let Some(body) = source.strip_prefix("#version 150\n") {
@@ -829,7 +832,7 @@ fn shader_for_context(source: &str, version: &[u8]) -> String {
     source.to_owned()
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, target_vendor = "apple"))]
 #[test]
 fn metal_only_converts_desktop_shaders_on_es() {
     let es = b"OpenGL ES 3.0 (ANGLE)";
@@ -846,7 +849,7 @@ pub fn load_shader(shader_type: GLenum, source: &str) -> Result<GLuint, ShaderEr
         let shader = glCreateShader(shader_type);
         assert!(shader != 0);
 
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let source = {
             let version = glGetString(GL_VERSION);
             assert!(!version.is_null(), "Missing GL context version");

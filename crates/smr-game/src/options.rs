@@ -11,8 +11,23 @@ use crate::{enter_pressed, focus, held, hold, is_key_pressed, is_mouse_button_pr
 use crate::{screen, tips, ui};
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
+#[cfg(target_vendor = "apple")]
+use smr_game::driver::Driver;
 use smr_game::files::Mod;
 use smr_game::keys::{self, Chord};
+
+// Keep the numeric preference readable in both directions with older builds.
+mod focus_setting {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+        Ok(f32::deserialize(d)? > 0.)
+    }
+
+    pub fn serialize<S: Serializer>(enabled: &bool, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_f32(f32::from(*enabled))
+    }
+}
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -40,7 +55,8 @@ pub struct Options {
     pub anisotropy: u8,
     pub mirror_quality: usize,
     pub fxaa: bool,
-    pub focus_blur: f32,
+    #[serde(rename = "focus_blur", with = "focus_setting")]
+    pub depth_of_field: bool,
     pub motion_blur: f32,
     pub fog: f32,
     pub volumetrics: usize,
@@ -53,9 +69,24 @@ pub struct Options {
     /// Whether water mirrors what stands by it (EnableReflections, which only the original's
     /// Settings.ini has).
     pub reflections: bool,
+    #[cfg(target_os = "macos")]
+    pub ray_water: bool,
+    #[cfg(target_os = "macos")]
+    pub ray_ao: bool,
+    #[cfg(target_os = "macos")]
+    pub ray_shadows: bool,
     /// Size of the window when it opens, and how many samples make a dot of it (0: one).
     pub window: (u32, u32),
     pub samples: i32,
+    /// Older GL defaults should not turn MSAA on for existing Metal players.
+    pub metal_samples: i32,
+    #[cfg(target_vendor = "apple")]
+    #[serde(default, deserialize_with = "Driver::read", skip_serializing_if = "Option::is_none")]
+    pub driver: Option<Driver>,
+    /// None preserves the original per-driver backing scale on iPad.
+    #[cfg(any(target_os = "ios", test))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retina: Option<bool>,
     /// Texture, Shadow and Shader Quality from 0 to 2, Tree Density from 0 to 3.
     pub textures: u8,
     pub shadows: u8,
@@ -115,7 +146,7 @@ impl Default for Options {
             anisotropy: 1,
             mirror_quality: 0,
             fxaa: false,
-            focus_blur: 0.0,
+            depth_of_field: false,
             motion_blur: 0.0,
             fog: 0.0,
             volumetrics: 0,
@@ -124,8 +155,19 @@ impl Default for Options {
             copy_consists: true,
             no_clouds: false,
             reflections: true,
+            #[cfg(target_os = "macos")]
+            ray_water: false,
+            #[cfg(target_os = "macos")]
+            ray_ao: false,
+            #[cfg(target_os = "macos")]
+            ray_shadows: false,
             window: (1280, 900),
             samples: 4,
+            metal_samples: 0,
+            #[cfg(target_vendor = "apple")]
+            driver: None,
+            #[cfg(any(target_os = "ios", test))]
+            retina: None,
             textures: 2,
             shadows: 2,
             shaders: 1,
@@ -160,6 +202,32 @@ pub const AUTOSAVE_SECONDS: f64 = 60.0;
 pub const AUTOSAVES: usize = 5;
 
 impl Options {
+    #[cfg(target_vendor = "apple")]
+    fn selected_driver(&self) -> Driver {
+        self.driver.filter(|d| Driver::choices().contains(d)).unwrap_or_else(Driver::active)
+    }
+
+    #[cfg(target_vendor = "apple")]
+    pub fn replacement(&self, before: &Self) -> Option<Driver> {
+        let next = self.selected_driver();
+        #[cfg(target_os = "ios")]
+        let resize = self.retina != before.retina;
+        #[cfg(not(target_os = "ios"))]
+        let resize = false;
+        let format = cfg!(target_os = "macos") && next != Driver::Metal && self.samples != before.samples;
+        (next != Driver::active() || resize || format).then_some(next)
+    }
+
+    /// Bits read by the contact visibility pass in contacts.metal.
+    #[cfg(target_os = "macos")]
+    pub fn contact_mask(&self) -> u8 {
+        u8::from(self.ray_ao) | (u8::from(self.ray_shadows) << 1)
+    }
+
+    fn aa(&self) -> i32 {
+        if smr_game::native_metal() { self.metal_samples } else { self.samples }
+    }
+
     fn path() -> std::path::PathBuf {
         crate::save_dir().join("options.json")
     }
@@ -207,7 +275,12 @@ impl Options {
         if !self.full_screen {
             self.window = screen::window_size();
         }
-        self.clone()
+        let snapshot = self.clone();
+        #[cfg(target_vendor = "apple")]
+        if self.selected_driver() != Driver::active() {
+            self.driver = Some(Driver::active());
+        }
+        snapshot
     }
 
     /// Back to `was`, the window with it.
@@ -273,6 +346,7 @@ const QUALITY: [&str; 3] = ["Low", "Medium", "High"];
 
 /// Sizes for the window: those of common screens that are no larger than this one, from the
 /// original's least on, and what it has now.
+#[cfg(not(target_os = "ios"))]
 fn sizes(o: &Options) -> Vec<(u32, u32)> {
     let screen = screen::for_list();
     // the game takes the whole screen as it is
@@ -288,6 +362,16 @@ fn sizes(o: &Options) -> Vec<(u32, u32)> {
 
 /// Samples a dot may have on this card.
 fn samples() -> Vec<i32> {
+    if smr_game::native_metal() {
+        // SAFETY: UI is drawn on the thread that owns this device.
+        let ctx = unsafe { get_internal_gl() }.quad_context;
+        return [0, 2, 4, 8].into_iter().filter(|&n| n == 0 || ctx.supports_sample_count(n)).collect();
+    }
+    // Both UIKit GL drawables are single-sample, even when the device
+    // supports multisample offscreen buffers.
+    if cfg!(target_os = "ios") {
+        return vec![0];
+    }
     let most = screen::card_number(screen::MAX_SAMPLES);
     [0, 2, 4, 8].into_iter().filter(|&n| n <= most).collect()
 }
@@ -328,7 +412,9 @@ enum Ask {
     Reset,
     WasReset,
     /// Keep the window's new size? Else, and after ten seconds, it gets this one back.
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     Size((u32, u32), f64),
+    #[cfg(not(target_vendor = "apple"))]
     Restart,
     NoFolder,
     /// What is wrong with an installer among the mods.
@@ -346,6 +432,7 @@ impl Ask {
             Ask::Reset => ("Are you certain you want to reset all values to their defaults?", &["Yes", "No"]),
             Ask::WasReset => ("Game options have been reset to their default values.", &["OK"]),
             Ask::Size(..) => ("Keep this resolution?", &["Yes", "No"]),
+            #[cfg(not(target_vendor = "apple"))]
             Ask::Restart => ("You must restart the game for this change to take effect.", &["OK"]),
             Ask::NoFolder => (NO_FOLDER, &["OK"]),
             Ask::Trouble(why) => (why, &["OK"]),
@@ -419,6 +506,20 @@ const SECTIONS: [Section; 9] = [
                 "If selected, the game will run in full-screen mode.  Changes to this setting will take place immediately.",
                 |o| &mut o.full_screen,
             ),
+            #[cfg(target_os = "ios")]
+            Row::Choice(
+                "Render Resolution",
+                "Auto uses full Retina on Native Metal and 1x on GL. Full Retina draws four times as many pixels as 1x. Press OK to apply.",
+                |_| names(&["Auto", "Standard (1x)", "Full Retina (2x)"]),
+                |o| o.retina.map_or(0, |on| 1 + usize::from(on)),
+                |o, k| {
+                    let next = [None, Some(false), Some(true)][k];
+                    if next != o.retina {
+                        o.retina = next;
+                    }
+                },
+            ),
+            #[cfg(not(target_os = "ios"))]
             Row::Choice(
                 "Screen Resolution",
                 "Full screen uses the display’s native drawable pixels. Window sizes are in points on Mac.",
@@ -443,14 +544,17 @@ const SECTIONS: [Section; 9] = [
                 },
             ),
             Row::Choice(
-                "Anti-Aliasing",
-                "Determines the level of antialiasing (smoothing) applied to the screen.",
+                "Anti-Aliasing (MSAA)",
+                "Smooth geometry edges on the active driver. More samples use more GPU memory. FXAA is under Optics.",
                 |_| samples().iter().map(|&n| if n == 0 { "None".into() } else { format!("{n} x") }).collect(),
-                |o| samples().iter().rposition(|&n| n <= o.samples).unwrap_or(0),
+                |o| samples().iter().position(|&n| n == o.aa()).unwrap_or(0),
                 |o, k| {
                     let new = samples()[k];
-                    if new != o.samples {
+                    if smr_game::native_metal() {
+                        o.metal_samples = new;
+                    } else if new != o.samples {
                         o.samples = new;
+                        #[cfg(not(target_vendor = "apple"))]
                         ask(Ask::Restart);
                     }
                 },
@@ -496,6 +600,19 @@ const SECTIONS: [Section; 9] = [
                 |o, k| o.ui_scale = screen::SCALES[k],
             ),
             Row::Check("Water Reflections", "Mirror the shoreline in water with Medium or High shader quality.", |o| &mut o.reflections),
+            #[cfg(target_vendor = "apple")]
+            Row::Choice(
+                "Graphics Driver",
+                "Press OK to rebuild graphics and return to your game. Cancel keeps the current driver.",
+                |_| Driver::choices().iter().map(|d| d.name().to_owned()).collect(),
+                |o| Driver::choices().iter().position(|d| *d == o.selected_driver()).unwrap_or(0),
+                |o, k| {
+                    let next = Driver::choices()[k];
+                    if next != o.selected_driver() {
+                        o.driver = Some(next);
+                    }
+                },
+            ),
         ],
     ),
     (
@@ -566,7 +683,11 @@ const SECTIONS: [Section; 9] = [
                 |o, k| o.mirror_quality = k,
             ),
             Row::Check("FXAA", "Smooth high-contrast edges after rendering. Can be combined with hardware anti-aliasing.", |o| &mut o.fxaa),
-            Row::Slider("Depth of Field", "Keep the map near the camera target sharp. Move fully left to disable.", |o| &mut o.focus_blur),
+            Row::Check(
+                "Depth of Field",
+                "Focus on the camera target. Close views soften the foreground and background. Zoom out for a sharper map.",
+                |o| &mut o.depth_of_field,
+            ),
             Row::Slider("Camera Motion Blur", "Soften motion when panning or rotating. Move fully left to disable.", |o| {
                 &mut o.motion_blur
             }),
@@ -577,6 +698,24 @@ const SECTIONS: [Section; 9] = [
                 |_| names(&["Off", "Low", "High"]),
                 |o| o.volumetrics.min(2),
                 |o, k| o.volumetrics = k,
+            ),
+            #[cfg(target_os = "macos")]
+            Row::Check(
+                "Ray-Traced Water",
+                "Experimental. Trace shoreline and bridge reflections on supported Macs. Requires Native Metal and Water Reflections. Costs GPU time.",
+                |o| &mut o.ray_water,
+            ),
+            #[cfg(target_os = "macos")]
+            Row::Check(
+                "Ray-Traced Ambient Occlusion",
+                "Darken recesses near buildings, bridges and terrain. Requires ray tracing in Native Metal. Costs GPU time.",
+                |o| &mut o.ray_ao,
+            ),
+            #[cfg(target_os = "macos")]
+            Row::Check(
+                "Ray-Traced Shadows",
+                "Trace contact shadows toward the sun. For a moving sun, enable Dynamic Lighting and choose a cycle under Atmosphere. Requires Native Metal.",
+                |o| &mut o.ray_shadows,
             ),
         ],
     ),
@@ -732,6 +871,10 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
         "Graphics" => {
             let wide = 300.0 + more(700.0) * 0.5;
             let step = LINE + LIST + 20.0;
+            #[cfg(target_vendor = "apple")]
+            if i == 10 {
+                return list(50.0, 90.0, wide);
+            }
             if i == 9 {
                 return check(100.0 + wide, 46.0, wide);
             }
@@ -748,7 +891,10 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
         "Optics" => match i {
             0 | 1 => list(50.0, 64.0 + k * 90.0, 300.0),
             2 => check(50.0, 244.0, 300.0),
-            3..=5 => slider(400.0, 64.0 + (k - 3.0) * 90.0, 300.0),
+            #[cfg(target_os = "macos")]
+            7..=9 => check(50.0, 292.0 + (k - 7.0) * 48.0, 300.0),
+            3 => check(400.0, 64.0, 300.0),
+            4..=5 => slider(400.0, 64.0 + (k - 3.0) * 90.0, 300.0),
             _ => list(400.0, 334.0, 300.0),
         },
         "Atmosphere" => match i {
@@ -1245,6 +1391,25 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
         let (card, driver) = screen::card();
         let scale = screen::ui_scale(opts.ui_scale) * 100.0;
         label(&format!("Current scale {scale:.0}%"), vec2(place(9).1.x, page().y + 34.0));
+        #[cfg(target_vendor = "apple")]
+        let at = {
+            let driver = opts.selected_driver();
+            let pos = vec2(place(9).1.x, page().y + 96.);
+            for (i, line) in driver.description().iter().enumerate() {
+                label(line, pos + vec2(0., LINE * i as f32));
+            }
+            let current = Driver::active();
+            let note = if driver != current {
+                "OK to switch"
+            } else if !Driver::choices().contains(&Driver::Angle) {
+                "ANGLE unavailable"
+            } else {
+                "Active"
+            };
+            label(&format!("{note}  ·  {}", current.name()), pos + vec2(0., 2. * LINE));
+            vec2(page().x + 50., place(7).1.bottom() + 12.)
+        };
+        #[cfg(not(target_vendor = "apple"))]
         let at = vec2(page().x + 158.0, page().y + 108.0);
         label(&format!("Graphics Card Type: {card}"), at);
         label(&format!("Driver Version: {driver}"), at + vec2(0.0, LINE));
@@ -1295,6 +1460,76 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
 mod tests {
     use super::*;
 
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn only_context_changes_request_a_new_view() {
+        Driver::activate(Driver::Metal);
+        let before = Options::read(br#"{"samples":4}"#).unwrap();
+        assert_eq!(before.aa(), 0);
+        let mut next = before.clone();
+        next.metal_samples = 2;
+        next.anisotropy = 16;
+        assert_eq!(next.replacement(&before), None);
+        let saved = Options::read(&serde_json::to_vec(&next).unwrap()).unwrap();
+        assert_eq!((saved.aa(), saved.samples, saved.anisotropy), (2, 4, 16));
+        next.driver = Some(Driver::OpenGl);
+        assert_eq!(next.replacement(&before), Some(Driver::OpenGl));
+        assert_eq!(Driver::active(), Driver::Metal);
+        next.driver = Some(Driver::Metal);
+        assert_eq!(next.replacement(&before), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ray_effects_are_independent_and_opt_in() {
+        let mut legacy = Options::read(br#"{"reflections":false}"#).unwrap();
+        assert!(!legacy.ray_water && !legacy.ray_ao && !legacy.ray_shadows);
+        assert_eq!(legacy.contact_mask(), 0);
+        legacy.ray_shadows = true;
+        assert_eq!(legacy.contact_mask(), 2);
+        legacy.ray_shadows = false;
+        legacy.ray_ao = true;
+        let ao = Options::read(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(ao.contact_mask(), 1);
+        assert!(!ao.ray_water);
+        legacy.ray_shadows = true;
+        legacy.ray_water = true;
+        let read = Options::read(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(read.contact_mask(), 3);
+        assert!(read.ray_water && !read.reflections);
+        let rows = SECTIONS.iter().find(|s| s.0 == "Optics").unwrap().1;
+        assert!(matches!(rows[2], Row::Check("FXAA", ..)));
+        assert!(matches!(rows[6], Row::Choice("Volumetric Lighting", ..)));
+        assert!(matches!(rows[7], Row::Check("Ray-Traced Water", ..)));
+        assert!(matches!(rows[8], Row::Check("Ray-Traced Ambient Occlusion", ..)));
+        assert!(matches!(rows[9], Row::Check("Ray-Traced Shadows", ..)));
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn graphics_driver_round_trips_without_changing_legacy_settings() {
+        let mut o = Options::read(br#"{"samples":2}"#).unwrap();
+        assert_eq!(o.driver, None);
+        let newer = Options::read(br#"{"driver":"future","samples":8}"#).unwrap();
+        assert_eq!((newer.driver, newer.samples), (None, 8));
+        for &d in Driver::choices() {
+            o.driver = Some(d);
+            let loaded = Options::read(&serde_json::to_vec(&o).unwrap()).unwrap();
+            assert_eq!((loaded.samples, loaded.driver), (2, Some(d)));
+        }
+    }
+
+    #[test]
+    fn retina_is_independent_of_legacy_window_size() {
+        let mut o = Options::read(br#"{"window":[1280,900]}"#).unwrap();
+        assert_eq!(o.retina, None);
+        for mode in [Some(false), Some(true), None] {
+            o.retina = mode;
+            let loaded = Options::read(&serde_json::to_vec(&o).unwrap()).unwrap();
+            assert_eq!((loaded.retina, loaded.window), (mode, (1280, 900)));
+        }
+    }
+
     /// Whether there are mods or not, their page has its place among the others, and what stands on it
     /// has room.
     #[test]
@@ -1319,6 +1554,21 @@ mod tests {
     }
 
     #[test]
+    fn legacy_focus_slider_maps_to_one_switch() {
+        assert!(!Options::read(b"{}").unwrap().depth_of_field);
+        for (slider, enabled) in [(0., false), (0.01, true), (0.614, true), (1., true)] {
+            let old = serde_json::json!({"focus_blur": slider, "motion_blur": 0.25});
+            let prefs = Options::read(&serde_json::to_vec(&old).unwrap()).unwrap();
+            assert_eq!(prefs.depth_of_field, enabled);
+            assert_eq!(prefs.motion_blur, 0.25);
+            let saved = serde_json::to_value(prefs).unwrap();
+            assert_eq!(saved["focus_blur"], f32::from(enabled));
+        }
+        let rows = SECTIONS.iter().find(|s| s.0 == "Optics").unwrap().1;
+        assert!(matches!(rows[3], Row::Check("Depth of Field", ..)));
+    }
+
+    #[test]
     fn display_and_atmosphere_round_trip() {
         let mut o = Options::read(b"{}").unwrap();
         assert_eq!((o.ui_scale, o.weather, o.daylight), (0, 0, 0));
@@ -1326,7 +1576,7 @@ mod tests {
         o.mirror_quality = 2;
         o.fxaa = true;
         o.motion_blur = 0.2;
-        o.focus_blur = 0.6;
+        o.depth_of_field = true;
         o.volumetrics = 2;
         o.fog = 0.3;
         o.ui_scale = 250;

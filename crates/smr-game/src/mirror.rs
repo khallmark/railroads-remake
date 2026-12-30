@@ -51,6 +51,7 @@ impl Sight {
         clear_background(back);
         what(view);
         set_default_camera();
+        crate::passes::discard_depth(&self.to);
     }
 }
 

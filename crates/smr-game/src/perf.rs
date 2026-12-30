@@ -225,6 +225,8 @@ mod clock {
 
     pub fn card(_: usize, _: usize, _: impl FnMut(usize, usize, f64)) {
         // SAFETY: render thread.
-        unsafe { macroquad::miniquad::gl::glFinish() };
+        if !smr_game::native_metal() {
+            unsafe { macroquad::miniquad::gl::glFinish() }
+        }
     }
 }

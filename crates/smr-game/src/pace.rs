@@ -41,7 +41,12 @@ pub async fn next_frame() {
     }
     crate::field::drop_letters();
     crate::pointer::show();
+    // Discard gestures the current view (e.g. a menu) didn't consume.
+    #[cfg(target_os = "macos")]
+    macroquad::miniquad::native::macos::take_trackpad();
     macroquad::window::next_frame().await;
+    #[cfg(target_os = "ios")]
+    crate::ipad::next();
     crate::quit::look();
     LEFT.store(away(), Relaxed);
     crate::move_hand();

@@ -17,6 +17,8 @@ pub use gl::GlContext;
 
 #[cfg(target_vendor = "apple")]
 pub use metal::MetalContext;
+#[cfg(target_os = "macos")]
+pub use metal::TriangleScene;
 
 #[derive(Clone, Copy, Debug)]
 pub enum UniformType {
@@ -423,13 +425,13 @@ impl Default for TextureParams {
 pub struct ShaderId(usize);
 
 // Inner hence we can't have private data in enum fields
-#[derive(Clone, Debug, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum TextureIdInner {
     Managed(usize),
     Raw(RawId),
 }
 
-#[derive(Clone, Debug, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TextureId(TextureIdInner);
 
 impl TextureId {
@@ -1044,7 +1046,7 @@ pub enum ShaderSource<'a> {
     Msl { program: &'a str },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Hash, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Hash, Eq, PartialOrd, Ord)]
 pub enum RawId {
     OpenGl(crate::native::gl::GLuint),
     #[cfg(target_vendor = "apple")]
@@ -1098,7 +1100,26 @@ impl ContextInfo {
 }
 
 pub trait RenderingBackend {
+    /// Can fragment shaders on this device trace triangle rays?
+    #[cfg(target_os = "macos")]
+    fn supports_render_rays(&self) -> bool { false }
+
+    /// Build a static Metal acceleration structure between passes. Pairs are
+    /// world-space vertices (float3 first) and u16 or u32 triangle indices.
+    #[cfg(target_os = "macos")]
+    fn triangle_scene(&mut self, _meshes: &[(BufferId, BufferId)]) -> Option<TriangleScene> { None }
+
+    #[cfg(target_os = "macos")]
+    fn bind_triangle_scene(&mut self, _scene: &TriangleScene) {}
+
     fn info(&self) -> ContextInfo;
+
+    /// Synchronous, bottom-up readback of the current Metal drawable.
+    #[cfg(target_vendor = "apple")]
+    fn capture_rgba(&mut self) -> (u32, u32, Vec<u8>) {
+        unimplemented!("Metal drawable required")
+    }
+
     /// For metal context's ShaderSource should contain MSL source string, for GL - glsl.
     ///
     /// If in doubt, _most_ OpenGL contexts support "#version 100" glsl shaders.
@@ -1194,6 +1215,13 @@ pub trait RenderingBackend {
         mipmap_filter: MipmapFilterMode,
     );
     fn texture_set_mag_filter(&mut self, texture: TextureId, filter: FilterMode);
+    /// Set the maximum footprint for a mipmapped, linearly filtered texture.
+    fn texture_set_anisotropy(&mut self, _texture: TextureId, _level: u8) {}
+    /// Metal can resolve both attachments to single-sample textures for post processing.
+    fn supports_sample_count(&self, samples: i32) -> bool { samples == 1 }
+    /// Use transient MSAA color and depth. Start with a full clear and finish
+    /// all draws before switching targets. Only the resolved images persist.
+    fn multisample_pass(&mut self, _pass: RenderPass, _samples: i32) -> bool { false }
     fn texture_set_wrap(&mut self, texture: TextureId, wrap_x: TextureWrap, wrap_y: TextureWrap);
     /// Metal-specific note: if texture was created without `params.generate_mipmaps`
     /// `generate_mipmaps` will do nothing.
@@ -1252,6 +1280,9 @@ pub trait RenderingBackend {
     fn render_pass_depth_attachment(&self, _render_pass: RenderPass) -> Option<TextureId> {
         None
     }
+    /// The just-ended pass only needs its colour. The caller must clear
+    /// depth before reusing this target and must not sample the old depth.
+    fn discard_render_pass_depth(&mut self, _pass: RenderPass) {}
     fn delete_render_pass(&mut self, render_pass: RenderPass);
     fn new_pipeline(
         &mut self,

@@ -162,6 +162,10 @@ pub enum TouchPhase {
 
 /// A trait defining event callbacks.
 pub trait EventHandler {
+    /// Called after the final presentation, with the outgoing context still current.
+    #[cfg(target_vendor = "apple")]
+    fn before_view_replacement(&mut self) {}
+
     /// On most platforms update() and draw() are called each frame, sequentially,
     /// draw right after update.
     /// But on Android (and maybe some other platforms in the future) update might

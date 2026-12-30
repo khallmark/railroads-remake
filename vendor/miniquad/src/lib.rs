@@ -99,8 +99,7 @@ fn set_display(display: native::NativeDisplayData) {
         .set(Mutex::new(display))
         .unwrap_or_else(|_| panic!("NATIVE_DISPLAY already set"));
 }
-/// This for now is Android specific since the process can continue running but the display
-/// is restarted. We support reinitializing the display.
+/// Reinitialize the display when Android restarts it or UIKit replaces its view.
 fn set_or_replace_display(display: native::NativeDisplayData) {
     if let Some(m) = NATIVE_DISPLAY.get() {
         // Replace existing display
@@ -492,11 +491,32 @@ pub enum CursorIcon {
     NWSEResize,
 }
 
+// A new Macroquad window factory requested from inside a frame must wait
+// until the current Stage has finished presenting and returned to its host.
+#[cfg(target_vendor = "apple")]
+type Replacement = (conf::Conf, Box<dyn FnOnce() -> Box<dyn EventHandler>>);
+#[cfg(target_vendor = "apple")]
+thread_local! {
+    static REPLACE: std::cell::RefCell<Option<Replacement>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(target_vendor = "apple")]
+fn replacement() -> Option<Replacement> {
+    REPLACE.with(|pending| pending.take())
+}
+
 /// Start miniquad.
 pub fn start<F>(conf: conf::Conf, f: F)
 where
     F: 'static + FnOnce() -> Box<dyn EventHandler>,
 {
+    #[cfg(target_vendor = "apple")]
+    if NATIVE_DISPLAY.get().is_some() {
+        REPLACE.with(|slot| {
+            assert!(slot.borrow().is_none(), "two view replacements in one frame");
+            slot.replace(Some((conf, Box::new(f))));
+        });
+        return;
+    }
     #[cfg(target_os = "linux")]
     {
         let mut f = Some(f);

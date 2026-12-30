@@ -144,6 +144,20 @@ fn place(site: Vec2, size: Vec2, screen: Vec2, occupied: &[Rect], sites: &[Rect]
     best
 }
 
+/// Pan a name with its ground point. Fade the whole marker before it
+/// touches a control, instead of sliding the name along the control's edge.
+fn anchored(site: Vec2, size: Vec2, screen: Vec2, panels: &[Rect]) -> (Rect, f32) {
+    let rect = Rect::new(site.x - size.x * 0.5, site.y + 8., size.x, size.y);
+    let top = site.y - 3.;
+    let edge = rect.x.min(screen.x - rect.right()).min(top).min(screen.y - rect.bottom());
+    let gap = panels.iter().filter(|p| p.w > 0. && p.h > 0.).fold(edge, |gap, p| {
+        let dx = (p.x - rect.right()).max(rect.x - p.right());
+        let dy = (p.y - rect.bottom()).max(top - p.bottom());
+        gap.min(dx.max(dy))
+    });
+    (rect, (gap / 16.).clamp(0., 1.))
+}
+
 /// The names of the cities, and all about the place pointed at or chosen.
 pub fn names(game: &Game, tex: &mut UiTex, eye: &Eye, pointed: Option<usize>, chosen: Option<usize>, panels: &[Rect]) {
     let city_of = |p: usize| match game.producers[p].owner {
@@ -180,6 +194,7 @@ pub fn names(game: &Game, tex: &mut UiTex, eye: &Eye, pointed: Option<usize>, ch
     for (font, show_details) in [(base, true), (base.min(14.), true), (12., true), (12., false), (10., false), (8., false)] {
         occupied.truncate(panels.len());
         layout.clear();
+        let mut fit = true;
         for &(p, site, about, mission) in &visible {
             let name = &game.producers[p].name;
             let color = if mission.is_some() && about.is_none() { YELLOW } else { WHITE };
@@ -196,11 +211,24 @@ pub fn names(game: &Game, tex: &mut UiTex, eye: &Eye, pointed: Option<usize>, ch
             }
             // Include the shadow and a gutter around the entire block.
             size += vec2(10., 6.);
-            let Some(rect) = place(site, size, screen, &occupied, &sites) else { break };
+            let mut color = color;
+            let rect = if cfg!(target_os = "ios") && rows.is_empty() {
+                let (rect, alpha) = anchored(site, size, screen, &occupied);
+                if alpha <= 0. {
+                    continue;
+                }
+                color.a *= alpha;
+                rect
+            } else if let Some(rect) = place(site, size, screen, &occupied, &sites) {
+                rect
+            } else {
+                fit = false;
+                break;
+            };
             occupied.push(rect);
             layout.push((site, rect, name, font, color, rows));
         }
-        if layout.len() == visible.len() {
+        if fit {
             break;
         }
     }
@@ -208,9 +236,9 @@ pub fn names(game: &Game, tex: &mut UiTex, eye: &Eye, pointed: Option<usize>, ch
     // including when another name or a HUD panel pushed the text aside.
     for &(site, rect, _, _, color, _) in &layout {
         let end = site.clamp(vec2(rect.x, rect.y), vec2(rect.right(), rect.bottom()));
-        draw_line(site.x, site.y, end.x, end.y, 3., Color::new(0., 0., 0., 0.65));
+        draw_line(site.x, site.y, end.x, end.y, 3., Color::new(0., 0., 0., 0.65 * color.a));
         draw_line(site.x, site.y, end.x, end.y, 1., color);
-        draw_circle(site.x, site.y, 3., BLACK);
+        draw_circle(site.x, site.y, 3., Color::new(0., 0., 0., color.a));
         draw_circle(site.x, site.y, 2., color);
     }
     for (_, rect, name, font, color, rows) in layout {
@@ -494,6 +522,32 @@ pub fn pointers(game: &Game, tex: &mut UiTex, eye: &Eye, list: &[Partner], panel
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panning_past_the_toolbar_only_changes_opacity() {
+        let bar = Rect::new(300., 42., 736., 50.);
+        let screen = vec2(1300., 900.);
+        let mut last = 1.;
+        for y in (40..=140).rev() {
+            let site = vec2(520. + y as f32 * 0.5, y as f32);
+            let (name, alpha) = anchored(site, vec2(130., 30.), screen, &[bar]);
+            assert_eq!(vec2(name.x + name.w / 2., name.y - 8.), site);
+            assert!(alpha <= last);
+            if y <= 95 {
+                assert_eq!(alpha, 0.);
+            }
+            if y == 103 {
+                assert_eq!(alpha, 0.5);
+            }
+            if y >= 111 {
+                assert_eq!(alpha, 1.);
+            }
+            last = alpha;
+        }
+        let (near_edge, alpha) = anchored(vec2(12., 260.), vec2(130., 30.), screen, &[]);
+        assert!(near_edge.x < 0.);
+        assert_eq!(alpha, 0.);
+    }
 
     #[test]
     fn names_follow_the_site_in_pixels_even_at_the_bottom() {

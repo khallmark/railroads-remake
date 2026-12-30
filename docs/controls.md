@@ -25,6 +25,28 @@ Existing editor files keep their saved layout. Older game files open with Origin
 
 The following tables use the **Left-Handed** layout.
 
+## Apple trackpads
+
+Move one finger to point. Click to select or click and drag the map to pan in Look mode.
+Slide two fingers horizontally to rotate and vertically to pitch. Diagonals blend the two,
+with a 10° zone on either side of each axis for a straight turn or tilt. Pinch to zoom at
+the pointer. A regular mouse wheel still zooms on Mac.
+
+## Frame pacing
+
+Click or tap the FPS readout, press Shift+F11 (Cmd+Shift+D on Mac), or launch with
+`--fps` to see the graph. Use the same control to collapse it. F11 cycles the debug views.
+
+The main number counts frames over the last second. The detail row summarizes up to ten
+seconds. **1% low** is 1,000 divided by the mean duration in milliseconds of the slowest
+1% of frames, rounded up to a whole frame count. **P99** is the 99th percentile interval.
+**Max** and **>12 ms** show the worst interval and how many intervals exceeded 12 ms.
+The three-second graph preserves the tallest spike in each column. Tall spikes clip at
+the top, so check Max for their duration. 120 FPS allows 8.33 ms per frame.
+
+**Presented** uses the physical iPad's Metal display timestamps. **Game loop** measures
+time between game frames and can differ from the display's refresh rate.
+
 ## Building and looking around
 
 | Key | Action |

@@ -22,7 +22,7 @@ mod consts {
 }
 
 pub struct AudioContext {
-    pub(crate) mixer_ctrl: crate::mixer::MixerControl,
+    pub(crate) mixer_ctrl: std::rc::Rc<crate::mixer::MixerControl>,
 }
 
 unsafe extern "C" fn saudio_coreaudio_callback(
@@ -45,9 +45,17 @@ impl AudioContext {
     pub fn new() -> AudioContext {
         if crate::voice::disabled() {
             return AudioContext {
-                mixer_ctrl: crate::mixer::MixerControl::disabled(),
+                mixer_ctrl: crate::mixer::MixerControl::disabled().into(),
             };
         }
+        // The audio queue belongs to the app and survives a new rendering context.
+        thread_local! {
+            static OUTPUT: std::rc::Rc<crate::mixer::MixerControl> = AudioContext::open().into();
+        }
+        AudioContext { mixer_ctrl: OUTPUT.with(Clone::clone) }
+    }
+
+    fn open() -> crate::mixer::MixerControl {
         use crate::mixer::{self, Mixer};
 
         let (mixer_builder, mixer_ctrl) = Mixer::new();
@@ -99,7 +107,7 @@ impl AudioContext {
             assert!(res == 0);
         }
 
-        AudioContext { mixer_ctrl }
+        mixer_ctrl
     }
 }
 

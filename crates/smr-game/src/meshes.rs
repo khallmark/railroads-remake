@@ -215,7 +215,7 @@ struct Part {
     /// Which part of the model it is.
     of: usize,
     /// Its texture and its maps, as the card knows them and to keep them.
-    pictures: [u32; 5],
+    pictures: [crate::direct::Picture; 5],
     _texture: Texture2D,
     _maps: Maps,
     /// How its picture lies, if not as it was drawn.
@@ -237,7 +237,7 @@ fn bytes(c: [f32; 4]) -> [u8; 4] {
 }
 
 /// What a texture and its maps are to the card.
-fn pictures_of(texture: &Texture2D, maps: &Maps) -> [u32; 5] {
+fn pictures_of(texture: &Texture2D, maps: &Maps) -> [crate::direct::Picture; 5] {
     [texture, &maps[0], &maps[1], &maps[2], &maps[3]].map(picture)
 }
 
@@ -249,7 +249,7 @@ pub struct Laid(Vec<LaidPart>);
 struct LaidPart {
     vertices: Vec<Vtx>,
     triangles: Vec<u32>,
-    pictures: [u32; 5],
+    pictures: [crate::direct::Picture; 5],
     texture: Texture2D,
     maps: Maps,
     surface: Surface,
@@ -284,6 +284,12 @@ impl Laid {
 }
 
 impl GpuModel {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn bridge_meshes(&self) -> impl Iterator<Item = &Mesh> {
+        // Only called for Laid models, already baked into world space.
+        self.parts.iter().filter(|p| !p.surface.sheer && !p.held).map(|p| &p.mesh)
+    }
+
     pub fn new(min: Vec3, max: Vec3) -> Self {
         Self { parts: Vec::new(), min, max, posed: false }
     }
@@ -454,6 +460,15 @@ struct Numbers {
     clear: f32,
 }
 
+// The Metal shader reads these rows as a packed array of floats.
+#[cfg(target_vendor = "apple")]
+const _: () = {
+    assert!(std::mem::offset_of!(Numbers, cam) == 38 * size_of::<f32>());
+    assert!(std::mem::offset_of!(Numbers, lamp) == 55 * size_of::<f32>());
+    assert!(std::mem::offset_of!(Numbers, shadow_matrix) == 57 * size_of::<f32>());
+    assert!(std::mem::offset_of!(Numbers, clear) == 79 * size_of::<f32>());
+};
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct PosedNumbers {
@@ -461,10 +476,16 @@ struct PosedNumbers {
     bones: [[f32; 4]; BONES * 3],
 }
 
+// The Metal shader reads these rows as a packed array of floats.
+#[cfg(target_vendor = "apple")]
+const _: () = {
+    assert!(std::mem::offset_of!(PosedNumbers, bones) == 80 * size_of::<f32>());
+};
+
 /// The shader for still models and the one for posed ones.
 #[derive(Clone)]
 pub struct Program {
-    lines: [Line; 2],
+    lines: [[Line; 6]; 2],
     adds: bool,
 }
 
@@ -481,7 +502,7 @@ impl Program {
         ]
         .concat();
         let over = if adds { mq::BlendFactor::One } else { mq::BlendFactor::OneMinusValue(mq::BlendValue::SourceAlpha) };
-        let one = |posed: bool| -> Result<Line> {
+        let one = |posed: bool| -> Result<[Line; 6]> {
             let vs = [crate::light::VS_HEAD, if posed { "#define POSED\n" } else { "" }, GLSL_PACKED, VS].concat();
             let mut uniforms = vec![
                 mq::UniformDesc::new("Model", mq::UniformType::Mat4),
@@ -508,7 +529,24 @@ impl Program {
                 attributes.push(mq::VertexAttribute::with_buffer("bones", mq::VertexFormat::Byte4, 1));
                 attributes.push(mq::VertexAttribute::with_buffer("weights", mq::VertexFormat::Float4, 1));
             }
-            Line::new(
+            // Depth writes and blending are immutable pipeline state on Metal.
+            // Pair each blend mode with a depth-writing and a transparent pass.
+            let regular = mq::PipelineParams {
+                depth_test: mq::Comparison::LessOrEqual,
+                depth_write: !adds,
+                cull_face: mq::CullFace::Back,
+                color_blend: Some(mq::BlendState::new(mq::Equation::Add, mq::BlendFactor::Value(mq::BlendValue::SourceAlpha), over)),
+                alpha_blend: Some(mq::BlendState::new(mq::Equation::Add, mq::BlendFactor::One, over)),
+                ..Default::default()
+            };
+            let additive = |src| mq::PipelineParams {
+                color_blend: Some(mq::BlendState::new(mq::Equation::Add, src, mq::BlendFactor::One)),
+                alpha_blend: Some(mq::BlendState::new(mq::Equation::Add, mq::BlendFactor::Zero, mq::BlendFactor::One)),
+                ..regular
+            };
+            let modes = [regular, additive(mq::BlendFactor::Value(mq::BlendValue::SourceAlpha)), additive(mq::BlendFactor::One)];
+            let params = std::array::from_fn(|i| mq::PipelineParams { depth_write: i % 2 == 0 && !adds, ..modes[i / 2] });
+            Line::all(
                 &vs,
                 &fs,
                 &Takes {
@@ -517,30 +555,11 @@ impl Program {
                     vertex: &attributes,
                     copies: &[],
                 },
-                mq::PipelineParams {
-                    depth_test: mq::Comparison::LessOrEqual,
-                    depth_write: !adds,
-                    cull_face: mq::CullFace::Back,
-                    color_blend: Some(mq::BlendState::new(mq::Equation::Add, mq::BlendFactor::Value(mq::BlendValue::SourceAlpha), over)),
-                    alpha_blend: Some(mq::BlendState::new(mq::Equation::Add, mq::BlendFactor::One, over)),
-                    ..Default::default()
-                },
+                params,
             )
         };
         Ok(Self { lines: [one(false)?, one(true)?], adds })
     }
-}
-
-/// How the colours of a part mix with what is there: miniquad sets that with a pipeline alone, and
-/// would not know of the change.
-fn mix(adds: Option<Adds>) {
-    use mq::gl::*;
-    let (from, to, alpha) = match adds {
-        None => (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, (GL_ONE, GL_ONE_MINUS_SRC_ALPHA)),
-        Some(Adds::ByAlpha) => (GL_SRC_ALPHA, GL_ONE, (GL_ZERO, GL_ONE)),
-        Some(Adds::Whole) => (GL_ONE, GL_ONE, (GL_ZERO, GL_ONE)),
-    };
-    unsafe { glBlendFuncSeparate(from, to, alpha.0, alpha.1) };
 }
 
 /// What lights the models drawn with a [`Shade`].
@@ -649,22 +668,20 @@ impl Shade {
         n.projection = unsafe { get_internal_gl() }.quad_gl.get_projection_matrix().to_cols_array();
         let (cube, shadow, env) = (picture(&self.cube), picture(&self.shadow.borrow()), self.env.as_ref().map(picture));
         direct::draw(|pen| {
-            let (mut writes, mut adds) = (true, None);
             for (d, p) in order {
                 let held = d.pose.and_then(|q| q.0.get(p.of));
                 let bones = held.filter(|_| p.held);
                 n.model = held.filter(|_| !p.held).map_or(d.at, |h| d.at * h.first()).to_cols_array();
                 n.hilight = if lit { d.hilight.to_array() } else { [0.0; 3] };
                 n.paint = d.paint.to_array();
-                pen.line(&self.program.lines[usize::from(bones.is_some())]);
-                if writes != hides(&p.surface) {
-                    writes = !writes;
-                    unsafe { mq::gl::glDepthMask(writes as u8) };
-                }
-                if adds != p.surface.adds && !self.program.adds {
-                    adds = p.surface.adds;
-                    mix(adds);
-                }
+                let mode = match p.surface.adds {
+                    _ if self.program.adds => 0,
+                    None => 0,
+                    Some(Adds::ByAlpha) => 1,
+                    Some(Adds::Whole) => 2,
+                };
+                let pass = 2 * mode + usize::from(!hides(&p.surface));
+                pen.line(&self.program.lines[usize::from(bones.is_some())][pass]);
                 // all of track has one shader and is drawn from an alpha of 10 up
                 let track = self.light == Light::Track;
                 n.cut = if track { 9.5 / 255.0 } else { p.surface.cut.unwrap_or(-1.0) };
@@ -690,12 +707,6 @@ impl Shade {
                     None => pen.numbers(&n),
                 }
                 pen.draw(&p.mesh, 1);
-            }
-            if !writes {
-                unsafe { mq::gl::glDepthMask(1) };
-            }
-            if adds.is_some() {
-                mix(None);
             }
         });
     }

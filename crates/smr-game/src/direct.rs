@@ -11,6 +11,9 @@ use macroquad::texture::Texture2D;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+#[cfg(not(target_vendor = "apple"))]
+pub type Picture = u32;
+
 /// The first of our picture units, and the most pictures a shader takes.
 const UNIT: u32 = 16;
 const PICTURES: usize = 12;
@@ -80,6 +83,7 @@ impl Line {
         Ok(pipelines.map(|pipeline| Self { pipeline, program: program.clone() }))
     }
 
+    #[cfg(not(target_vendor = "apple"))]
     pub fn new(vertex: &str, fragment: &str, takes: &Takes, params: mq::PipelineParams) -> Result<Self> {
         Ok(Self::all(vertex, fragment, takes, [params])?.into_iter().next().expect("one"))
     }
@@ -326,8 +330,13 @@ impl Pen<'_> {
 
     /// The pictures of the shader. Those after the first `needed` are not looked at now: it is
     /// enough that there is one.
+    #[cfg(not(target_vendor = "apple"))]
     pub fn pictures(&mut self, all: &[u32], needed: usize) {
-        for (k, (old, &new)) in self.pictures.iter_mut().zip(all).enumerate() {
+        self.bind_pictures(all.iter().copied(), needed);
+    }
+
+    pub fn bind_pictures(&mut self, all: impl Iterator<Item = u32>, needed: usize) {
+        for (k, (old, new)) in self.pictures.iter_mut().zip(all).enumerate() {
             if *old != new && (k < needed || *old == 0) {
                 *old = new;
                 // SAFETY: a texture that lives.

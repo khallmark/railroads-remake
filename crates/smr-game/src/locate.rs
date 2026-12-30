@@ -152,7 +152,28 @@ pub fn version(dir: &Path) -> &'static str {
     }
 }
 
+#[cfg(target_os = "ios")]
+pub fn ipad_data() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").expect("iPad application sandbox")).join("Documents").join(MAC_DATA)
+}
+
+#[cfg(target_os = "ios")]
+pub fn valid_import(path: &Path) -> bool {
+    check(path).is_ok()
+}
+
 fn look() -> Result<PathBuf, Lost> {
+    #[cfg(target_os = "ios")]
+    {
+        let dir = ipad_data();
+        return check(&dir).map(|()| dir.clone()).map_err(|fault| Lost { told: true, tried: Some((dir, fault)) });
+    }
+    #[cfg(not(target_os = "ios"))]
+    desktop_look()
+}
+
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+fn desktop_look() -> Result<PathBuf, Lost> {
     let args: Vec<_> = std::env::args_os().collect();
     let asked = args.iter().position(|a| a == "--game-dir").map(|i| args.get(i + 1).cloned().unwrap_or_default());
     let named = asked.or_else(|| std::env::var_os("SMR_GAME_DIR").filter(|d| !d.is_empty()));

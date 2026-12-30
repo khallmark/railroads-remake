@@ -3,7 +3,6 @@
 use super::gl;
 use std::ffi::{c_char, c_void, CString};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 type Handle = *mut c_void;
@@ -14,43 +13,42 @@ extern "C" {
     fn dlerror() -> *const c_char;
 }
 
-/// Super carries its own ANGLE pair. Only look inside the running app, never in
-/// the working directory or another application. An empty override selects OpenGL.
-pub(super) fn directory() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("SMR_ANGLE_DIR") {
-        return (!dir.is_empty()).then(|| PathBuf::from(dir));
+fn library(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let framework = dir.join(format!("{name}.framework")).join(name);
+    if cfg!(target_os = "ios") || framework.is_file() {
+        framework
+    } else {
+        dir.join(format!("{name}.dylib"))
     }
-    bundled_directory(&std::env::current_exe().ok()?)
 }
 
-fn bundled_directory(exe: &Path) -> Option<PathBuf> {
-    if !exe.ends_with("Contents/MacOS/Railroads-RE-Super") {
-        return None;
-    }
-    let dir = exe.parent()?.parent()?.join("Frameworks");
-    (dir.join("libEGL.dylib").is_file() && dir.join("libGLESv2.dylib").is_file())
-        .then_some(dir)
-}
-
-#[test]
-fn only_super_uses_its_complete_angle_pair() {
-    let root = std::env::temp_dir().join(format!("super-{}.app", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
-    let frameworks = root.join("Contents/Frameworks");
-    std::fs::create_dir_all(&frameworks).unwrap();
-    let exe = root.join("Contents/MacOS/Railroads-RE-Super");
-    assert_eq!(bundled_directory(&exe), None);
-    std::fs::write(frameworks.join("libEGL.dylib"), []).unwrap();
-    assert_eq!(bundled_directory(&exe), None);
-    std::fs::write(frameworks.join("libGLESv2.dylib"), []).unwrap();
-    assert_eq!(bundled_directory(&exe), Some(frameworks));
-    assert_eq!(bundled_directory(&exe.with_file_name("Railroads-RE-Extended")), None);
-    std::fs::remove_dir_all(root).unwrap();
+/// Only the signed bundle or an explicit developer override can supply code.
+pub fn directory() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    #[cfg(target_os = "macos")]
+    let dir = if let Some(path) = std::env::var_os("SMR_ANGLE_DIR") {
+        std::path::PathBuf::from(path)
+    } else {
+        let contents = dir.parent()?;
+        if !contents.ends_with("Contents") || !dir.ends_with("MacOS") {
+            return None;
+        }
+        contents.join("Frameworks")
+    };
+    #[cfg(target_os = "ios")]
+    let dir = dir.join("Frameworks");
+    (dir.is_absolute() && ["libEGL", "libGLESv2"].iter().all(|name| library(&dir, name).is_file())).then_some(dir)
 }
 
 pub struct Surface {
     display: Handle,
     surface: Handle,
+    context: Handle,
+    current: unsafe extern "C" fn(Handle, Handle, Handle, Handle) -> u32,
+    destroy_surface: unsafe extern "C" fn(Handle, Handle) -> u32,
+    destroy_context: unsafe extern "C" fn(Handle, Handle) -> u32,
+    terminate: unsafe extern "C" fn(Handle) -> u32,
     swap: unsafe extern "C" fn(Handle, Handle) -> u32,
 }
 
@@ -59,15 +57,15 @@ impl Surface {
         // Keep the libraries loaded for the lifetime of the GL dispatch table.
         assert!(dir.is_absolute(), "SMR_ANGLE_DIR must be an absolute path");
         let open = |name: &str| {
-            let path = CString::new(dir.join(name).as_os_str().as_bytes()).unwrap();
+            let path = CString::new(library(dir, name).as_os_str().as_bytes()).unwrap();
             let handle = dlopen(path.as_ptr(), 2 | 4); // RTLD_NOW | RTLD_LOCAL
             if handle.is_null() {
                 panic!("Cannot load {:?}: {:?}", path, std::ffi::CStr::from_ptr(dlerror()));
             }
             handle
         };
-        let gles = open("libGLESv2.dylib");
-        let egl = open("libEGL.dylib");
+        let gles = open("libGLESv2");
+        let egl = open("libEGL");
         macro_rules! function {
             ($name:literal, $signature:ty) => {{
                 let p = dlsym(egl, concat!($name, "\0").as_ptr().cast());
@@ -178,10 +176,26 @@ impl Surface {
         let renderer = gl::glGetString(0x1f01);
         assert!(!renderer.is_null(), "Missing ANGLE renderer");
         eprintln!("Metal renderer: {:?}", std::ffi::CStr::from_ptr(renderer.cast()));
-        Self { display, surface, swap }
+        Self {
+            display, surface, context: ctx, swap, current,
+            destroy_surface: function!("eglDestroySurface", unsafe extern "C" fn(Handle, Handle) -> u32),
+            destroy_context: function!("eglDestroyContext", unsafe extern "C" fn(Handle, Handle) -> u32),
+            terminate: function!("eglTerminate", unsafe extern "C" fn(Handle) -> u32),
+        }
     }
 
     pub unsafe fn present(&self) {
         assert_ne!((self.swap)(self.display, self.surface), 0, "Metal presentation failed");
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            (self.current)(self.display, null_mut(), null_mut(), null_mut());
+            (self.destroy_surface)(self.display, self.surface);
+            (self.destroy_context)(self.display, self.context);
+            (self.terminate)(self.display);
+        }
     }
 }

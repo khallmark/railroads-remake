@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-exclude = ["vendor/miniquad", "vendor/quad-snd"]
+exclude = ["vendor/macroquad", "vendor/miniquad", "vendor/quad-snd"]
 members = ["crates/smr-data", "crates/smr-nif", "crates/smr-assets", "crates/smr-map", "crates/smr-animation", "crates/smr-sim", "crates/smr-game"]
 
 [workspace.package]
@@ -20,7 +20,9 @@ sha2 = "0.10"
 # and no audio device opened in headless runs
 # miniquad 0.4.11 that deletes a texture once and does not hold its number after that, keeps
 # the graphics library of Linux loaded to the end of the program, and supports hidden offscreen windows
+# macroquad 0.4.16 detaches the old context before releasing its own UI and texture guards
 [patch.crates-io]
+macroquad = { path = "vendor/macroquad" }
 quad-snd = { path = "vendor/quad-snd" }
 miniquad = { path = "vendor/miniquad" }
 

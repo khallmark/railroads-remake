@@ -44,8 +44,8 @@ pub(crate) fn upload(width: usize, height: usize, rgba: &[u8], repeat: bool, mip
 pub(crate) fn upload_levels(levels: &[dds::Rgba], repeat: bool) -> Texture2D {
     use miniquad::gl::*;
     let first = &levels[0];
-    let t = upload(first.width, first.height, &first.pixels, repeat, levels.len() == 1);
-    if levels.len() == 1 {
+    let t = upload(first.width, first.height, &first.pixels, repeat, levels.len() == 1 || crate::native_metal());
+    if levels.len() == 1 || crate::native_metal() {
         return t;
     }
     // miniquad takes no smaller versions right
@@ -112,16 +112,36 @@ pub(crate) fn upload_dds(bytes: &[u8], repeat: bool) -> Result<Texture2D> {
     Ok(t)
 }
 
+thread_local! {
+    static READS: RefCell<std::cell::OnceCell<bool>> = const { RefCell::new(std::cell::OnceCell::new()) };
+    static MAX: RefCell<std::cell::OnceCell<i32>> = const { RefCell::new(std::cell::OnceCell::new()) };
+}
+
+#[cfg(target_vendor = "apple")]
+pub fn reset_context() {
+    PICTURES.take();
+    ANISOTROPY.set(1);
+    READS.take();
+    MAX.take();
+    crate::direct::reset_context();
+}
+
 /// Does the card read pictures packed as in DDS files?
 fn reads_packed() -> bool {
+    if crate::native_metal() {
+        return false;
+    }
     use miniquad::gl::*;
     // SAFETY: render thread; the names are the driver's own, which stay
-    thread_local!(static READS: bool = unsafe {
-        let mut n = 0;
-        glGetIntegerv(GL_NUM_EXTENSIONS, &mut n);
-        (0..n as u32).map(|k| glGetStringi(GL_EXTENSIONS, k)).any(|name| !name.is_null() && std::ffi::CStr::from_ptr(name.cast()) == c"GL_EXT_texture_compression_s3tc")
-    });
-    READS.with(|r| *r)
+    READS.with_borrow(|r| {
+        *r.get_or_init(|| unsafe {
+            let mut n = 0;
+            glGetIntegerv(GL_NUM_EXTENSIONS, &mut n);
+            (0..n as u32)
+                .map(|k| glGetStringi(GL_EXTENSIONS, k))
+                .any(|name| !name.is_null() && std::ffi::CStr::from_ptr(name.cast()) == c"GL_EXT_texture_compression_s3tc")
+        })
+    })
 }
 
 /// Do `what` with the texture bound, then bind again what was before.
@@ -157,27 +177,42 @@ fn begin_at(t: &Texture2D, level: i32) {
 pub fn anisotropy_levels() -> &'static [u8] {
     use miniquad::gl::*;
     const LEVELS: &[u8] = &[1, 2, 4, 8, 16];
+    if crate::native_metal() {
+        return LEVELS;
+    }
     // SAFETY: called on the render thread with the OpenGL context current.
-    thread_local!(static MAX: i32 = unsafe {
-        let (mut n, mut limit) = (0,1);
-        glGetIntegerv(GL_NUM_EXTENSIONS, &mut n);
-        for k in 0..n {
-            let name = glGetStringi(GL_EXTENSIONS, k as u32);
-            if !name.is_null() && matches!(std::ffi::CStr::from_ptr(name.cast()).to_bytes(),
-                b"GL_EXT_texture_filter_anisotropic" | b"GL_ARB_texture_filter_anisotropic") {
-                glGetIntegerv(0x84FF, &mut limit); // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
-                break;
+    let max = MAX.with_borrow(|m| {
+        *m.get_or_init(|| unsafe {
+            let (mut n, mut limit) = (0, 1);
+            glGetIntegerv(GL_NUM_EXTENSIONS, &mut n);
+            for k in 0..n {
+                let name = glGetStringi(GL_EXTENSIONS, k as u32);
+                if !name.is_null()
+                    && matches!(
+                        std::ffi::CStr::from_ptr(name.cast()).to_bytes(),
+                        b"GL_EXT_texture_filter_anisotropic" | b"GL_ARB_texture_filter_anisotropic"
+                    )
+                {
+                    glGetIntegerv(0x84FF, &mut limit); // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+                    break;
+                }
             }
-        }
-        limit.max(1)
+            limit.max(1)
+        })
     });
-    &LEVELS[..LEVELS.partition_point(|&x| i32::from(x) <= MAX.with(|m| *m))]
+    &LEVELS[..LEVELS.partition_point(|&x| i32::from(x) <= max)]
 }
 
 thread_local!(static ANISOTROPY: std::cell::Cell<u8> = const { std::cell::Cell::new(1) });
 
 fn filter(t: &Texture2D, level: u8) {
     use miniquad::gl::*;
+    if crate::native_metal() {
+        let id = t.raw_miniquad_id();
+        // SAFETY: mipmapped scene texture on the rendering thread.
+        unsafe { get_internal_gl() }.quad_context.texture_set_anisotropy(id, level);
+        return;
+    }
     // SAFETY: extension checked before enabling or resetting this parameter.
     with_bound(t, || unsafe { glTexParameterf(GL_TEXTURE_2D, 0x84FE, level as f32) });
 }
@@ -515,7 +550,7 @@ struct Batch {
     meshes: Vec<Still>,
     /// The six textures (the first one in the unused slots), then the normal maps of the best
     /// shader, two to a texture.
-    images: Vec<u32>,
+    images: Vec<crate::direct::Picture>,
 }
 
 impl Batch {
@@ -539,7 +574,7 @@ fn pipeline(vertex: &str, fragment: &str, params: PipelineParams, images: &[&str
 struct Ground {
     line: Line,
     uniforms: GroundUniforms,
-    tint: u32,
+    tint: crate::direct::Picture,
     /// Stands in for the shadows where there are none.
     unshaded: Texture2D,
 }
@@ -558,10 +593,20 @@ struct GroundUniforms {
     modes_a: [f32; 4],
     modes_b: [f32; 2],
     slots: f32,
+    haze: [f32; 2],
 }
 
+// The Metal shader reads these rows as a packed array of floats.
+#[cfg(target_vendor = "apple")]
+const _: () = {
+    assert!(std::mem::offset_of!(GroundUniforms, cam) == 32 * size_of::<f32>());
+    assert!(std::mem::offset_of!(GroundUniforms, scale) == 38 * size_of::<f32>());
+    assert!(std::mem::offset_of!(GroundUniforms, slots) == 51 * size_of::<f32>());
+    assert!(std::mem::offset_of!(GroundUniforms, haze) == 52 * size_of::<f32>());
+};
+
 impl Ground {
-    fn new(vertex: &str, fragment: &str, bumps: bool, tint: &Texture2D, [shallow, deep]: [Vec3; 2]) -> Result<Self> {
+    fn new(vertex: &str, fragment: &str, bumps: bool, tint: &Texture2D, [shallow, deep]: [Vec3; 2], haze: [f32; 2]) -> Result<Self> {
         use UniformType as T;
         let mut images = vec!["S0", "S1", "S2", "S3", "S4", "S5"];
         images.extend(["N01", "N23", "N45"].iter().filter(|_| bumps));
@@ -577,6 +622,7 @@ impl Ground {
             ("modes_a", T::Float4),
             ("modes_b", T::Float2),
             ("slots", T::Float1),
+            ("haze", T::Float2),
         ];
         let line = pipeline(vertex, fragment, solid(), &images, &uniforms)?;
         let uniforms = GroundUniforms {
@@ -590,6 +636,7 @@ impl Ground {
             modes_a: [0.0; 4],
             modes_b: [0.0; 2],
             slots: 0.0,
+            haze,
         };
         Ok(Self { line, uniforms, tint: picture(tint), unshaded: Texture2D::from_rgba8(1, 1, &[255, 255, 255, 0]) })
     }
@@ -606,14 +653,42 @@ struct WaterUniforms {
     frame: f32,
     drift: [f32; 2],
     plain: f32,
+    haze: [f32; 2],
+}
+
+// The Metal shader reads these rows as a packed array of floats.
+#[cfg(target_vendor = "apple")]
+const _: () = {
+    assert!(std::mem::offset_of!(WaterUniforms, cam) == 48 * size_of::<f32>());
+    assert!(std::mem::offset_of!(WaterUniforms, plain) == 54 * size_of::<f32>());
+    assert!(std::mem::offset_of!(WaterUniforms, haze) == 55 * size_of::<f32>());
+};
+
+struct WaterTile {
+    mesh: Still,
+    #[cfg(target_vendor = "apple")]
+    patches: Vec<[Vec4; 2]>,
+}
+
+#[cfg(target_os = "macos")]
+struct WaterRays {
+    track: Option<u64>,
+    ready: bool,
+    // Remember failure too, so a low-memory or unsupported Mac doesn't retry every frame.
+    scene: Option<mq::TriangleScene>,
+    line: Option<Line>,
 }
 
 /// The water's surface.
 struct Water {
     line: Line,
+    #[cfg(target_os = "macos")]
+    rays: Option<WaterRays>,
     uniforms: WaterUniforms,
     /// Of each tile of the terrain; none where it is dry.
-    tiles: Vec<Option<Still>>,
+    tiles: Vec<Option<WaterTile>>,
+    #[cfg(target_vendor = "apple")]
+    slope: f32,
     /// Its normal map animation.
     frames: Vec<Texture2D>,
     sky: Texture2D,
@@ -634,11 +709,28 @@ impl Water {
             ("frame", T::Float1),
             ("drift", T::Float2),
             ("plain", T::Float1),
+            ("haze", T::Float2),
         ];
         // the simple water lets the ground through
         let blend = BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::OneMinusValue(BlendValue::SourceAlpha));
         let side = crate::light::SIDE;
+        #[cfg(target_vendor = "apple")]
+        let mut slope = 0.0f32;
+        let frames = (1..=32)
+            .map(|k| {
+                let path = dir.join(format!("water_{k:03}.dds"));
+                #[cfg(target_vendor = "apple")]
+                if crate::native_metal() {
+                    let image = dds::decode(&std::fs::read(&path).with_context(|| path.display().to_string())?)?;
+                    slope = slope.max(wave_slope(&image));
+                    return Ok(upload(image.width, image.height, &image.pixels, true, true));
+                }
+                load_dds(&path, true)
+            })
+            .collect::<Result<_>>()?;
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            rays: None,
             line: pipeline(
                 WATER_VS,
                 fragment,
@@ -654,9 +746,12 @@ impl Water {
                 frame: 0.0,
                 drift: [0.0; 2],
                 plain: 0.0,
+                haze: world.haze_bounds(),
             },
-            tiles: (0..tiles_per_side(world.grid).pow(2)).map(|t| water_mesh(world, t).map(|m| Still::new(&m, 0.0))).collect(),
-            frames: (1..=32).map(|k| load_dds(&dir.join(format!("water_{k:03}.dds")), true)).collect::<Result<_>>()?,
+            tiles: (0..tiles_per_side(world.grid).pow(2)).map(|t| water_mesh(world, t)).collect(),
+            #[cfg(target_vendor = "apple")]
+            slope,
+            frames,
             sky: upload(side, side, &crate::light::octahedral(&dir.join("water_env_5.dds"))?, false, false),
             plain: load_dds(&dir.join("SimpleWater.dds"), true)?,
             clouds: None,
@@ -690,7 +785,13 @@ impl Waves {
         );
         let uniforms = [("Projection", UniformType::Mat4), ("time", UniformType::Float1)];
         Ok(Self {
-            line: pipeline(WAVE_VS, fragment, PipelineParams { color_blend: Some(blend), ..solid() }, &["Foam"], &uniforms)?,
+            line: pipeline(
+                WAVE_VS,
+                fragment,
+                PipelineParams { color_blend: Some(blend), depth_write: false, ..solid() },
+                &["Foam"],
+                &uniforms,
+            )?,
             meshes: wave_meshes(world, small).iter().map(|m| Still::new(m, 1000.0)).collect(),
             foam: load_dds(&dir.join("WaveCombined.dds"), true)?,
         })
@@ -717,7 +818,16 @@ impl<T> Retired<T> {
     }
 }
 
+#[cfg(target_os = "macos")]
+struct ContactScene {
+    key: (u64, Option<u32>),
+    scene: Option<mq::TriangleScene>,
+    ready: bool,
+}
+
 pub struct Terrain3d {
+    #[cfg(target_os = "macos")]
+    contacts: Option<ContactScene>,
     /// `TerrainShaderLevel` (Options: Shader Quality): 0 plain ground and water, 1 no bumps on
     /// the ground and only the large waves, 2 everything.
     quality: u8,
@@ -726,7 +836,7 @@ pub struct Terrain3d {
     /// The same of larger squares, to be seen from far out; empty until they are wanted.
     far: Vec<Vec<Batch>>,
     /// Tiles no longer shown.
-    replaced: Retired<(Vec<Batch>, Option<Still>)>,
+    replaced: Retired<(Vec<Batch>, Option<WaterTile>)>,
     mats: Vec<u8>,
     weights: terrain_mat::Weights,
     by_name: HashMap<String, Texture2D>,
@@ -771,11 +881,11 @@ impl Terrain3d {
             tint.extend(cube.chunks(side * 4).nth(r).map_or_else(|| vec![0; side * 4], <[u8]>::to_vec));
         }
         let tint = upload(world.grid + side, world.grid, &tint, false, false);
-        let [start, end] = world.haze_bounds();
         let level = format!(
             "#define QUALITY {quality}\n
+            uniform vec2 haze;
             vec3 landscape(vec3 rgb, vec2 p) {{
-                vec2 f = smoothstep(vec2({start:.3}), vec2({end:.3}), abs(p));
+                vec2 f = smoothstep(vec2(haze.x), vec2(haze.y), abs(p));
                 return mix(rgb, vec3({:.8}, {:.8}, {:.8}), 1.0 - (1.0-f.x)*(1.0-f.y));
             }}
         ",
@@ -787,6 +897,8 @@ impl Terrain3d {
         let water_dir = Folder::new(install, "Assets/Terrain/Water");
         let colors = world.water_colors.map(|c| Vec3::from(c.map(|v| v as f32 / 255.0)));
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            contacts: None,
             quality,
             tiles,
             far: Vec::new(),
@@ -795,7 +907,14 @@ impl Terrain3d {
             weights,
             by_name,
             tex_dir,
-            ground: Ground::new(&sized(TERRAIN_VS, world.grid, side), &shader(&sized(TERRAIN_FS, world.grid, side)), bumps, &tint, colors)?,
+            ground: Ground::new(
+                &sized(TERRAIN_VS, world.grid, side),
+                &shader(&sized(TERRAIN_FS, world.grid, side)),
+                bumps,
+                &tint,
+                colors,
+                world.haze_bounds(),
+            )?,
             water: Water::new(world, &water_dir, &shader(WATER_FS))?,
             waves: if quality > 0 { Some(Waves::new(world, &water_dir, &shader(WAVE_FS), quality > 1)?) } else { None },
             hide: pipeline(TERRAIN_VS, &shader(HIDE_FS), solid(), &[], &[("Projection", UniformType::Mat4)])?,
@@ -810,8 +929,14 @@ impl Terrain3d {
 
     /// The camera may go far out: have the ground for it.
     pub fn from_far(&mut self, world: &World) -> Result<()> {
-        if self.far.is_empty() {
-            let all: Vec<usize> = (0..self.tiles.len()).collect();
+        self.extend_far(world, usize::MAX)
+    }
+
+    /// After a zoom setting change, keep drawing full detail until every
+    /// low-detail tile exists. A partially built map must never be shown.
+    pub fn extend_far(&mut self, world: &World, limit: usize) -> Result<()> {
+        if self.far.len() < self.tiles.len() {
+            let all: Vec<usize> = (self.far.len()..self.tiles.len()).take(limit).collect();
             for data in tile_meshes(world, &self.weights, &all, crate::far::STEP) {
                 self.far.push(build_tile(data, &mut self.by_name, &self.tex_dir, self.quality > 1)?);
             }
@@ -821,12 +946,22 @@ impl Terrain3d {
 
     /// The tiles to draw now.
     fn shown(&self) -> &[Vec<Batch>] {
-        if crate::far::out() && !self.far.is_empty() { &self.far } else { &self.tiles }
+        if crate::far::out() && self.far.len() == self.tiles.len() { &self.far } else { &self.tiles }
     }
 
     /// Rebuild the terrain under samples `c0..c1`, `r0..r1` after `world` heights or
     /// materials changed there (track earthworks).
     pub fn refresh(&mut self, world: &World, (c0, c1, r0, r1): (usize, usize, usize, usize)) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            self.contacts = None;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(rays) = &mut self.water.rays {
+            rays.scene = None;
+            rays.track = None;
+            rays.ready = false;
+        }
         // slopes change two samples around, weights two more (kernel)
         let (c0, r0, c1, r1) = (c0.saturating_sub(2), r0.saturating_sub(2), (c1 + 2).min(world.grid), (r1 + 2).min(world.grid));
         terrain_mat::update_region(world, &|c, r| world.slope(c, r), &mut self.mats, &mut self.weights, (c0, c1, r0, r1));
@@ -835,14 +970,17 @@ impl Terrain3d {
         let (rows, cols) = (r0 / TILE..=((r1 - 1) / TILE).min(n - 1), c0 / TILE..=((c1 - 1) / TILE).min(n - 1));
         let changed: Vec<usize> = rows.flat_map(|tr| cols.clone().map(move |tc| tr * n + tc)).collect();
         if !self.far.is_empty() {
-            for (&t, data) in changed.iter().zip(tile_meshes(world, &self.weights, &changed, crate::far::STEP)) {
+            // The changed indices are in row order. Unbuilt far tiles will
+            // pick up the new heights when their turn comes.
+            let ready = &changed[..changed.partition_point(|&t| t < self.far.len())];
+            for (&t, data) in ready.iter().zip(tile_meshes(world, &self.weights, ready, crate::far::STEP)) {
                 let new = build_tile(data, &mut self.by_name, &self.tex_dir, self.quality > 1)?;
                 self.replaced.put(get_time(), (std::mem::replace(&mut self.far[t], new), None));
             }
         }
         for (&t, data) in changed.iter().zip(tile_meshes(world, &self.weights, &changed, 1)) {
             let new = build_tile(data, &mut self.by_name, &self.tex_dir, self.quality > 1)?;
-            let water = water_mesh(world, t).map(|m| Still::new(&m, 0.0));
+            let water = water_mesh(world, t);
             self.replaced.put(get_time(), (std::mem::replace(&mut self.tiles[t], new), std::mem::replace(&mut self.water.tiles[t], water)));
         }
         Ok(())
@@ -864,7 +1002,7 @@ impl Terrain3d {
         self.shadow = Some(s.texture().clone());
     }
 
-    fn shade(&self) -> u32 {
+    fn shade(&self) -> crate::direct::Picture {
         picture(self.shadow.as_ref().unwrap_or(&self.ground.unshaded))
     }
 
@@ -897,7 +1035,7 @@ impl Terrain3d {
     }
 
     fn ground(&self, view_proj: Mat4, eye: Vec3, which: impl Fn(usize) -> bool) {
-        let frustum = Frustum::new(view_proj);
+        let frustum = Frustum::new(crate::frustum::culling_view(view_proj));
         let mut u = self.ground.uniforms;
         u.sun = crate::light::direction();
         u.projection = view_proj;
@@ -922,7 +1060,7 @@ impl Terrain3d {
                 u.slots = b.slots;
                 pen.numbers(&u);
                 // Six diffuse maps, up to three packed normals, then tint and shadow.
-                let mut images = [0; 11];
+                let mut images = [shade; 11];
                 let n = b.images.len();
                 images[..n].copy_from_slice(&b.images);
                 images[n..n + 2].copy_from_slice(&[self.ground.tint, shade]);
@@ -946,10 +1084,137 @@ impl Terrain3d {
         self.draw_waves(view_proj);
     }
 
+    /// The short-range rays need dry land and buildings too. Rebuild only
+    /// on geometry changes. The existing shadow map handles moving casters.
+    #[cfg(target_os = "macos")]
+    pub fn contact_scene<'a>(
+        &mut self,
+        enabled: bool,
+        track: u64,
+        town: Option<u32>,
+        bridges: impl Iterator<Item = &'a crate::meshes::GpuModel>,
+        buildings: impl FnOnce() -> Option<direct::Mesh>,
+    ) -> Option<&mq::TriangleScene> {
+        if !enabled || !crate::native_metal() {
+            self.contacts = None;
+            return None;
+        }
+        let key = (track, town);
+        if self.contacts.as_ref().is_none_or(|r| r.key != key) {
+            let houses = buildings();
+            let land = self.tiles.iter().flatten().flat_map(|b| &b.meshes).map(Still::geometry);
+            let buffers: Vec<_> = land
+                .chain(bridges.flat_map(|b| b.bridge_meshes()))
+                .chain(houses.as_ref())
+                .filter_map(|m| match m {
+                    direct::Mesh::Metal(mesh) => Some(mesh.triangles()),
+                    _ => None,
+                })
+                .collect();
+            // SAFETY: render thread. The build command retains the immutable
+            // input buffers after the temporary city mesh is released.
+            let scene = unsafe { get_internal_gl() }.quad_context.triangle_scene(&buffers);
+            if scene.is_none() {
+                eprintln!("Metal contact tracing unavailable, retaining shadow maps");
+            }
+            self.contacts = Some(ContactScene { key, scene, ready: false });
+        }
+        let r = self.contacts.as_mut()?;
+        if !r.ready {
+            if !r.scene.as_mut()?.poll()? {
+                eprintln!("Metal contact scene build failed, retaining shadow maps");
+                r.scene = None;
+                return None;
+            }
+            r.ready = true;
+            eprintln!("Metal contact scene ready");
+        }
+        r.scene.as_ref()
+    }
+
+    /// Static world geometry survives camera movement. Moving trains, trees and
+    /// buildings remain in the animated planar color pass.
+    #[cfg(target_os = "macos")]
+    pub fn trace_water<'a>(&mut self, enabled: bool, track: u64, bridges: impl Iterator<Item = &'a crate::meshes::GpuModel>) {
+        if !enabled || !crate::native_metal() {
+            self.water.rays = None;
+            return;
+        }
+        if let Some(rays) = self.water.rays.as_mut().filter(|r| r.track == Some(track)) {
+            if !rays.ready
+                && let Some(success) = rays.scene.as_mut().and_then(mq::TriangleScene::poll)
+            {
+                if success {
+                    rays.ready = true;
+                    eprintln!("Metal ray-traced water ready");
+                } else {
+                    rays.scene = None;
+                    eprintln!("Metal ray tracing build failed, using planar water");
+                }
+            }
+            return;
+        }
+        let mut line = self.water.rays.take().and_then(|r| r.line);
+        // The same indexed buffers used for drawing already have world-space
+        // float3 positions first. Restrict intersections to water-bearing tiles
+        // at full detail. Distant dry land stays in the planar pass.
+        let banks = self
+            .tiles
+            .iter()
+            .zip(&self.water.tiles)
+            .filter(|(_, water)| water.is_some())
+            .flat_map(|(tile, _)| tile)
+            .flat_map(|b| &b.meshes)
+            .map(Still::geometry);
+        let buffers: Vec<_> = banks
+            .chain(bridges.flat_map(|b| b.bridge_meshes()))
+            .filter_map(|m| match m {
+                direct::Mesh::Metal(mesh) => Some(mesh.triangles()),
+                _ => None,
+            })
+            .collect();
+        // SAFETY: before the mirror pass on the render thread.
+        let mut scene = unsafe { get_internal_gl() }.quad_context.triangle_scene(&buffers);
+        if scene.is_some() && line.is_none() {
+            let blend = BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::OneMinusValue(BlendValue::SourceAlpha));
+            let images = ["RayWater", "N1", "Sky", "Plain", "Shadow", "Clouds", "Mirror", "Bed"];
+            match pipeline(WATER_VS, "", PipelineParams { color_blend: Some(blend), ..solid() }, &images, &[]) {
+                Ok(shader) => line = Some(shader),
+                Err(e) => {
+                    eprintln!("Metal water shader unavailable: {e:#}");
+                    scene = None;
+                }
+            }
+        }
+        if scene.is_some() {
+            eprintln!("Metal ray-traced water: {} indexed meshes", buffers.len());
+        } else {
+            eprintln!("Metal ray tracing unavailable, using planar water");
+        }
+        self.water.rays = Some(WaterRays { track: Some(track), ready: false, scene, line });
+    }
+
     /// Whether there is water in this view.
     pub fn water_in(&self, view_proj: Mat4) -> bool {
         let frustum = Frustum::new(view_proj);
-        self.water.tiles.iter().flatten().any(|m| m.seen(&frustum))
+        self.water.tiles.iter().flatten().any(|m| m.mesh.seen(&frustum))
+    }
+
+    /// Only shade the part of the mirror which visible water can sample.
+    pub fn reflect(&self, camera: Mat4, mirror: Mat4, side: f32, draw: impl FnOnce()) {
+        #[cfg(target_vendor = "apple")]
+        if crate::native_metal() {
+            // A ray hit can project outside the planar wave distortion bounds.
+            #[cfg(target_os = "macos")]
+            if self.water.rays.as_ref().is_some_and(|r| r.ready) {
+                return draw();
+            }
+            let visible = Frustum::new(camera);
+            let patches = self.water.tiles.iter().flatten().filter(|t| t.mesh.seen(&visible)).flat_map(|t| &t.patches);
+            return direct::clipped(reflection_bounds(&visible, mirror, side, self.water.slope, patches), side, draw);
+        }
+        let _ = (camera, mirror, side);
+        draw();
     }
 
     /// What stands by the water, for it to mirror; None: nothing.
@@ -985,10 +1250,22 @@ impl Terrain3d {
         let [n0, n1, sky, simple] = [frame(0), frame(1), &w.sky, &w.plain].map(picture);
         let images = [n0, n1, sky, simple, self.shade(), or_none(&w.clouds), or_none(&w.mirror), or_none(&w.bed)];
         direct::draw(|pen| {
+            #[cfg(target_os = "macos")]
+            let rays = w.rays.as_ref().filter(|r| r.ready && !plain && w.mirror.is_some());
+            #[cfg(target_os = "macos")]
+            if let Some(WaterRays { line: Some(line), scene: Some(scene), .. }) = rays {
+                pen.line(line);
+                if let direct::Pen::Metal(p) = pen {
+                    p.bind_scene(scene);
+                }
+            } else {
+                pen.line(&w.line);
+            }
+            #[cfg(not(target_os = "macos"))]
             pen.line(&w.line);
             pen.numbers(&uniforms);
             pen.pictures(&images, images.len());
-            w.tiles.iter().flatten().filter(|m| m.seen(&frustum)).for_each(|m| m.draw(pen));
+            w.tiles.iter().flatten().map(|t| &t.mesh).filter(|m| m.seen(&frustum)).for_each(|m| m.draw(pen));
         });
     }
 
@@ -1001,11 +1278,7 @@ impl Terrain3d {
             pen.line(&w.line);
             pen.numbers(&uniforms);
             pen.pictures(&[picture(&w.foam)], 1);
-            // SAFETY: render thread; strips overlap, so they must not hide each other, and the
-            // mask is put back at once.
-            unsafe { mq::gl::glDepthMask(0) };
             w.meshes.iter().filter(|m| m.seen(&frustum)).for_each(|m| m.draw(pen));
-            unsafe { mq::gl::glDepthMask(1) };
         });
     }
 }
@@ -1141,7 +1414,9 @@ fn water_vertex(pos: Vec3, depth: f32) -> Vertex {
 
 /// The water of a tile of the terrain, all of it as high as that of its first sample: every triangle
 /// that has a corner it reaches.
-fn water_mesh(world: &World, tile: usize) -> Option<Mesh> {
+fn water_mesh(world: &World, tile: usize) -> Option<WaterTile> {
+    #[cfg(target_vendor = "apple")]
+    let mut patches = vec![[Vec4::INFINITY, Vec4::NEG_INFINITY]; (TILE / 4).pow(2)];
     let n = tiles_per_side(world.grid);
     let (c0, r0) = (tile % n * TILE, tile / n * TILE);
     let level = world.water_level(c0, r0);
@@ -1152,6 +1427,8 @@ fn water_mesh(world: &World, tile: usize) -> Option<Mesh> {
         for c in c0..c0 + TILE {
             let corners = [(c, r), (c + 1, r), (c, r + 1), (c + 1, r + 1)];
             let ground = corners.map(|(c, r)| world.heights[world.index(c, r)]);
+            #[cfg(target_vendor = "apple")]
+            let patch = (r - r0) / 4 * (TILE / 4) + (c - c0) / 4;
             for k in [[0, 1, 2], [1, 3, 2]].into_iter().filter(|t| t.iter().any(|&k| ground[k] <= level)).flatten() {
                 let (c, r) = corners[k];
                 let s = &mut slot[(r - r0) * side + (c - c0)];
@@ -1160,11 +1437,98 @@ fn water_mesh(world: &World, tile: usize) -> Option<Mesh> {
                     let p = world.grid_to_world([c as f32, r as f32]);
                     vertices.push(water_vertex(vec3(p[0], p[1], level), level - ground[k]));
                 }
+                #[cfg(target_vendor = "apple")]
+                if crate::native_metal() {
+                    let bounds = &mut patches[patch];
+                    let v = &vertices[*s as usize];
+                    let p = v.position.extend(v.normal.w);
+                    bounds[0] = bounds[0].min(p);
+                    bounds[1] = bounds[1].max(p);
+                }
                 indices.push(*s);
             }
         }
     }
-    (!indices.is_empty()).then_some(Mesh { vertices, indices, texture: None })
+    if indices.is_empty() {
+        return None;
+    }
+    #[cfg(target_vendor = "apple")]
+    patches.retain(|p| p[0].x <= p[1].x);
+    Some(WaterTile {
+        mesh: Still::new(&Mesh { vertices, indices, texture: None }, 0.0),
+        #[cfg(target_vendor = "apple")]
+        patches,
+    })
+}
+
+/// An upper bound on |normal.xy| / normal.z for any filtered water
+/// sample. Include one byte of rounding per mip level. A non-positive
+/// z falls back to the full unit-normal bound, including for modded maps.
+#[cfg(any(target_vendor = "apple", test))]
+fn wave_slope(image: &dds::Rgba) -> f32 {
+    let pad = image.width.max(image.height).ilog2() as f32 + 1.;
+    image.pixels.as_chunks::<4>().0.iter().fold(0.0f32, |max, p| {
+        let xy = (p[0] as f32 - 127.5).abs().max((p[1] as f32 - 127.5).abs());
+        let z = (p[2] as f32 - 127.5 - pad).max(0.);
+        max.max((xy + pad) / z)
+    })
+}
+
+/// Bounds in bottom-left texture pixels, including bilinear filtering.
+/// water.metal shifts by 0.35 * normal.xy * sqrt(depth). Bound each
+/// component using the deepest vertex in the patch and a unit normal.
+#[cfg(any(target_vendor = "apple", test))]
+fn reflection_bounds<'a>(
+    visible: &Frustum,
+    mirror: Mat4,
+    side: f32,
+    slope: f32,
+    patches: impl Iterator<Item = &'a [Vec4; 2]>,
+) -> Option<[i32; 4]> {
+    let (mut lo, mut hi) = (Vec2::ONE, Vec2::ZERO);
+    for &[a, b] in patches {
+        if !visible.sees_aligned(a.truncate(), b.truncate()) {
+            continue;
+        }
+        let depth = (b.w / 550.).clamp(0., 1.);
+        // The shader scales z up in shallow water before normalizing.
+        let margin = 0.35 * depth.sqrt() * (slope / (4. - 3. * depth)).min(1.);
+        for x in [a.x, b.x] {
+            for y in [a.y, b.y] {
+                let p = mirror * vec4(x, y, a.z, 1.);
+                if p.w <= 0. {
+                    return None;
+                }
+                let uv = p.truncate().truncate() * (0.5 / p.w) + 0.5;
+                lo = lo.min(uv - margin);
+                hi = hi.max(uv + margin);
+            }
+        }
+    }
+    let min = ((lo * side).floor() - 1.).max(Vec2::ZERO).as_ivec2();
+    let max = ((hi * side).ceil() + 1.).min(Vec2::splat(side)).as_ivec2();
+    let size = max - min;
+    (size.min_element() > 0).then_some([min.x, min.y, size.x, size.y])
+}
+
+#[test]
+fn wave_bounds_allow_flat_and_inverted_modded_normals() {
+    let mut image = dds::Rgba { width: 1, height: 1, pixels: vec![128, 128, 255, 255] };
+    assert!(wave_slope(&image) < 0.02);
+    image.pixels[2] = 0;
+    assert!(wave_slope(&image).is_infinite());
+}
+
+#[test]
+fn reflections_cover_waves_and_filtering_at_the_edges() {
+    let view = Frustum::new(Mat4::IDENTITY);
+    let patch = [vec4(0.5, -0.5, 0., 0.), vec4(1., 0., 0., 0.)];
+    let far = [vec4(-3., 0., 0., 0.), vec4(-2., 1., 0., 0.)];
+    let clip = |p: [Vec4; 2], m| reflection_bounds(&view, m, 100., f32::INFINITY, [p, far].iter());
+    assert_eq!(clip(patch, Mat4::IDENTITY), Some([74, 24, 26, 27]));
+    let [x, y, w, h] = clip([patch[0], patch[1] + Vec4::W * 550.], Mat4::IDENTITY).unwrap();
+    assert!(x <= 39 && x + w == 100 && y == 0 && h >= 86);
+    assert_eq!(clip(patch, Mat4::ZERO), None);
 }
 
 /// Terrain hit of a ray (origin, normalised direction) by marching and bisection; none past the land

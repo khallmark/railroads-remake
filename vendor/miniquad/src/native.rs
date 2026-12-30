@@ -114,10 +114,12 @@ pub mod apple;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod angle;
-
+#[cfg(target_vendor = "apple")]
+pub use angle::directory as angle_dir;
 #[cfg(target_os = "ios")]
+#[path = "native/ios_metal.rs"]
 pub mod ios;
 
 #[cfg(any(target_os = "android", target_os = "linux"))]

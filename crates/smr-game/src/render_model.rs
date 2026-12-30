@@ -603,11 +603,18 @@ struct InstUniforms {
     chosen: f32,
 }
 
+// The Metal shader reads these rows as a packed array of floats.
+#[cfg(target_vendor = "apple")]
+const _: () = {
+    assert!(std::mem::offset_of!(InstUniforms, weights) == 19 * size_of::<f32>());
+    assert!(std::mem::offset_of!(InstUniforms, chosen) == 28 * size_of::<f32>());
+};
+
 struct InstDraw {
     mesh: Mesh,
     /// Of fewer corners, to be seen from far out.
     far: Option<Mesh>,
-    pictures: [u32; 9],
+    pictures: [crate::direct::Picture; 9],
     group: usize,
     weights: [f32; 4],
 }
@@ -755,6 +762,30 @@ impl ModelCache {
         Some(self.parsed(assets, nif)?.parts.iter().flat_map(|p| &p.positions).map(|&v| v.into()).collect())
     }
 
+    /// One contiguous world-space mesh from the models already cached by
+    /// the normal city pass. No asset loads or per-frame instance uploads.
+    #[cfg(target_os = "macos")]
+    pub fn city_geometry(&self, game: &crate::game::Game) -> Option<Mesh> {
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        for (_, nif, p, yaw) in game.towns.as_ref()?.buildings(&game.world) {
+            let Some(model) = self.parsed.get(nif) else { continue };
+            let origin = vec3(p[0], p[1], crate::structures::surface(&game.world, p).0);
+            let transform =
+                Mat4::from_scale_rotation_translation(Vec3::splat(crate::cities::CITY_SCALE), Quat::from_rotation_z(yaw), origin);
+            for part in &model.parts {
+                let base = u32::try_from(vertices.len()).ok()?;
+                vertices.extend(part.positions.iter().map(|&v| transform.transform_point3(v.into()).to_array()));
+                indices.extend(part.triangles.iter().flatten().map(|&i| base + i));
+            }
+        }
+        if indices.is_empty() {
+            return None;
+        }
+        eprintln!("Metal contact scene: {} building triangles", indices.len() / 3);
+        Some(Mesh::new(vec![Rc::new(Buffer::new(&vertices, false))], &indices))
+    }
+
     /// Upload instance groups; models that fail to load are skipped.
     pub fn instanced(&mut self, assets: &Assets, groups: &[InstGroup]) -> Option<Instanced> {
         let white = Texture2D::from_rgba8(1, 1, &[255; 4]);
@@ -843,10 +874,11 @@ impl Instanced {
 
     fn draw_pass(&self, view_proj: Mat4, eye: Vec3, pipeline: usize, solid: f32, of: Option<&[bool]>) {
         let mut seen = self.seen.borrow_mut();
-        if of.is_some() || seen.view != Some(view_proj) {
-            let frustum = crate::frustum::Frustum::new(view_proj);
+        let cull = crate::frustum::culling_view(view_proj);
+        if of.is_some() || seen.view != Some(cull) {
+            let frustum = crate::frustum::Frustum::new(cull);
             // Filtered reflections must not replace the unfiltered visibility cache.
-            seen.view = of.is_none().then_some(view_proj);
+            seen.view = of.is_none().then_some(cull);
             let Visibility { counts, scratch, .. } = &mut *seen;
             counts.clear();
             counts.extend(self.sets.iter().map(|s| s.cull(&frustum, of, scratch)));
@@ -859,7 +891,7 @@ impl Instanced {
                 pen.pictures(&d.pictures, d.pictures.len());
                 pen.numbers(&InstUniforms {
                     mvp: view_proj,
-                    sun: crate::light::SUN,
+                    sun: if cfg!(target_os = "macos") && crate::native_metal() { crate::light::direction() } else { crate::light::SUN },
                     weights: d.weights,
                     mode: self.mode,
                     cam: cam.to_array(),

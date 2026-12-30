@@ -3,12 +3,19 @@
 
 mod atmosphere;
 mod finder;
+#[cfg(any(target_vendor = "apple", test))]
+mod gestures;
 mod headless;
+#[cfg(any(target_os = "ios", test))]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod ipad;
 mod map_preview;
 mod menu;
 mod optics;
 mod options;
 mod sound;
+#[cfg(any(target_os = "macos", test))]
+mod trackpad;
 mod trainsound;
 mod ui;
 mod updates;
@@ -50,6 +57,7 @@ mod enginesui;
 mod fame;
 mod field;
 mod focus;
+mod frame_meter;
 mod gamelist;
 mod hold;
 mod labels;
@@ -91,12 +99,32 @@ fn asked_size() -> Option<(u32, u32)> {
     Some((w.parse().ok()?, h.parse().ok()?))
 }
 
+#[cfg(target_vendor = "apple")]
+mod metal_smoke;
+
 fn conf() -> macroquad::conf::Conf {
+    #[cfg(target_vendor = "apple")]
+    if std::env::args().any(|arg| arg == "--metal-smoke") {
+        let mut cfg = macroquad::conf::Conf::default();
+        cfg.miniquad_conf.platform.apple_gfx_api = macroquad::miniquad::conf::AppleGfxApi::Metal;
+        cfg.miniquad_conf.high_dpi = true;
+        cfg.miniquad_conf.window_title = "Railroads • Metal".into();
+        cfg.miniquad_conf.window_width = 1040;
+        cfg.miniquad_conf.window_height = 720;
+        return cfg;
+    }
     #[cfg(windows)]
     screen::use_console();
-    let cli = headless::start();
+    headless::start();
     monkey::start();
+    window_config()
+}
+
+fn window_config() -> macroquad::conf::Conf {
+    let cli = headless::cli();
     let opts = options::Options::load();
+    #[cfg(target_vendor = "apple")]
+    let driver = smr_game::driver::Driver::start(opts.driver);
     let (window_width, window_height) = if cli.headless {
         asked_size().unwrap_or(opts.window)
     } else {
@@ -107,9 +135,12 @@ fn conf() -> macroquad::conf::Conf {
             window_title: "railroads-re experimental".into(),
             window_width: window_width as i32,
             window_height: window_height as i32,
+            #[cfg(target_os = "ios")]
+            high_dpi: opts.retina.unwrap_or_else(smr_game::native_metal),
+            #[cfg(not(target_os = "ios"))]
             high_dpi: !cli.headless,
             hidden: cli.headless,
-            sample_count: opts.samples.max(1),
+            sample_count: if smr_game::native_metal() { 1 } else { opts.samples.max(1) },
             window_resizable: !cli.headless,
             icon: (!cli.headless).then_some(macroquad::miniquad::conf::Icon {
                 small: *include_bytes!("../icon/16.rgba"),
@@ -117,6 +148,14 @@ fn conf() -> macroquad::conf::Conf {
                 big: *include_bytes!("../icon/64.rgba"),
             }),
             platform: macroquad::miniquad::conf::Platform {
+                #[cfg(target_vendor = "apple")]
+                apple_gfx_api: if smr_game::native_metal() {
+                    macroquad::miniquad::conf::AppleGfxApi::Metal
+                } else {
+                    macroquad::miniquad::conf::AppleGfxApi::OpenGl
+                },
+                #[cfg(target_vendor = "apple")]
+                apple_angle: driver == smr_game::driver::Driver::Angle,
                 swap_interval: if cli.headless { Some(0) } else { pace::SWAP_INTERVAL },
                 ..Default::default()
             },
@@ -407,6 +446,10 @@ fn wheel_turned() -> f32 {
 }
 
 fn mouse_position() -> (f32, f32) {
+    #[cfg(target_os = "ios")]
+    if !*script::ON {
+        return ipad::pointer();
+    }
     if let Some((at, _)) = focus::hand() {
         return at.into();
     }
@@ -414,6 +457,10 @@ fn mouse_position() -> (f32, f32) {
 }
 
 fn is_mouse_button_down(b: MouseButton) -> bool {
+    #[cfg(target_os = "ios")]
+    if !*script::ON {
+        return b == MouseButton::Left && ipad::click();
+    }
     if let Some((_, down)) = focus::hand() {
         return down && b == MouseButton::Left;
     }
@@ -434,6 +481,10 @@ fn caught() -> bool {
 
 /// The same for that menu itself.
 fn mouse_struck(b: MouseButton) -> bool {
+    #[cfg(target_os = "ios")]
+    if !*script::ON {
+        return b == MouseButton::Left && ipad::click();
+    }
     if let Some((_, down)) = focus::hand() {
         return down && b == MouseButton::Left;
     }
@@ -502,6 +553,10 @@ fn typing() -> bool {
 }
 
 fn is_key_pressed(k: KeyCode) -> bool {
+    #[cfg(target_os = "ios")]
+    if ipad::key(k) {
+        return true;
+    }
     !typing() && !caught() && key_state(k, false, macroquad::input::is_key_pressed)
 }
 
@@ -511,6 +566,10 @@ fn is_key_released(k: KeyCode) -> bool {
 }
 
 fn is_key_down(k: KeyCode) -> bool {
+    #[cfg(target_os = "ios")]
+    if ipad::key(k) {
+        return true;
+    }
     !typing() && key_state(k, false, macroquad::input::is_key_down)
 }
 
@@ -828,11 +887,46 @@ fn train_meshes(t: &Train, net: &smr_game::network::Network, out: &mut Vec<Mesh>
 
 #[macroquad::main(conf)]
 async fn main() {
-    #[cfg(windows)]
-    screen::use_console();
+    #[cfg(target_vendor = "apple")]
+    if std::env::args().any(|arg| arg == "--metal-smoke") {
+        return metal_smoke::run().await;
+    }
+    #[cfg(target_os = "ios")]
+    ipad::start();
     debug::catch_crashes(health::reports_dir());
     screen::take_no_drops();
-    let mut cli: Vec<String> = std::env::args().collect();
+    let cli: Vec<String> = std::env::args().collect();
+    #[cfg(target_os = "ios")]
+    let mut cli = cli;
+    // Resume only an explicit quick save. The full menu is still available in play.
+    #[cfg(target_os = "ios")]
+    if !cli.iter().any(|a| a.starts_with("--")) {
+        let path = quick_save_path();
+        if path.is_file() && Game::saved_map(&world::install_dir(), &path).is_ok() {
+            cli.extend(["--load".to_owned(), path.to_string_lossy().into_owned()]);
+        } else {
+            // Put both the starting depot and the next town within reach on the first screen.
+            cli.extend(
+                [
+                    "--scenario",
+                    "US_East",
+                    "--ai",
+                    "0",
+                    "--city",
+                    "Dover",
+                    "--look",
+                    "-650,-5200",
+                    "--dist",
+                    "17100",
+                    "--pitch",
+                    "76",
+                    "--yaw",
+                    "90",
+                ]
+                .map(str::to_owned),
+            );
+        }
+    }
     let again = cli.iter().any(|a| a == "--choose-game-dir");
     let place = smr_game::locate::game_dir();
     let found = place.is_ok();
@@ -894,16 +988,58 @@ async fn main() {
         screen::stretch(size);
         next_frame().await;
     }
+    session(install, cli, true, None).await;
+}
+
+// The simulation has no GPU handles. Move it between renderers without
+// serializing it or running any of the new-game or save restoration logic.
+struct Resume {
+    game: Game,
+    view: Playback,
+}
+
+struct Playback {
+    cam: Cam,
+    ride: Cam,
+    paused: bool,
+    time_scale: f32,
+    sim_clock: f32,
+    wind: f32,
+    sel_train: Option<usize>,
+    lock_train: bool,
+    news_old: usize,
+}
+
+#[cfg(target_vendor = "apple")]
+fn rebuild(install: std::path::PathBuf, driver: smr_game::driver::Driver, resume: Option<Box<Resume>>) {
+    quad_snd::voice::silence();
+    ui::reset_context();
+    smr_game::scene3d::reset_context();
+    smr_game::driver::Driver::activate(driver);
+    macroquad::Window::from_config(window_config(), async move {
+        #[cfg(target_os = "ios")]
+        ipad::start();
+        session(install, vec![String::new()], false, resume).await;
+    });
+}
+
+async fn session(install: std::path::PathBuf, mut cli: Vec<String>, mut first: bool, mut resume: Option<Box<Resume>>) {
     ui::init_kit(&install);
     pointer::load(&install);
     // the archives are asked which maps they hold before their list is wanted
     if !headless::on() && !cli.iter().any(|a| a == "--scenario") {
         std::thread::spawn(smr_game::maps::all);
     }
-    let mut first = true;
     let mut load = None;
     loop {
-        load = match play(&install, &cli, first, load).await {
+        load = match play(&install, &cli, first, load, resume.take()).await {
+            #[cfg(target_vendor = "apple")]
+            After::Rebuild(driver, next) => {
+                rebuild(install, driver, next);
+                // The host drops this stage after presenting its last frame.
+                // Finishing its future would instead quit the whole app.
+                return std::future::pending().await;
+            }
             After::Quit if !monkey::on() => break,
             After::Quit | After::Menu if headless::on() => break,
             After::Quit | After::Menu => None,
@@ -926,6 +1062,8 @@ async fn main() {
 
 /// What comes after a game.
 enum After {
+    #[cfg(target_vendor = "apple")]
+    Rebuild(smr_game::driver::Driver, Option<Box<Resume>>),
     Quit,
     Menu,
     /// A saved game on another player's map, which needs other files.
@@ -953,9 +1091,16 @@ async fn cannot_open(e: anyhow::Error, scripted: bool, loading: &loading::Loadin
 
 /// The main menu and the game chosen there, or at once the saved one `load`. A command line may
 /// ask for a game itself. `first`: the program has just been started.
-async fn play(install: &std::path::Path, args: &[String], first: bool, load: Option<std::path::PathBuf>) -> After {
+async fn play(
+    install: &std::path::Path,
+    args: &[String],
+    first: bool,
+    load: Option<std::path::PathBuf>,
+    resume: Option<Box<Resume>>,
+) -> After {
     // the new game screen unless the command line already says what to run
-    let scripted = headless::cli().starts_game(args)
+    let scripted = resume.is_some()
+        || headless::cli().starts_game(args)
         || ["--scenario", "--screenshot", "--load", "--replay", "--demo", "--run", "--loading-shot"]
             .iter()
             .any(|f| args.iter().any(|a| a == f));
@@ -1003,6 +1148,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         };
         break match choice {
             None => None,
+            #[cfg(target_vendor = "apple")]
+            Some(menu::Choice::Rebuild(driver)) => return After::Rebuild(driver, None),
             Some(menu::Choice::Exit) => return After::Quit,
             Some(menu::Choice::Tutorial) => Some(menu::Setup {
                 folder: "Tutorial".into(),
@@ -1055,10 +1202,14 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     if load_arg.is_some() && saved.is_none() && headless::on() {
         return After::Quit;
     }
-    let folder = match (&setup, &saved) {
-        (_, Some(s)) => s.0.clone(),
-        (Some(s), _) => s.folder.clone(),
-        _ => args.iter().position(|a| a == "--scenario").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "US_East".into()),
+    let folder = if let Some(old) = &resume {
+        old.game.world.files.folder.clone()
+    } else {
+        match (&setup, &saved) {
+            (_, Some(s)) => s.0.clone(),
+            (Some(s), _) => s.folder.clone(),
+            _ => args.iter().position(|a| a == "--scenario").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "US_East".into()),
+        }
     };
     // a player's map brings files of its own
     let Some(place) = mapsui::place(install, &folder).await else { return if scripted { After::Quit } else { After::Menu } };
@@ -1088,98 +1239,113 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // `--land`, `--cities`: the Randomize boxes; `--map-seed N`: the same map again;
     // `--map-size 0|1|2`: original, large, huge
     let has = |f: &str| args.iter().any(|a| a == f);
-    let layout = saved.map(|(_, layout)| layout).or_else(|| setup.as_ref().map(|s| s.layout)).unwrap_or_else(|| {
-        let size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
-        Layout { seed: map_seed.unwrap_or(Layout::default().seed), land: has("--land"), cities: has("--cities"), size, ..Layout::default() }
+    let (mut game, news_old, new_game, wanted, home, playback) = if let Some(old) = resume {
+        let Resume { game, view } = *old;
+        set_currency(&game.world.currency);
+        smr_game::lang::cities(game.world.cities.iter().map(|c| &c.name));
+        (game, view.news_old, false, None, None, Some(view))
+    } else {
+        let layout = saved.map(|(_, layout)| layout).or_else(|| setup.as_ref().map(|s| s.layout)).unwrap_or_else(|| {
+            let size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
+            Layout {
+                seed: map_seed.unwrap_or(Layout::default().seed),
+                land: has("--land"),
+                cities: has("--cities"),
+                size,
+                ..Layout::default()
+            }
             .with_original_sites(&folder, has("--original-city-placement"))
-    });
-    loading.step(&mut uitex, 0).await;
-    let w = match World::load_layout(install, &folder, layout) {
-        Ok(w) => w,
-        Err(e) => return cannot_open(e, scripted, &loading, &mut uitex).await,
-    };
-    loading.step(&mut uitex, 1).await;
-    // a saved game goes on the map as it was before any track
-    let untouched = load_arg.is_some().then(|| w.clone());
-    set_currency(&w.currency);
-    smr_game::lang::cities(w.cities.iter().map(|c| &c.name));
-    let mut game = Game::new(w);
-    // `--rules FILE`: rules of its own, as the window with them keeps them
-    let file = args.iter().position(|a| a == "--rules").and_then(|i| args.get(i + 1));
-    let rules = file.and_then(|f| smr_game::rules::Rules::read(f.as_ref()).map_err(|e| eprintln!("rules: {e:#}")).ok());
-    game.set_rules(setup.as_ref().map(|s| s.rules.clone()).or(rules).unwrap_or_default());
-    // `--ai N`: computer rivals in a new game (0..=10, default 3)
-    // `--difficulty N`: 0 Train Table, 1 Investor (default), 2 Financier, 3 Mogul, 4 Tycoon, 5 Insane
-    let level = args.iter().position(|a| a == "--difficulty").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(1);
-    let level = setup.as_ref().map_or(level, |s| s.difficulty);
-    game.set_difficulty(level);
-    game.routing = setup.as_ref().map_or(1, |s| s.routing);
-    let rivals = args.iter().position(|a| a == "--ai").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(3);
-    let rivals = setup.as_ref().map_or(rivals, |s| s.rivals);
-    if let Some((m, y)) = setup.as_ref().and_then(|s| s.start) {
-        game.set_start(m, y);
-    }
-    if let Some(y) = setup.as_ref().and_then(|s| s.end_year) {
-        game.goals.end_year = y;
-    }
-    game.drop_late_eras();
-    // Train Table mode has no rivals
-    game.add_ai(if game.level().train_table { 0 } else { rivals });
-    game.drop_rival_goals();
-    // `--rich`: the test mode with unlimited money
-    if setup.as_ref().is_some_and(|s| s.unlimited) || args.iter().any(|a| a == "--rich") {
-        game.set_unlimited();
-    }
-    // `--own N`: the player starts with N industries in cities (pictures of the Industries report)
-    if let Some(n) = args.iter().position(|a| a == "--own").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<usize>().ok()) {
-        let all = (0..game.world.cities.len()).flat_map(|c| (0..game.world.industry_types.len()).map(move |t| (c, t))).collect::<Vec<_>>();
-        let _ = all.into_iter().filter(|&(c, t)| game.build_industry(c, t).is_ok()).take(n).count();
-    }
-    // scripted pictures keep the same draw every time
-    if !headless::on() && !args.iter().any(|a| a == "--screenshot") {
-        game.rng ^= seed as u32;
-    }
-    // `--city NAME`: start there instead of a drawn city
-    let wanted = args
-        .iter()
-        .position(|a| a == "--city")
-        .and_then(|i| args.get(i + 1))
-        .and_then(|n| game.world.cities.iter().position(|c| c.name == *n));
-    // the cities stand before the first depots come and make room for them then
-    if untouched.is_none() {
-        game.open_towns(install);
-    }
-    let home = if args.iter().any(|a| a == "--demo") { wanted } else { game.start_cities(wanted) };
-    if !args.iter().any(|a| a == "--demo" || a == "--run") {
-        game.wait_for_player();
-    }
-    // `--news`: fire a random event at once (newspaper check)
-    if args.iter().any(|a| a == "--news") {
-        game.fire_event();
-    }
-    // `--load <file>`: start from a saved game
-    let mut news_old = 0;
-    let new_game = load_arg.is_none();
-    if let (Some(p), Some(world)) = (load_arg, untouched) {
-        match Game::load_game(world, &p) {
-            Ok(g) => {
-                game = g;
-                news_old = game.news.len();
-            }
-            Err(e) => {
-                eprintln!("load failed: {e:#}");
-                if headless::on() {
-                    return After::Quit;
-                }
-                if menu_loaded {
-                    ask("File Error", &file_error(&p, &format!("{e:#}.")), &["OK"], false).await;
-                    return After::Menu;
-                }
-            }
+        });
+        loading.step(&mut uitex, 0).await;
+        let w = match World::load_layout(install, &folder, layout) {
+            Ok(w) => w,
+            Err(e) => return cannot_open(e, scripted, &loading, &mut uitex).await,
+        };
+        loading.step(&mut uitex, 1).await;
+        // a saved game goes on the map as it was before any track
+        let untouched = load_arg.is_some().then(|| w.clone());
+        set_currency(&w.currency);
+        smr_game::lang::cities(w.cities.iter().map(|c| &c.name));
+        let mut game = Game::new(w);
+        // `--rules FILE`: rules of its own, as the window with them keeps them
+        let file = args.iter().position(|a| a == "--rules").and_then(|i| args.get(i + 1));
+        let rules = file.and_then(|f| smr_game::rules::Rules::read(f.as_ref()).map_err(|e| eprintln!("rules: {e:#}")).ok());
+        game.set_rules(setup.as_ref().map(|s| s.rules.clone()).or(rules).unwrap_or_default());
+        // `--ai N`: computer rivals in a new game (0..=10, default 3)
+        // `--difficulty N`: 0 Train Table, 1 Investor (default), 2 Financier, 3 Mogul, 4 Tycoon, 5 Insane
+        let level = args.iter().position(|a| a == "--difficulty").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(1);
+        let level = setup.as_ref().map_or(level, |s| s.difficulty);
+        game.set_difficulty(level);
+        game.routing = setup.as_ref().map_or(1, |s| s.routing);
+        let rivals = args.iter().position(|a| a == "--ai").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(3);
+        let rivals = setup.as_ref().map_or(rivals, |s| s.rivals);
+        if let Some((m, y)) = setup.as_ref().and_then(|s| s.start) {
+            game.set_start(m, y);
         }
-        game.open_towns(install);
-    }
-    game.tend_towns();
+        if let Some(y) = setup.as_ref().and_then(|s| s.end_year) {
+            game.goals.end_year = y;
+        }
+        game.drop_late_eras();
+        // Train Table mode has no rivals
+        game.add_ai(if game.level().train_table { 0 } else { rivals });
+        game.drop_rival_goals();
+        // `--rich`: the test mode with unlimited money
+        if setup.as_ref().is_some_and(|s| s.unlimited) || args.iter().any(|a| a == "--rich") {
+            game.set_unlimited();
+        }
+        // `--own N`: the player starts with N industries in cities (pictures of the Industries report)
+        if let Some(n) = args.iter().position(|a| a == "--own").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<usize>().ok()) {
+            let all =
+                (0..game.world.cities.len()).flat_map(|c| (0..game.world.industry_types.len()).map(move |t| (c, t))).collect::<Vec<_>>();
+            let _ = all.into_iter().filter(|&(c, t)| game.build_industry(c, t).is_ok()).take(n).count();
+        }
+        // scripted pictures keep the same draw every time
+        if !headless::on() && !args.iter().any(|a| a == "--screenshot") {
+            game.rng ^= seed as u32;
+        }
+        // `--city NAME`: start there instead of a drawn city
+        let wanted = args
+            .iter()
+            .position(|a| a == "--city")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|n| game.world.cities.iter().position(|c| c.name == *n));
+        // the cities stand before the first depots come and make room for them then
+        if untouched.is_none() {
+            game.open_towns(install);
+        }
+        let home = if args.iter().any(|a| a == "--demo") { wanted } else { game.start_cities(wanted) };
+        if !args.iter().any(|a| a == "--demo" || a == "--run") {
+            game.wait_for_player();
+        }
+        // `--news`: fire a random event at once (newspaper check)
+        if args.iter().any(|a| a == "--news") {
+            game.fire_event();
+        }
+        // `--load <file>`: start from a saved game
+        let mut news_old = 0;
+        let new_game = load_arg.is_none();
+        if let (Some(p), Some(world)) = (load_arg, untouched) {
+            match Game::load_game(world, &p) {
+                Ok(g) => {
+                    game = g;
+                    news_old = game.news.len();
+                }
+                Err(e) => {
+                    eprintln!("load failed: {e:#}");
+                    if headless::on() {
+                        return After::Quit;
+                    }
+                    if menu_loaded {
+                        ask("File Error", &file_error(&p, &format!("{e:#}.")), &["OK"], false).await;
+                        return After::Menu;
+                    }
+                }
+            }
+            game.open_towns(install);
+        }
+        game.tend_towns();
+        (game, news_old, new_game, wanted, home, None)
+    };
     // options: current; the main menu may have changed them
     let mut opts = options::Options::load();
     smr_game::scene3d::set_texture_quality(opts.textures);
@@ -1198,7 +1364,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         m.works.begin(&m.assets, &game);
     }
     loading.step(&mut uitex, 4).await;
-    let mut clutter = models.as_mut().and_then(|m| build_clutter(m, install, &game.world, opts.trees));
+    let mut scenery = Scenery::load(install);
+    let mut clutter = models.as_mut().and_then(|m| scenery.as_mut()?.advance(m, &game.world, opts.trees, game.world.grid));
     let mut clutter_built = 0u32;
     // the Tree Density and Shadow Quality they were made for
     let (mut trees, mut shades) = (opts.trees, opts.shadows);
@@ -1207,6 +1374,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut wind = args.iter().position(|a| a == "--sky").and_then(|i| args.get(i + 1)?.parse().ok()).unwrap_or(0.0f32);
     // the clouds' own time, and the moment they are shown at
     let mut optics = optics::Lens::default();
+    #[cfg(target_os = "macos")]
+    optics.prepare_contacts(&opts);
     let mut atmosphere = atmosphere::Sky::default();
     let (mut sky, mut clouds_at) = (wind, wind);
     // the plan the ground is drawn for: its key, what it changed, since when
@@ -1482,6 +1651,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut tool = Tool::Look;
     // where the left and the right button went down on the map, until they come up
     let mut held_from = [None::<Vec2>; 2];
+    #[cfg(target_os = "macos")]
+    let mut map_drag = trackpad::Drag::default();
     // height chosen for the free end of the track being laid, and when a held key repeats
     let mut raised: Option<f32> = None;
     let mut raise_again = 0.0f64;
@@ -1511,6 +1682,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut message = String::new();
     let mut frame = 0u32;
     let mut time_scale = 1.0f32;
+    // Optional benchmark loop. Return along the same route instead of
+    // measuring a stationary camera once the pan reaches the map edge.
+    let reverse = args.windows(2).find(|a| a[0] == "--pan-reverse").and_then(|a| a[1].parse::<u32>().ok()).filter(|&n| n > 0);
     let mut paused = replayed.is_some();
     // the era introduction: once, as a new game begins (`--era-intro` in scripted runs)
     let intro = new_game && !game.level().train_table && !opts.skip_era && (!scripted || args.iter().any(|a| a == "--era-intro"));
@@ -1563,6 +1737,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             .map(|k| if k == "trains" { gamelist::Kind::Trains } else { gamelist::Kind::Goods }),
     );
     let mut debug = debug::Debug::default();
+    debug.meter.expanded = args.iter().any(|a| a == "--fps");
     if args.iter().any(|a| a == "--debug") {
         debug.level = 2;
     }
@@ -1638,7 +1813,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // the in-game menu (ToggleGameMenu): open, and a Load Game pick for this frame
     let mut game_menu = args.iter().any(|a| a == "--game-menu");
     // the options Cancel goes back to while their screen is open
-    let mut options_open: Option<options::Options> = args.iter().any(|a| a == "--options").then(|| opts.clone());
+    let mut options_open: Option<options::Options> = args.iter().any(|a| a == "--options").then(|| opts.open());
     if options_open.is_some() {
         game_menu = true;
     }
@@ -1684,20 +1859,45 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut built = (game.net.stations.len(), game.net.pieces.len());
     let (mut save_next, mut ask_engine) = (None, false);
     let mut load_next: Option<std::path::PathBuf> = None;
+    // what opens by itself while the game runs
+    let faces = game.world.portraits.iter().filter(|x| game.players.iter().any(|p| p.name == x.0)).map(|x| x.2.clone());
+    uitex.expect(["win_clock.tga", "Newspaper_blank.dds"].map(String::from).into_iter().chain(faces).collect());
+    #[cfg(target_os = "ios")]
+    {
+        smr_game::direct::prepare_shadows();
+        if opts.zoom_out > 1
+            && let Err(e) = terrain.from_far(&game.world)
+        {
+            eprintln!("the ground from far out: {e:#}");
+        }
+    }
     // what the first frame would wait for
     if let Some(m) = models.as_mut() {
         loading.step(&mut uitex, 6).await;
         m.sync_track(&game);
         loading.step(&mut uitex, 7).await;
         m.sync_buildings(&mut game, &[], None);
+        #[cfg(target_os = "ios")]
+        m.prepare_trains(&game, &loading, &mut uitex).await;
+    }
+    #[cfg(target_os = "ios")]
+    while uitex.prepare_batch() {
+        loading.step(&mut uitex, 8).await;
     }
     loading.step(&mut uitex, 8).await;
-    // what opens by itself while the game runs
-    let faces = game.world.portraits.iter().filter(|x| game.players.iter().any(|p| p.name == x.0)).map(|x| x.2.clone());
-    uitex.expect(["win_clock.tga", "Newspaper_blank.dds"].map(String::from).into_iter().chain(faces).collect());
     plan_hand(args);
     script::PLAYING.store(true, std::sync::atomic::Ordering::Relaxed);
     drop(song);
+    if let Some(view) = playback {
+        cam = view.cam;
+        ride = view.ride;
+        paused = view.paused;
+        time_scale = view.time_scale;
+        sim_clock = view.sim_clock;
+        wind = view.wind;
+        sel_train = view.sel_train;
+        lock_train = view.lock_train;
+    }
     quit::game(true);
     loop {
         frame += 1;
@@ -1739,7 +1939,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // the painting window lies over these
         let on_paint = free_keys && painting && !on_paused && customize_rects().0.contains(mouse);
         let (on_name, on_cities) = (on_name && !on_paint, on_cities && !on_paint);
-        let on_log = on_paint || on_name || on_cities || on_paused || on_map && log.covers(mouse);
+        let on_meter = on_map && !painting && !choosing && naming.is_none() && debug.level == 0 && debug.meter.bounds().contains(mouse);
+        if !cfg!(target_os = "ios") && on_meter && is_mouse_button_pressed(MouseButton::Left) {
+            debug.meter.toggle();
+        }
+        let on_log = on_meter || on_paint || on_name || on_cities || on_paused || on_map && log.covers(mouse);
         TYPING.store(false, std::sync::atomic::Ordering::Relaxed);
         if on_map && let Some(n) = naming.as_mut() {
             let answer = n.answer(mouse, !on_cities && !on_paint);
@@ -1782,7 +1986,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let orbit = map_seen && flying.is_none();
         // (the painting window has it wherever the mouse is)
         let out = farthest(opts.zoom_out, game.world.map_half());
-        if on_ground && !painting && focus::wheel_free() {
+        #[cfg(target_os = "macos")]
+        let trackpad = macroquad::miniquad::native::macos::take_trackpad();
+        #[cfg(target_os = "macos")]
+        let wheel_zoom = !trackpad.scroll;
+        #[cfg(not(target_os = "macos"))]
+        let wheel_zoom = true;
+        if wheel_zoom && on_ground && !on_meter && !painting && focus::wheel_free() {
             let (cam, near) = if riding { (&mut ride, RIDE_DIST[0]) } else { (&mut cam, DIST[0]) };
             cam.goal.1 = (cam.goal.1 - BY_WHEEL * (1.0 + 5.0 * beyond(cam.goal.1)) * pace::wheel()).max(near);
         }
@@ -1859,10 +2069,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 mv += r * right + f * ahead;
             }
         }
-        let mut push = if orbit { mv * pan } else { Vec2::ZERO } + pan_by.unwrap_or_default();
+        let mut push = if orbit { mv * pan } else { Vec2::ZERO };
+        if let Some(step) = pan_by {
+            push += if reverse.is_some_and(|n| (frame - 1) / n % 2 == 1) { -step } else { step };
+        }
         // the pointer at the window's edge or past it scrolls too, once it has moved
         pointer_moved |= mouse_delta_position() != Vec2::ZERO;
-        if pointer_moved && mouse_pin.is_none() && shot.is_none() && orbit {
+        if !cfg!(target_os = "ios") && pointer_moved && mouse_pin.is_none() && shot.is_none() && orbit {
             let [right, down] = screen::edges();
             push += (r * right - f * down) * edge;
         }
@@ -1877,9 +2090,32 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             (sel_train, lock_train) = (None, false);
         }
         cam.glide(&game.world, dt);
+        #[cfg(target_os = "ios")]
+        if camera_keys && !riding && flying.is_none() {
+            ipad::camera(&mut cam, out, game.world.map_half());
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let active = camera_keys && on_ground && !riding;
+            let k = macroquad::miniquad::window::native_dpi_scale() / macroquad::miniquad::window::dpi_scale();
+            let pivot = mouse / k;
+            let pan = map_drag.step(pivot, active && tool == Tool::Look, is_mouse_button_down(MouseButton::Left));
+            if pan != Vec2::ZERO {
+                held_from[0] = None;
+            }
+            if active {
+                let mut motion = gestures::Motion { pan, pivot: Some(pivot), ..Default::default() };
+                if !on_log && !on_alert && focus::wheel_free() && !hud.covers(mouse) && !list.rect(&game).contains(mouse) {
+                    motion.orbit(vec2(trackpad.x, trackpad.y));
+                    motion.pinch(trackpad.magnification.exp(), pivot);
+                }
+                motion.apply(&mut cam, out, game.world.map_half());
+            }
+        }
 
         // the action bar stands for the number keys and M, G, N; with the menu open only its own button works
-        let action = if is_mouse_button_pressed(MouseButton::Left) && (on_map || game_menu && options_open.is_none()) {
+        let action = if !on_meter && is_mouse_button_pressed(MouseButton::Left) && (on_map || game_menu && options_open.is_none()) {
             hud.action_at(mouse)
         } else {
             None
@@ -1905,7 +2141,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             snapshot = true;
         }
         if with_ctrl(KeyCode::O) || (cmd && on_map && is_own_key_pressed(KeyCode::Comma)) {
-            options_open = Some(opts.clone());
+            options_open = Some(opts.open());
         }
         let mut options_closed = false;
         // Retire, Quit to Main Menu or Quit to Desktop, asked about at the frame's end
@@ -1936,6 +2172,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if let options::Outcome::Close(keep) = options::update(&mut opts, mouse) {
                 if keep {
                     opts.save();
+                    #[cfg(target_vendor = "apple")]
+                    if let Some(driver) = opts.replacement(snap) {
+                        let view = Playback { cam, ride, paused, time_scale, sim_clock, wind, sel_train, lock_train, news_old: news_seen };
+                        return After::Rebuild(driver, Some(Box::new(Resume { game, view })));
+                    }
                 } else {
                     opts.restore(snap.clone());
                 }
@@ -1972,7 +2213,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         game.view = Some(cam.view());
         if let Some(path) = save_to {
             match game.save_game(&path) {
-                Ok(()) => game.note(SAVED),
+                Ok(()) => {
+                    #[cfg(target_os = "ios")]
+                    if path == quick_save_path() {
+                        ipad::saved();
+                    }
+                    game.note(SAVED);
+                }
                 Err(e) => {
                     drag = None;
                     not_saved(&path, &e).await;
@@ -2018,6 +2265,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     }
                     news_seen = game.news.len();
                     small_map = None;
+                    scenery = Scenery::load(install);
+                    clutter = None;
                     clutter_stale = Some(0.0);
                     (sel_train, lock_train) = (None, false);
                     (flying, held_from, on_minimap) = (None, [None; 2], false);
@@ -2035,6 +2284,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     match models.as_mut().filter(|_| same_map) {
                         Some(m) => m.reload(),
                         None => models = Models::new(install, &game.world),
+                    }
+                    #[cfg(target_os = "ios")]
+                    if let Some(m) = &mut models {
+                        m.sync_track(&game);
+                        m.sync_buildings(&mut game, &[], None);
+                        m.prepare_trains(&game, &loading, &mut uitex).await;
                     }
                     fields = smr_game::fields::Fields::new(install, &game.world, &game.net).map_err(|e| eprintln!("grain: {e:#}")).ok();
                     plan_ground = (self::plan_key(&[]), None, 0.0);
@@ -2065,8 +2320,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             message.clear();
         }
         if key(KeyCode::Key3) || key(KeyCode::R) || act(3) {
-            // a new train's route starts empty
-            buy = Some(BuyDialog::empty(&game));
+            // With just one possible pair, offer the ordinary editable route and consist.
+            #[cfg(target_os = "ios")]
+            let dialog = ipad::suggest_route(&game).unwrap_or_else(|| BuyDialog::empty(&game));
+            #[cfg(not(target_os = "ios"))]
+            let dialog = BuyDialog::empty(&game);
+            buy = Some(dialog);
             tool = Tool::Look;
             message.clear();
         }
@@ -2102,7 +2361,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // F11: debug overlay; F10: our track shaping on/off (off by default = original);
         // not over the options, where a key may be pressed to be a command's
         let ours = options_open.is_none() && !options_closed && no_buy;
-        if ours && (is_key_pressed(KeyCode::F11) || (cmd && !shift && is_own_key_pressed(KeyCode::D))) {
+        #[cfg(target_os = "ios")]
+        if ipad::meter_tapped() {
+            debug.meter.toggle();
+        }
+        if ours && shift && (is_key_pressed(KeyCode::F11) || (cmd && is_own_key_pressed(KeyCode::D))) {
+            debug.meter.toggle();
+        } else if ours && (is_key_pressed(KeyCode::F11) || (cmd && !shift && is_own_key_pressed(KeyCode::D))) {
             debug.level = (debug.level + 1) % 3;
         }
         if ours && is_ctrl_key_pressed(KeyCode::B) {
@@ -2147,6 +2412,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         if opts.trees != trees {
             (trees, clutter_stale) = (opts.trees, Some(0.0));
+            if let Some(scene) = &mut scenery {
+                scene.scan = None;
+            }
         }
         let gains = opts.gains();
         if let Some(s) = sfx.as_mut() {
@@ -2753,7 +3021,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         let view = flying.unwrap_or(if riding { ride } else { cam });
         smr_game::far::look(view.dist);
-        let camera = view.camera();
+        let mut camera = view.camera();
         let matrix = camera.matrix();
         monkey::see(&game, &matrix);
         if let (Some(sfx), Some(music)) = (sfx.as_mut(), music.as_mut()) {
@@ -3079,6 +3347,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             || list.rect(&game).contains(mouse)
             || top_buttons.iter().any(|b| b.0.contains(mouse))
             || subject.is_some_and(|what| slide::hit(&game, what, slide_page, mouse).is_some());
+        #[cfg(target_os = "macos")]
+        if clicked && !on_window && !riding && tool == Tool::Look && is_mouse_button_down(MouseButton::Left) {
+            let k = macroquad::miniquad::window::native_dpi_scale() / macroquad::miniquad::window::dpi_scale();
+            map_drag.start(mouse / k);
+        }
         // A left drag turns Free Camera only if it began on the ground, outside the UI.
         // The pointer is never grabbed, so windows can take the next press.
         if can_fly && flying.is_some() && !on_window && !ui_click && is_mouse_button_pressed(MouseButton::Left) {
@@ -3100,7 +3373,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             .filter(|_| orbit && !on_paint && near_train.is_none() && !hud.covers(mouse) && !list.rect(&game).contains(mouse));
         let works = places.and_then(|m| m.works.under_ray(&game.world, ro, rd)).map(|(i, far)| (game.world.cities.len() + i, far));
         let city = places.and_then(|m| m.city_under(ro, rd));
-        pointed = works.or(city).map(|p| p.0).map(|p| pointed.filter(|q| q.0 == p).unwrap_or((p, get_time())));
+        // A lifted finger leaves no hover target. Otherwise the last tap
+        // opens detail panels as unrelated towns pan underneath it.
+        #[cfg(target_os = "ios")]
+        let hover = ipad::hover();
+        #[cfg(not(target_os = "ios"))]
+        let hover = true;
+        pointed = works.or(city).filter(|_| hover).map(|p| p.0).map(|p| pointed.filter(|q| q.0 == p).unwrap_or((p, get_time())));
         if right_click && tool != Tool::Look {
             // the right button puts a tool away
             tool = Tool::Look;
@@ -3201,6 +3480,18 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let mut label: Option<(i64, Vec<String>)> = None;
         // a depot at the cursor: what it is and its price, or why not
         let mut depot: Option<Result<(&str, i64), String>> = None;
+        #[cfg(target_os = "ios")]
+        let (cursor, confirm) = {
+            let (pin, confirm) = ipad::placement(tool, hit, clicked && !on_window, on_map);
+            let aiming = matches!(
+                tool,
+                Tool::Station | Tool::Signal | Tool::Parallel(_) | Tool::Track(Some(_)) | Tool::TrackFree(_) | Tool::TrackCut(..)
+            );
+            (if aiming { pin } else { cursor }, confirm)
+        };
+        #[cfg(not(target_os = "ios"))]
+        let confirm = false;
+        let place_now = if cfg!(target_os = "ios") { confirm } else { let_go };
         match (tool, cursor) {
             (Tool::Look, _) | (_, None) => {}
             (Tool::Signal, Some(cursor)) => {
@@ -3214,7 +3505,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     }
                     None => ([cursor[0], cursor[1], game.world.surface_at(cursor).0], 0.0),
                 });
-                if let Some((p, s)) = spot.filter(|_| let_go) {
+                if let Some((p, s)) = spot.filter(|_| place_now) {
                     _ = game.place_signal(p, s);
                 }
             }
@@ -3237,7 +3528,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     },
                     Err(e) => Err(e.to_string()),
                 });
-                if let_go {
+                if place_now {
                     let built = match &spot {
                         Some(s) => game.build_station_at(s),
                         None => game.build_station(cursor, station_heading),
@@ -3261,7 +3552,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     let total = q.iter().map(|q| q.total).sum();
                     plan = q.iter().flat_map(|q| &q.plan).map(|p| (p.curve.clone(), p.spans.clone())).collect();
                     label = Some((total, quote_lines(q, opts.metric)));
-                    if clicked && start.is_some() {
+                    let purchase = if cfg!(target_os = "ios") { confirm } else { clicked };
+                    if purchase && start.is_some() {
                         match game.build_parallel(pts) {
                             Ok(_) => {
                                 tool = Tool::Look;
@@ -3284,7 +3576,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     match start {
                         Some(st) => {
                             tool = Tool::Parallel(Some(st));
-                            lay = Lay { press: Some(mouse.into()), since: get_time(), ..Lay::default() };
+                            if !cfg!(target_os = "ios") {
+                                lay = Lay { press: Some(mouse.into()), since: get_time(), ..Lay::default() };
+                            }
                             message.clear();
                         }
                         None => failed = true,
@@ -3292,7 +3586,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 }
             }
             (Tool::Parallel(Some(st)), Some(cursor)) => {
-                let pulled = lay.pulled(mouse.into());
+                let purchase = if cfg!(target_os = "ios") {
+                    confirm
+                } else {
+                    let pulled = lay.pulled(mouse.into());
+                    clicked || pulled
+                };
                 match smr_game::parallel::points(&game, st, cursor) {
                     Some(pts) => {
                         match game.parallel_quotes(&pts) {
@@ -3306,7 +3605,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                             }
                         }
                         // clicked, or pulled from the start and let go (state 9)
-                        if clicked || pulled {
+                        if purchase {
                             lay = Lay::default();
                             match game.build_parallel(&pts) {
                                 Ok(_) => {
@@ -3317,7 +3616,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                         }
                     }
                     None => {
-                        if clicked || pulled {
+                        if purchase {
                             failed = true;
                             lay = Lay::default();
                         }
@@ -3341,7 +3640,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     match start {
                         Some(t) => {
                             tool = t;
-                            lay = Lay { press: Some(mouse.into()), since: get_time(), ..Lay::default() };
+                            if !cfg!(target_os = "ios") {
+                                lay = Lay { press: Some(mouse.into()), since: get_time(), ..Lay::default() };
+                            }
                             message.clear();
                         }
                         None => failed = true,
@@ -3353,7 +3654,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 // pulled 50 pixels from the start it lays track where it is let go; held half a
                 // second on a free end it turns that end; a short click just builds
                 let up = !is_mouse_button_down(MouseButton::Left);
-                let mut fire = lay.pulled(mouse.into());
+                let mut fire = if cfg!(target_os = "ios") { confirm } else { lay.pulled(mouse.into()) };
                 let pressed = lay.press.is_some() && !lay.drag;
                 // raise or lower the far end, three times faster by the keys with
                 // Shift; Enter or Backspace puts it back on the ground
@@ -3418,7 +3719,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     None if let Some((p, s)) = cut => game.quote_cut(p, s, target),
                     None => game.quote_free(start, target),
                 };
-                if clicked && lay.press.is_none() && !lay.drag && lay.hold.is_none() && quote.is_ok() {
+                if !cfg!(target_os = "ios") && clicked && lay.press.is_none() && !lay.drag && lay.hold.is_none() && quote.is_ok() {
                     // onto the middle of a track at once, else when the button comes up
                     match target {
                         Target::Piece(..) => fire = true,
@@ -3471,7 +3772,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // ---------- 3D ----------
         terrain.free_replaced();
         if opts.zoom_out > 1
-            && let Err(e) = terrain.from_far(&game.world)
+            && let Err(e) = terrain.extend_far(&game.world, if cfg!(target_os = "ios") { 2 } else { usize::MAX })
         {
             eprintln!("the ground from far out: {e:#}");
         }
@@ -3486,6 +3787,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
             eprintln!("terrain refresh {:?}: {:?}", r, t0.elapsed());
             clutter_stale = Some(get_time());
+            if let Some(scene) = &mut scenery {
+                scene.scan = None;
+            }
             if let Some(f) = &mut fields {
                 f.tend(&game.world, &game.net);
             }
@@ -3503,14 +3807,17 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 (plan_key, now, get_time())
             });
         }
-        if clutter_stale.is_some_and(|t| get_time() - t > 1.0) {
-            clutter_stale = None;
-            let t0 = std::time::Instant::now();
-            if let Some(m) = models.as_mut() {
-                clutter = build_clutter(m, install, &game.world, trees);
+        if let (Some(at), Some(scene), Some(m)) = (clutter_stale, &mut scenery, &mut models)
+            && (at == 0. || get_time() - at > 1.0)
+        {
+            // Keep the old buffers visible until the replacement is whole.
+            let rows = if cfg!(target_os = "ios") && clutter.is_some() { 32 } else { game.world.grid };
+            let next = scene.advance(m, &game.world, trees, rows);
+            if scene.scan.is_none() {
+                clutter = next;
                 clutter_built += 1;
+                clutter_stale = None;
             }
-            eprintln!("clutter rebuild: {:?}", t0.elapsed());
         }
         if let Some(m) = models.as_mut() {
             m.sync_buildings(&mut game, &plan, ghost_station);
@@ -3526,11 +3833,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         let mut meshes = Vec::new();
         let sun = atmosphere.advance(&opts, if held { 0.0 } else { dt });
-        if sun != atmosphere.previous {
+        if atmosphere.shadow_sun != atmosphere.previous {
             shadows.forget();
-            atmosphere.previous = sun;
+            atmosphere.previous = atmosphere.shadow_sun;
         }
-        smr_game::light::set_direction(sun);
+        smr_game::light::set_direction(atmosphere.shadow_sun);
         // station buildings and signals
         let mut small: Vec<(String, Mat4)> = Vec::new();
         let mut stand: Vec<(usize, Mat4)> = Vec::new();
@@ -3637,12 +3944,18 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             terrain.set_shadows(&shadows);
             shared.borrow_mut().cache.set_shadows(&shadows);
         }
+        smr_game::light::set_direction(sun);
         perf::mark("shadows");
         let (water, level) = (terrain.quality() > 0 && terrain.water_in(matrix), game.world.water_level(0, 0));
         let mirrors = opts.reflections && water;
         if let Some(m) = models.as_mut().filter(|_| mirrors) {
+            #[cfg(target_os = "macos")]
+            terrain.trace_water(opts.ray_water, m.track_key, m.track.iter().filter_map(|(_, piece)| piece.bridges.as_ref()));
             mirror.resolution(opts.mirror_quality);
-            mirror.over(matrix, level, |view| m.draw_mirrored(view, camera.position, &game, &terrain, clutter.as_ref()));
+            let side = mirror.picture.width();
+            mirror.over(matrix, level, |view| {
+                terrain.reflect(matrix, view, side, || m.draw_mirrored(view, camera.position, &game, &terrain, clutter.as_ref()));
+            });
         }
         terrain.set_mirror(mirrors.then_some(&mirror));
         if water {
@@ -3690,8 +4003,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         smr_game::light::set_direction(sun);
         // so the edge of the map shows, and through the edges of the gravel
-        clear_background(smr_game::scene3d::HAZE);
+        camera.render_target = optics.world_target(&opts);
         set_camera(&camera);
+        clear_background(smr_game::scene3d::HAZE);
         perf::mark("maps");
         if let Some(m) = models.as_mut() {
             m.cache.set_eye(Some(camera.position));
@@ -3783,7 +4097,26 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // ---------- 2D overlay ----------
         set_default_camera();
         smr_game::light::set_direction(smr_game::light::SUN);
-        optics.draw(&opts, &camera, sun, if opts.no_clouds { &clear_sky } else { &clouds.picture }, clouds_at, dt);
+        #[cfg(target_os = "macos")]
+        let contacts = models.as_ref().filter(|m| !m.bare).and_then(|m| {
+            terrain.contact_scene(
+                optics.traces_contacts(),
+                m.track_key,
+                m.buildings.as_ref().map(|b| b.0),
+                m.track.iter().filter_map(|(_, piece)| piece.bridges.as_ref()),
+                || m.cache.city_geometry(&game),
+            )
+        });
+        optics.draw(
+            &opts,
+            &camera,
+            sun,
+            if opts.no_clouds { &clear_sky } else { &clouds.picture },
+            clouds_at,
+            dt,
+            #[cfg(target_os = "macos")]
+            contacts,
+        );
         atmosphere.draw(&opts, &game, &matrix);
         // what the painting window covers does not see the mouse
         let pointer = mouse;
@@ -3796,6 +4129,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let eye = labels::Eye { matrix: &matrix, at: camera_at, ahead: (camera.target - camera_at).normalize() };
         let mut panels = hud.panels().to_vec();
         panels.push(list.rect(&game));
+        #[cfg(target_os = "ios")]
+        panels.push(ipad::toolbar_bounds(tool));
+        if debug.level == 0 {
+            panels.push(debug.meter.bounds());
+        }
         panels.extend(
             top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window | TopButton::North).then_some(rect)),
         );
@@ -3861,7 +4199,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         } else {
             toolui::Step::Click
         };
-        toolui::hint(tool, step);
+        if !cfg!(target_os = "ios") {
+            toolui::hint(tool, step);
+        }
         let gone = format!("Your railroad was taken over. Game over ({} loads the quick save).", keys::by_system("Cmd+Shift+L", "F12"));
         // our own messages go after ten seconds
         if message != message_seen.0 {
@@ -4237,6 +4577,34 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             headless::finish();
             return After::Quit;
         }
+        #[cfg(target_os = "ios")]
+        if on_map && buy.is_none() && !game_menu && !others && !choosing && naming.is_none() && !painting && reports.open.is_none() {
+            ipad::bar(tool, &matrix, paused);
+            if debug.level == 0 {
+                ipad::meter_button(debug.meter.bounds());
+            }
+        }
+        #[cfg(target_os = "ios")]
+        if let Some(d) = buy
+            .as_ref()
+            .filter(|d| d.picking.is_none() && !d.popup && d.train.is_none() && d.stops.len() >= 2 && route_ask.is_none() && !others)
+        {
+            ipad::route_buttons(d.stops.len());
+        }
+        #[cfg(target_os = "ios")]
+        ipad::announce(
+            if buy.is_some() {
+                "routing"
+            } else if on_map {
+                tool_name
+            } else {
+                "menu"
+            },
+            &game,
+            paused,
+            #[cfg(target_abi = "sim")]
+            &cam,
+        );
         perf::mark("overlay");
         next_frame().await;
         perf::mark("next");
@@ -4526,6 +4894,18 @@ impl Models {
             self.vehicles.insert(key.clone(), v);
         }
         self.vehicles[&key].clone()
+    }
+
+    /// Load each existing consist once before the first animated frame.
+    #[cfg(target_os = "ios")]
+    async fn prepare_trains(&mut self, game: &Game, loading: &loading::Loading, tex: &mut ui::UiTex) {
+        self.cache.get(&self.assets, "trackendblock.nif");
+        for trains in game.trains.chunks(8) {
+            for train in trains {
+                self.whole(train);
+            }
+            loading.step(tex, 8).await;
+        }
     }
 
     /// May another model of this train be read now? Of a new one it is one in a frame, so that it
@@ -5479,35 +5859,54 @@ fn answer(line: &str, game: &mut Game, cam: &mut Cam) {
 }
 
 /// Trees, rocks and shrubs from the atlas, instanced on the GPU.
-fn build_clutter(
-    m: &mut Models,
-    install: &std::path::Path,
-    world: &smr_game::world::World,
-    density: u8,
-) -> Option<smr_game::render_model::Instanced> {
-    use smr_game::clutter::{ClutterSets, place};
-    let sets = ClutterSets::load(install).map_err(|e| eprintln!("clutter: {e:#}")).ok()?;
-    // none beside an industry in the country
-    let keep_out: Vec<([f32; 2], f32)> =
-        world.industries.iter().filter(|i| i.city.is_none()).map(|i| (i.at(), world.industry_types[i.ty].half_diag)).collect();
-    let groups: Vec<InstGroup> = place(world, &sets, density.into(), &keep_out)
-        .into_iter()
-        .map(|((kind, k), instances)| {
-            let list = match kind {
-                0 => &sets.trees,
-                1 => &sets.rocks,
-                _ => &sets.shrubs,
-            };
-            InstGroup {
-                nif: list[k].nif.clone(),
-                instances,
-                shading: InstShading::Clutter { textures: sets.textures[kind as usize].clone(), weights: list[k].weights },
-            }
-        })
-        .collect();
-    let inst = m.cache.instanced(&m.assets, &groups)?;
-    eprintln!("clutter: {} instances", inst.instance_count());
-    Some(inst)
+struct Scenery {
+    sets: smr_game::clutter::ClutterSets,
+    scan: Option<SceneryScan>,
+}
+
+struct SceneryScan {
+    job: smr_game::clutter::Scatter,
+    keep_out: Vec<([f32; 2], f32)>,
+}
+
+impl Scenery {
+    fn load(install: &std::path::Path) -> Option<Self> {
+        let sets = smr_game::clutter::ClutterSets::load(install).map_err(|e| eprintln!("clutter: {e:#}")).ok()?;
+        Some(Self { sets, scan: None })
+    }
+
+    fn advance(&mut self, m: &mut Models, world: &World, density: u8, rows: usize) -> Option<smr_game::render_model::Instanced> {
+        let sets = &self.sets;
+        let SceneryScan { job, keep_out } = self.scan.get_or_insert_with(|| {
+            let keep_out: Vec<([f32; 2], f32)> =
+                world.industries.iter().filter(|i| i.city.is_none()).map(|i| (i.at(), world.industry_types[i.ty].half_diag)).collect();
+            SceneryScan { job: Default::default(), keep_out }
+        });
+        if !job.advance(world, sets, density.into(), keep_out, rows) {
+            return None;
+        }
+        let groups: Vec<InstGroup> = self
+            .scan
+            .take()
+            .unwrap()
+            .job
+            .finish()
+            .into_iter()
+            .map(|((kind, k), instances)| {
+                let list = match kind {
+                    0 => &sets.trees,
+                    1 => &sets.rocks,
+                    _ => &sets.shrubs,
+                };
+                InstGroup {
+                    nif: list[k].nif.clone(),
+                    instances,
+                    shading: InstShading::Clutter { textures: sets.textures[kind as usize].clone(), weights: list[k].weights },
+                }
+            })
+            .collect();
+        m.cache.instanced(&m.assets, &groups)
+    }
 }
 
 /// Top of the rails at arc length `s` of a piece.
@@ -5554,7 +5953,18 @@ fn autosave_path() -> std::path::PathBuf {
 
 /// A picture of the window's inside. What was drawn there half through is not so in it.
 fn screen_picture() -> Image {
+    #[cfg(not(target_vendor = "apple"))]
     let mut picture = get_screen_data();
+    #[cfg(target_vendor = "apple")]
+    let mut picture = if smr_game::native_metal() {
+        // SAFETY: render thread, flush all queued batches before the readback.
+        let mut gl = unsafe { get_internal_gl() };
+        gl.flush();
+        let (width, height, bytes) = gl.quad_context.capture_rgba();
+        Image { width: width as _, height: height as _, bytes }
+    } else {
+        get_screen_data()
+    };
     picture.bytes.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
     picture
 }
@@ -5661,6 +6071,10 @@ async fn can_load(path: &std::path::Path) -> bool {
 }
 
 fn quick_save_path() -> std::path::PathBuf {
+    #[cfg(all(target_os = "ios", target_abi = "sim"))]
+    if std::env::var_os("SMR_IPAD_TEST").is_some() {
+        return save_dir().join("simulator-test.json");
+    }
     save_dir().join("quick.json")
 }
 
@@ -6021,9 +6435,13 @@ fn draw_feature(game: &Game, e: usize, time: f32, models: Option<&mut Models>, t
     let eng = &game.world.engines[e];
     let (w, h) = (screen_width(), screen_height());
     match models.and_then(|m| m.roundhouse_view(eng, time)) {
-        Some(v) => {
-            draw_texture_ex(&v, 0.0, 0.0, WHITE, DrawTextureParams { dest_size: Some(vec2(w, h)), flip_y: true, ..Default::default() })
-        }
+        Some(v) => draw_texture_ex(
+            &v,
+            0.0,
+            0.0,
+            WHITE,
+            DrawTextureParams { dest_size: Some(vec2(w, h)), flip_y: !smr_game::native_metal(), ..Default::default() },
+        ),
         None => draw_rectangle(0.0, 0.0, w, h, Color::from_rgba(24, 20, 16, 255)),
     }
     let maker = if eng.manufacturer.is_empty() { eng.name.clone() } else { eng.manufacturer.clone() };
@@ -6392,8 +6810,8 @@ fn draw_customize(game: &Game, c: &Customize, mouse: Vec2, tex: &mut ui::UiTex, 
             WHITE,
             DrawTextureParams {
                 dest_size: Some(vec2(view.w, view.h)),
-                source: Some(Rect::new(0.0, h - top - rows, w, rows)),
-                flip_y: true,
+                source: Some(Rect::new(0.0, if smr_game::native_metal() { top } else { h - top - rows }, w, rows)),
+                flip_y: !smr_game::native_metal(),
                 ..Default::default()
             },
         );

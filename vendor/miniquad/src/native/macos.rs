@@ -28,6 +28,8 @@ pub struct MacosDisplay {
     view: ObjcId,
     gl_context: ObjcId,
     angle: Option<super::angle::Surface>,
+    display_link: ObjcId,
+
     fullscreen: bool,
     hidden: bool,
     windowed: Option<(NSRect, u64, u64)>,
@@ -470,6 +472,7 @@ pub fn define_cocoa_window_delegate() -> *const Class {
 
     extern "C" fn window_did_change_screen(this: &Object, _: Sel, _: ObjcId) {
         let payload = get_window_payload(this);
+        unsafe { match_display_rate(payload.window, payload.display_link) };
         if let Some((w, h)) = unsafe { payload.update_dimensions() } {
             if let Some(event_handler) = payload.context() {
                 event_handler.resize_event(w as _, h as _);
@@ -584,7 +587,52 @@ unsafe fn get_proc_address(name: *const u8) -> Option<unsafe extern "C" fn()> {
     Some(unsafe { std::mem::transmute_copy(&symbol) })
 }
 
-// methods for both metal or OPENGL view
+// Preserve ordinary wheel input for lists and non-game users. The map
+// consumes these point deltas separately, suppressing wheel zoom on the
+// same frame. Momentum has no counterpart on the touch screen.
+#[derive(Default, Copy, Clone)]
+pub struct Trackpad {
+    pub scroll: bool,
+    pub x: f32,
+    pub y: f32,
+    pub magnification: f32,
+}
+impl Trackpad {
+    fn precise_scroll(&mut self, dx: f32, dy: f32, phase: u64, momentum: u64, inverted: bool) {
+        // Some high-resolution mouse wheels are precise but have no gesture phases.
+        if phase == 0 && momentum == 0 {
+            return;
+        }
+        self.scroll = true;
+        if momentum == 0 {
+            // Match finger travel with either Natural Scrolling preference.
+            let sign = if inverted { 1.0 } else { -1.0 };
+            self.x += dx * sign;
+            self.y -= dy * sign;
+        }
+    }
+}
+
+#[test]
+fn precise_mouse_wheel_and_trackpad_momentum_do_not_orbit() {
+    let mut pad = Trackpad::default();
+    pad.precise_scroll(0., 15., 0, 0, true);
+    assert!(!pad.scroll);
+    pad.precise_scroll(2., -3., 4, 0, true);
+    pad.precise_scroll(-2., 3., 4, 0, false);
+    pad.precise_scroll(5., 9., 0, 4, true);
+    assert!(pad.scroll);
+    assert_eq!((pad.x, pad.y), (4., 6.));
+}
+
+thread_local! {
+    static TRACKPAD: std::cell::Cell<Trackpad> = std::cell::Cell::new(Trackpad::default());
+}
+pub fn take_trackpad() -> Trackpad {
+    TRACKPAD.take()
+}
+
+// Methods shared by Metal and OpenGL views.
 unsafe fn view_base_decl(decl: &mut ClassDecl) {
     extern "C" fn mouse_moved(this: &Object, _sel: Sel, event: ObjcId) {
         let payload = get_window_payload(this);
@@ -648,10 +696,25 @@ unsafe fn view_base_decl(decl: &mut ClassDecl) {
             if !msg_send![event, hasPreciseScrollingDeltas] {
                 dx *= 10.0;
                 dy *= 10.0;
+            } else {
+                let phase: u64 = msg_send![event, phase];
+                let momentum: u64 = msg_send![event, momentumPhase];
+                let inverted: BOOL = msg_send![event, isDirectionInvertedFromDevice];
+                let mut pad = TRACKPAD.get();
+                pad.precise_scroll(dx as f32, dy as f32, phase, momentum, inverted == YES);
+                TRACKPAD.set(pad);
             }
             if let Some(event_handler) = payload.context() {
                 event_handler.mouse_wheel_event(dx as f32, dy as f32);
             }
+        }
+    }
+    extern "C" fn magnify(_: &Object, _: Sel, event: ObjcId) {
+        let change: f64 = unsafe { msg_send![event, magnification] };
+        let mut pad = TRACKPAD.get();
+        if change.is_finite() && change > -1.0 {
+            pad.magnification += change.ln_1p() as f32;
+            TRACKPAD.set(pad);
         }
     }
     extern "C" fn reset_cursor_rects(this: &Object, _sel: Sel) {
@@ -913,6 +976,10 @@ unsafe fn view_base_decl(decl: &mut ClassDecl) {
         other_mouse_up as extern "C" fn(&Object, Sel, ObjcId),
     );
     decl.add_method(
+        sel!(magnifyWithEvent:),
+        magnify as extern "C" fn(&Object, Sel, ObjcId),
+    );
+    decl.add_method(
         sel!(scrollWheel:),
         scroll_wheel as extern "C" fn(&Object, Sel, ObjcId),
     );
@@ -936,6 +1003,7 @@ unsafe fn view_base_decl(decl: &mut ClassDecl) {
 }
 
 pub fn define_opengl_view_class() -> *const Class {
+    if let Some(class) = Class::get("MiniquadOpenGLView") { return class; }
     extern "C" fn reshape(this: &Object, _sel: Sel) {
         let payload = get_window_payload(this);
         unsafe {
@@ -978,7 +1046,7 @@ pub fn define_opengl_view_class() -> *const Class {
     }
 
     let superclass = class!(NSView);
-    let mut decl: ClassDecl = ClassDecl::new("RenderViewClass", superclass).unwrap();
+    let mut decl: ClassDecl = ClassDecl::new("MiniquadOpenGLView", superclass).unwrap();
     unsafe {
         decl.add_method(sel!(reshape), reshape as extern "C" fn(&Object, Sel));
         decl.add_method(
@@ -997,25 +1065,59 @@ pub fn define_opengl_view_class() -> *const Class {
     decl.register()
 }
 
+// QuartzCore's CAFrameRateRange is passed by value.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FrameRateRange {
+    minimum: f32,
+    maximum: f32,
+    preferred: f32,
+}
+
+unsafe fn match_display_rate(window: ObjcId, link: ObjcId) {
+    if link.is_null() {
+        return;
+    }
+    let screen: ObjcId = msg_send![window, screen];
+    if screen.is_null() {
+        return;
+    }
+    let rate: i64 = msg_send![screen, maximumFramesPerSecond];
+    if rate > 0 {
+        let peak = rate as f32;
+        let range = FrameRateRange { minimum: peak, maximum: peak, preferred: peak };
+        let () = msg_send![link, setPreferredFrameRateRange:range];
+        eprintln!("Metal display target: {rate} Hz");
+    }
+}
+
 pub fn define_metal_view_class() -> *const Class {
+    if let Some(class) = Class::get("MiniquadMetalView") { return class; }
     let superclass = class!(MTKView);
-    let mut decl = ClassDecl::new("RenderViewClass", superclass).unwrap();
+    let mut decl = ClassDecl::new("MiniquadMetalView", superclass).unwrap();
     decl.add_ivar::<*mut c_void>("display_ptr");
 
     extern "C" fn draw_rect(this: &Object, _sel: Sel, _: ObjcId) {
         let payload = get_window_payload(this);
         unsafe {
-            let current_runloop = msg_send_![class!(NSRunLoop), currentRunLoop];
-            let current_mode: ObjcId = msg_send![current_runloop, currentMode];
-            // Not checking name, assuming that this is NSEventTrackingRunLoopMode
-            // For metal backend this is nil during regular draw_rect calls
-            if current_mode != nil {
+            let drawable: ObjcId = msg_send![this, currentDrawable];
+            if !drawable.is_null() {
                 perform_redraw(payload, AppleGfxApi::Metal, true);
             }
         }
     }
 
+    extern "C" fn display_tick(this: &Object, _: Sel, _: ObjcId) {
+        unsafe {
+            let () = msg_send![this, draw];
+        }
+    }
+
     unsafe {
+        decl.add_method(
+            sel!(displayTick:),
+            display_tick as extern "C" fn(&Object, Sel, ObjcId),
+        );
         decl.add_method(
             sel!(drawRect:),
             draw_rect as extern "C" fn(&Object, Sel, ObjcId),
@@ -1037,13 +1139,13 @@ unsafe fn create_metal_view(_: &mut MacosDisplay, sample_count: i32, _: bool) ->
     let mtl_device_obj = MTLCreateSystemDefaultDevice();
     let view_class = define_metal_view_class();
     let view: ObjcId = msg_send![view_class, alloc];
-    let view: ObjcId = msg_send![view, init];
-
-    let () = msg_send![view, setDevice: mtl_device_obj];
+    let view: ObjcId = msg_send![view, initWithFrame: NSRect::new(0.,0.,1.,1.) device:mtl_device_obj];
+    msg_send_![mtl_device_obj, release];
+    let () = msg_send![view, setFramebufferOnly:false];
     let () = msg_send![view, setColorPixelFormat: MTLPixelFormat::BGRA8Unorm];
     let () = msg_send![
         view,
-        setDepthStencilPixelFormat: MTLPixelFormat::Depth32Float_Stencil8
+        setDepthStencilPixelFormat: MTLPixelFormat::Depth32Float
     ];
     let () = msg_send![view, setSampleCount: sample_count];
     let () = msg_send![view, setPaused: true];
@@ -1087,6 +1189,10 @@ unsafe fn create_opengl_view(
 
     let glpixelformat_obj = msg_send_![class!(NSOpenGLPixelFormat), alloc];
     let glpixelformat_obj = msg_send_![glpixelformat_obj, initWithAttributes: attrs.as_ptr()];
+    // A preference saved on another GPU can exceed this display's limit.
+    if glpixelformat_obj.is_null() && sample_count > 1 {
+        return create_opengl_view(display, 1, high_dpi);
+    }
     assert!(!glpixelformat_obj.is_null());
 
     let view_class = define_opengl_view_class();
@@ -1096,6 +1202,7 @@ unsafe fn create_opengl_view(
     let gl_context = msg_send_![class!(NSOpenGLContext), alloc];
 
     display.gl_context = msg_send![gl_context, initWithFormat: glpixelformat_obj shareContext: nil];
+    msg_send_![glpixelformat_obj, release];
 
     // Set the swap interval to 0 to disable vsync, because we're using CVDisplayLink for frame pacing
     // and we don't want to have an extra vsync delay on top of that.
@@ -1296,6 +1403,11 @@ unsafe fn perform_redraw(
     apple_gfx_api: AppleGfxApi,
     in_draw_rect: bool,
 ) {
+    // A Metal draw starts and ends inside MTKView's callback. Never tick both here and in drawRect.
+    if apple_gfx_api == AppleGfxApi::Metal && !in_draw_rect {
+        msg_send_!(display.view, draw);
+        return;
+    }
     if display.event_handler.is_none() {
         let f = display.f.take().unwrap();
         display.event_handler = Some(f());
@@ -1325,7 +1437,7 @@ unsafe fn perform_redraw(
     }
     unsafe {
         // reduce CPU usage hen window is in background
-        if display.occluded && !display.hidden {
+        if display.occluded && !display.hidden && display.display_link.is_null() {
             let now = Instant::now();
             let framerate = 60.0;
             let period = (1.0 / framerate * 1000.) as u64;
@@ -1341,24 +1453,20 @@ unsafe fn perform_redraw(
         }
         match apple_gfx_api {
             AppleGfxApi::OpenGl => {
-                if display.hidden {
-                    gl::glFlush();
-                } else if let Some(angle) = &display.angle {
+                if let Some(angle) = &display.angle {
                     angle.present();
+                } else if display.hidden {
+                    gl::glFlush();
                 } else {
                     msg_send_!(display.gl_context, flushBuffer);
                 }
             }
-            AppleGfxApi::Metal => {
-                if !in_draw_rect && !display.hidden {
-                    msg_send_!(display.view, draw);
-                }
-            }
+            AppleGfxApi::Metal => {}
         };
     }
 }
 
-pub unsafe fn run<F>(conf: crate::conf::Conf, f: F)
+pub unsafe fn run<F>(mut conf: crate::conf::Conf, f: F)
 where
     F: 'static + FnOnce() -> Box<dyn EventHandler>,
 {
@@ -1378,6 +1486,8 @@ where
         window: std::ptr::null_mut(),
         gl_context: std::ptr::null_mut(),
         angle: None,
+        display_link: nil,
+
         fullscreen: false,
         hidden: conf.hidden,
         windowed: None,
@@ -1453,7 +1563,23 @@ where
     //let () = msg_send![window, setReleasedWhenClosed: NO];
     let () = msg_send![window, setTitle: title];
 
-    let angle_dir = super::angle::directory();
+    let mut first = true;
+    while let Some((next, factory)) = run_view(&mut display, window, ns_app, &conf, first) {
+        first = false;
+        conf = next;
+        display.f = Some(factory);
+        display.gfx_api = conf.platform.apple_gfx_api;
+        display.update_requested = true;
+        let mut d = native_display().lock().unwrap();
+        d.gfx_api = display.gfx_api;
+        d.sample_count = conf.sample_count.max(1);
+    }
+}
+
+// Keep the NSWindow and event channel alive across renderer changes.
+unsafe fn run_view(display: &mut MacosDisplay, window: ObjcId, ns_app: ObjcId,
+                   conf: &crate::conf::Conf, first: bool) -> Option<crate::Replacement> {
+    let angle_dir = conf.platform.apple_angle.then(|| super::angle_dir().expect("ANGLE libraries"));
     let view = match conf.platform.apple_gfx_api {
         AppleGfxApi::OpenGl if angle_dir.is_some() => {
             let view: ObjcId = msg_send![define_opengl_view_class(), alloc];
@@ -1461,18 +1587,14 @@ where
             let () = msg_send![view, setWantsLayer: YES];
             view
         }
-        AppleGfxApi::OpenGl => create_opengl_view(
-            &mut display,
-            conf.sample_count,
-            if conf.hidden { false } else { conf.high_dpi },
-        ),
-        AppleGfxApi::Metal => create_metal_view(&mut display, conf.sample_count, conf.high_dpi),
+        AppleGfxApi::OpenGl => create_opengl_view(display, conf.sample_count, conf.high_dpi && !conf.hidden),
+        AppleGfxApi::Metal => create_metal_view(display, conf.sample_count, conf.high_dpi),
     };
     {
         let mut d = native_display().lock().unwrap();
         d.view = view;
     }
-    (*view).set_ivar("display_ptr", &mut display as *mut _ as *mut c_void);
+    (*view).set_ivar("display_ptr", display as *mut _ as *mut c_void);
 
     if !conf.hidden {
         // Tell the view to accept file drops. Without this, dragging files onto the window will do nothing.
@@ -1497,25 +1619,24 @@ where
     }
 
     let () = msg_send![window, setContentView: view];
+
     if let (AppleGfxApi::OpenGl, Some(dir)) = (conf.platform.apple_gfx_api, angle_dir) {
         let layer: ObjcId = msg_send![view, layer];
         let scale: f64 = if conf.hidden { 1.0 } else { msg_send![window, backingScaleFactor] };
         let () = msg_send![layer, setContentsScale: scale];
-        let interval = conf.platform.swap_interval.unwrap_or(if conf.hidden { 0 } else { 1 });
         display.angle = Some(super::angle::Surface::new(
-            dir.as_ref(), layer.cast(), conf.sample_count, interval,
+            dir.as_ref(), layer.cast(), conf.sample_count, conf.platform.swap_interval.unwrap_or(1),
         ));
     }
-
     assert!(!view.is_null());
 
     if !conf.hidden {
         let () = msg_send![window, makeFirstResponder: view];
         let _ = display.update_dimensions();
-        let () = msg_send![window, center];
+        if first { let () = msg_send![window, center]; }
         let () = msg_send![window, setAcceptsMouseMovedEvents: YES];
 
-        if conf.fullscreen {
+        if first && conf.fullscreen {
             let () = msg_send![window, toggleFullScreen: nil];
         }
 
@@ -1523,37 +1644,49 @@ where
         let () = msg_send![window, makeKeyAndOrderFront: nil];
     }
 
-    let () = msg_send![ns_app, finishLaunching];
+    if first { let () = msg_send![ns_app, finishLaunching]; }
+    let mut timer: ObjcId = nil;
 
-    if !conf.hidden {
-        // Found this here: https://github.com/kovidgoyal/kitty/issues/6341#issuecomment-1578348104
-        let current_runloop = msg_send_![class!(NSRunLoop), currentRunLoop];
-        let timer = match conf.platform.apple_gfx_api {
-            AppleGfxApi::OpenGl => msg_send_![class!(NSTimer), timerWithTimeInterval:0.016 // ~60FPS
-                                                               target:view
-                                                               selector:sel!(setNeedsDisplayHack)
-                                                               userInfo:nil
-                                                               repeats:YES],
-            AppleGfxApi::Metal => msg_send_![class!(NSTimer), timerWithTimeInterval:0.016 // ~60FPS
-                                                              target:view
-                                                              selector:sel!(draw)
-                                                              userInfo:nil
-                                                              repeats:YES],
+    let current_runloop = msg_send_![class!(NSRunLoop), currentRunLoop];
+    // On macOS 14+ the view's link follows its screen and runs during live resize.
+    // Keep just one source of draws, including while tracking the mouse.
+    if !conf.hidden && conf.platform.apple_gfx_api == AppleGfxApi::Metal && !conf.platform.blocking_event_loop {
+        let supports_link: bool = msg_send![view, respondsToSelector:sel!(displayLinkWithTarget:selector:)];
+        if supports_link {
+            display.display_link = msg_send![view, displayLinkWithTarget:view selector:sel!(displayTick:)];
+        }
+    }
+    let linked = !display.display_link.is_null();
+    if linked {
+        match_display_rate(window, display.display_link);
+        let () = msg_send![display.display_link, addToRunLoop:current_runloop forMode:NSRunLoopCommonModes];
+    } else if !conf.hidden {
+        // Legacy tracking mode workaround: https://github.com/kovidgoyal/kitty/issues/6341
+        let selector = match conf.platform.apple_gfx_api {
+            AppleGfxApi::OpenGl => sel!(setNeedsDisplayHack),
+            AppleGfxApi::Metal => sel!(draw),
         };
+        timer = msg_send_![class!(NSTimer), timerWithTimeInterval:0.016
+            target:view selector:selector userInfo:nil repeats:YES];
         msg_send_![current_runloop, addTimer:timer forMode:NSEventTrackingRunLoopMode];
     }
 
     // Basically reimplementing msg_send![ns_app, run] here
     let distant_future: ObjcId = msg_send![class!(NSDate), distantFuture];
     let distant_past: ObjcId = msg_send![class!(NSDate), distantPast];
-    let frame_pacer = if conf.platform.blocking_event_loop || conf.hidden {
+    let frame_pacer = if linked || conf.hidden || conf.platform.blocking_event_loop {
         None
     } else {
         FramePacer::new()
     };
     let mut done = false;
+    let mut next = None;
     while !(done || crate::native_display().lock().unwrap().quit_ordered) {
 
+        if let Some(request) = crate::replacement() {
+            next = Some(request);
+            break;
+        }
         // Wait at the top for just in time rendering
         if let Some(frame_pacer) = frame_pacer.as_ref() {
             frame_pacer.wait_next_frame(Duration::from_millis(50));
@@ -1568,6 +1701,21 @@ where
             if d.quit_requested || d.quit_ordered {
                 done = true;
             }
+        }
+
+        if linked {
+            // AppKit services the display link while waiting for input. Bound the
+            // wait so requests (including quit) are handled even with no events.
+            let pool: ObjcId = msg_send![class!(NSAutoreleasePool), new];
+            let until: ObjcId = msg_send![class!(NSDate), dateWithTimeIntervalSinceNow:0.016f64];
+            let event: ObjcId = msg_send![ns_app, nextEventMatchingMask:NSEventMask::NSAnyEventMask
+                untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
+            if event != nil {
+                display.generate_swallowed_key_events(event);
+                let () = msg_send![ns_app, sendEvent:event];
+            }
+            let () = msg_send![pool, drain];
+            continue;
         }
 
         let block_on_wait = conf.platform.blocking_event_loop && !display.update_requested;
@@ -1592,8 +1740,31 @@ where
         }
 
         if !conf.platform.blocking_event_loop || display.update_requested {
-            perform_redraw(&mut display, conf.platform.apple_gfx_api, false);
+            perform_redraw(display, conf.platform.apple_gfx_api, false);
         }
 
     }
+    if linked {
+        let () = msg_send![display.display_link, invalidate];
+    }
+    if timer != nil {
+        let () = msg_send![timer, invalidate];
+    }
+    let next = next?;
+    display.display_link = nil;
+    if let Some(mut handler) = display.event_handler.take() {
+        handler.before_view_replacement();
+    }
+    display.angle.take();
+    if display.gl_context != nil {
+        msg_send_![class!(NSOpenGLContext), clearCurrentContext];
+        msg_send_![display.gl_context, clearDrawable];
+        msg_send_![display.gl_context, release];
+        display.gl_context = nil;
+    }
+    let () = msg_send![window, setContentView:nil];
+    msg_send_![view, release];
+    display.view = nil;
+    native_display().lock().unwrap().view = nil;
+    Some(next)
 }

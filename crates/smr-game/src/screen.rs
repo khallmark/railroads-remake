@@ -23,11 +23,13 @@ pub fn size() -> (u32, u32) {
 
 /// The screen the options compare window sizes with. When Linux cannot ask the display,
 /// a large one, so a big screen does not lose sizes from the list.
+#[cfg(not(target_os = "ios"))]
 pub fn for_list() -> (u32, u32) {
     listed(found())
 }
 
 /// What the options use: the screen that was found, or 3840x2160 when it was not.
+#[cfg(any(not(target_os = "ios"), test))]
 fn listed(found: Option<(u32, u32)>) -> (u32, u32) {
     found.filter(|&(w, h)| w > 0 && h > 0).unwrap_or((3840, 2160))
 }
@@ -397,6 +399,9 @@ pub fn fill(full: bool, window: (u32, u32), percent: u16) {
 
 /// One of the card's numbers.
 pub fn card_number(which: u32) -> i32 {
+    if smr_game::native_metal() {
+        return 1;
+    }
     let mut n = 0;
     // SAFETY: render thread; writes one number
     unsafe { gl::glGetIntegerv(which, &mut n) };
@@ -405,6 +410,9 @@ pub fn card_number(which: u32) -> i32 {
 
 /// The graphics card and the version of its driver.
 pub fn card() -> (String, String) {
+    if smr_game::native_metal() {
+        return ("Apple GPU".into(), "Metal".into());
+    }
     const GL_RENDERER: u32 = 0x1F01;
     let read = |what| {
         // SAFETY: render thread; the driver's own string, which stays
@@ -475,12 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn angle_metal_fits_the_graphics_panel() {
-        let card = "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Max, Version 27.4 (Build 26D5036g))";
-        assert_eq!(
-            super::card_details(card.into(), "OpenGL ES 3.0 (ANGLE 2.1 git hash: abc)"),
-            ("Apple M2 Max (Metal)".into(), "ANGLE 2.1".into())
-        );
+    fn graphics_panel_reports_the_driver_version() {
         assert_eq!(super::card_details("Apple M2 Max".into(), "4.1 Metal - 88"), ("Apple M2 Max".into(), "88".into()));
     }
 

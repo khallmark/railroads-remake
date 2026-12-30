@@ -71,6 +71,28 @@ impl UiTex {
         });
     }
 
+    /// On iPad, drain the existing decoder during loading. Yield to UIKit
+    /// between batches and keep all GPU uploads on the render thread.
+    #[cfg(target_os = "ios")]
+    pub fn prepare_batch(&mut self) -> bool {
+        use std::time::{Duration, Instant};
+        let Some(queue) = &self.coming else { return false };
+        let until = Instant::now() + Duration::from_millis(4);
+        while Instant::now() < until {
+            match queue.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok((key, img)) => {
+                    self.cache.entry(key).or_insert_with(|| Some(put(&img)));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    self.coming = None;
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Take one of those pictures, once a frame.
     pub fn take(&mut self) {
         if let Some((key, img)) = self.coming.as_ref().and_then(|c| c.try_recv().ok()) {
@@ -405,7 +427,13 @@ pub fn draw_minimap(
     let at = |p: [f32; 2]| vec2(r.x + (p[0] / half + 1.0) * 0.5 * r.w, r.y + (1.0 - p[1] / half) * 0.5 * r.h);
     // track shows only as far as the picture itself shows it
     if let Some(t) = ground {
-        draw_texture_ex(t, r.x, r.y, WHITE, DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), flip_y: true, ..Default::default() });
+        draw_texture_ex(
+            t,
+            r.x,
+            r.y,
+            WHITE,
+            DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), flip_y: !smr_game::native_metal(), ..Default::default() },
+        );
     }
     // the player's own stations
     for s in (0..game.net.stations.len()).filter(|&s| game.net.stations[s].owner == 0) {
@@ -828,19 +856,39 @@ pub fn shine(t: &Texture2D, to: Rect) {
     lighten(|| draw_texture_ex(t, to.x, to.y, WHITE, DrawTextureParams { dest_size: Some(vec2(to.w, to.h)), ..Default::default() }));
 }
 
+thread_local!(static ADD: std::cell::RefCell<std::cell::OnceCell<Option<Material>>> = const {std::cell::RefCell::new(std::cell::OnceCell::new())});
+
+#[cfg(target_vendor = "apple")]
+pub fn reset_context() {
+    ADD.take();
+    ICONS.take();
+    KIT.take();
+    STAINS.take();
+}
+
 /// The light of the pictures `draw` draws is added to what is there.
 fn lighten(draw: impl FnOnce()) {
     use macroquad::miniquad::{BlendFactor, BlendState, Equation, PipelineParams};
     const VERT: &str = "#version 100\nattribute vec3 position; attribute vec2 texcoord; varying vec2 uv; uniform mat4 Model; uniform mat4 Projection;\nvoid main() { gl_Position = Projection * Model * vec4(position, 1.0); uv = texcoord; }";
     const FRAG: &str = "#version 100\nprecision mediump float; varying vec2 uv; uniform sampler2D Texture;\nvoid main() { gl_FragColor = vec4(texture2D(Texture, uv).rgb, 0.0); }";
-    thread_local!(static ADD: Option<Material> = load_material(
-        ShaderSource::Glsl { vertex: VERT, fragment: FRAG },
-        MaterialParams {
-            pipeline_params: PipelineParams { color_blend: Some(BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::One)), ..Default::default() },
-            ..Default::default()
-        },
-    ).ok());
-    ADD.with(|m| {
+    ADD.with_borrow(|cache| {
+        let m = cache.get_or_init(|| {
+            load_material(
+                if smr_game::native_metal() {
+                    ShaderSource::Msl { program: concat!(include_str!("../shaders/common.metal"), include_str!("../shaders/quad.metal")) }
+                } else {
+                    ShaderSource::Glsl { vertex: VERT, fragment: FRAG }
+                },
+                MaterialParams {
+                    pipeline_params: PipelineParams {
+                        color_blend: Some(BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::One)),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .ok()
+        });
         let Some(m) = m else { return };
         gl_use_material(m);
         draw();
