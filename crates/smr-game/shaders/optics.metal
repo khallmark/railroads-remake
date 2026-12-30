@@ -55,7 +55,7 @@ half visibility(texture2d<half> field,float2 uv,float z) {
     for (int y=0;y<2;++y) for (int x=0;x<2;++x) {
         int2 at=clamp(int2(floor(p))+int2(x,y),int2(0),size-1);
         float4 sample=float4(field.read(uint2(at)));
-        float delta=abs(dot(sample.ba,float2(65280,255))-z);
+        float delta=abs(dot(sample.zw,float2(65280,255))-z);
         float w=(x ? f.x : 1-f.x)*(y ? f.y : 1-f.y)*saturate(1-delta/max(6.0f,0.009f*z));
         blocked+=w*dot(sample.rg,float2(0.36,0.21));
         weight+=w;
