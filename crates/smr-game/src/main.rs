@@ -4006,6 +4006,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             slide::draw(&game, what, slide_page, lock_train, &mut uitex, &opts, mouse);
         }
         let mouse = pointer;
+        for r in alert_rows.iter().map(|r| r.0).chain(top_buttons.iter().map(|b| b.0)) {
+            monkey::spot(r);
+        }
         // the windows over the game, from the one at the back to the one in front
         let map_shown = buy.is_none() && !covered;
         for name in windows::all() {
@@ -4060,9 +4063,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             draw_game_menu(game.level().train_table, mouse);
         } else if keys_help {
             draw_keys();
-        }
-        for r in alert_rows.iter().map(|r| r.0).chain(top_buttons.iter().map(|b| b.0)) {
-            monkey::spot(r);
         }
         if leave.is_some() && monkey::stays() {
             leave = None;

@@ -260,6 +260,7 @@ pub fn draw_auction(game: &Game, tex: &mut UiTex, mouse: Vec2, last: &mut (i64, 
     }
     if go {
         let b = Rect::new(x, r.y + 474.0, 27.0, 27.0);
+        crate::monkey::spot(b);
         if let Some(t) = tex.tga("mainingame/Int_MinimapButtons.tga") {
             let (w, h) = (t.width() / 14.0, t.height() / 4.0);
             let row = if !b.contains(mouse) {
