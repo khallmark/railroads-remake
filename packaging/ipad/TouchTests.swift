@@ -1,6 +1,28 @@
 import XCTest
 
 final class TouchTests: XCTestCase {
+#if SMR_MULTIPLAYER
+    func testMultiplayerLobby() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--multiplayer"]
+        app.launch()
+        let board = app.otherElements["railroad"]
+        XCTAssertTrue(board.waitForExistence(timeout: 90))
+        let lobby = NSPredicate(format: "value CONTAINS 'Host game' AND value CONTAINS 'Paste invite'")
+        let ready = XCTNSPredicateExpectation(predicate: lobby, object: board)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
+        board.coordinate(withNormalizedOffset: CGVector(dx: 0.285, dy: 0.625)).tap()
+        let connected = NSPredicate(format: "value CONTAINS 'waiting for players'")
+        let host = XCTNSPredicateExpectation(predicate: connected, object: board)
+        XCTAssertEqual(XCTWaiter.wait(for: [host], timeout: 60), .completed)
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+#endif
+
     func testBuildRouteAndSave() {
         continueAfterFailure = false
         let app = XCUIApplication()

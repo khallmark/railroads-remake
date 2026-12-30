@@ -18,6 +18,9 @@ pub struct Player {
     pub railroad: String,
     /// Computer player (`+8` bit 0).
     pub ai: bool,
+    /// Additional human railroads have their own scenario records. Seat zero uses Game::goals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) progress: Option<Box<crate::goals::Progress>>,
     /// Taken over by another company (`+8` bit 1): skipped everywhere.
     pub out: bool,
     /// `iRobberSkill` 0..=4 of the character.
@@ -83,6 +86,7 @@ impl Player {
             name: name.into(),
             railroad: railroad.into(),
             ai,
+            progress: None,
             out: false,
             robber: 0,
             cash: START_CASH,

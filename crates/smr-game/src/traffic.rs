@@ -997,7 +997,7 @@ impl Game {
         let Some(plan) = t.plan.get(k) else { return t.length() };
         let long = t.engine_len() + plan.cars.iter().map(|&g| t.good_len(g)).sum::<f32>();
         // (a rival's train gets another list as it comes in)
-        if t.owner == 0 { long } else { long.max(t.length()) }
+        if self.players[t.owner].ai { long.max(t.length()) } else { long }
     }
 
     /// How train `t` stands at its stop `k` on run `r`, `long` as it comes and as it goes: where the

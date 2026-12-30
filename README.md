@@ -80,7 +80,7 @@ Choose *A Tycoon's Tale* in Scenario Setup for the holiday map.
 
 ## Known limitations
 
-- No multiplayer
+- [Enhanced multiplayer](docs/multiplayer.md) is an opt-in preview for private games.
 - No guided tutorial
 - English only
 

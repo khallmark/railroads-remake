@@ -6,6 +6,7 @@ extend-exclude = [
   "crates/smr-nif/NIFXML-LICENSE.txt",
   "LICENSE",
   "THIRD-PARTY-NOTICES.txt",
+  "MULTIPLAYER-NOTICES.txt",
   "Cargo.lock",
 ]
 

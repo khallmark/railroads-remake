@@ -57,9 +57,9 @@ const MOST_SHOWN: usize = 100;
 pub struct Game {
     pub world: World,
     pub net: Network,
-    /// Railroads: 0 is the human, then AI rivals.
+    /// Railroads: human seats first, then AI rivals.
     pub players: Vec<crate::players::Player>,
-    /// Player on whose behalf commands run (build, buy, bid); 0 = the human.
+    /// Player on whose behalf commands run (build, buy, bid); defaults to seat zero.
     pub actor: usize,
     pub trains: Vec<Train>,
     pub calendar: Calendar,
@@ -125,6 +125,8 @@ pub struct Game {
     pub events: crate::events::Events,
     /// A company the human just bought outright, waiting for Merge or Liquidate.
     pub pending_takeover: Option<usize>,
+    #[cfg(feature = "multiplayer")]
+    pub(crate) decisions: Vec<smr_protocol::Buyout>,
     /// 2D sound scripts to play (drained by the front end; not saved).
     pub cues: Vec<&'static str>,
     /// Cars that began to be loaded or were emptied (drained by the front end; not saved).
@@ -238,6 +240,9 @@ struct SaveFile {
     unlimited: bool,
     #[serde(default)]
     pending_takeover: Option<usize>,
+    #[cfg(feature = "multiplayer")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    decisions: Vec<smr_protocol::Buyout>,
     #[serde(default)]
     rules: crate::rules::Rules,
     /// The reshaped ground (`earthworks::export`); missing in older saves.
@@ -295,6 +300,9 @@ impl SaveFile {
             for m in &mut s.missions {
                 m.chain.iter_mut().chain(&mut m.stage).chain([&mut m.good]).for_each(|g| *g = now[*g]);
             }
+        }
+        for progress in self.players.iter_mut().filter_map(|p| p.progress.as_mut()) {
+            progress.shipped.iter_mut().for_each(|s| s.0 = now[s.0]);
         }
         self.goals.shipped.iter_mut().for_each(|s| s.0 = now[s.0]);
         self.events.mayor.iter_mut().for_each(|m| m.good = now[m.good]);
@@ -426,6 +434,8 @@ impl Game {
             routing: 1,
             events: Default::default(),
             pending_takeover: None,
+            #[cfg(feature = "multiplayer")]
+            decisions: Vec::new(),
             cues: Vec::new(),
             handled: Vec::new(),
             laid: Vec::new(),
@@ -620,6 +630,8 @@ impl Game {
             waiting: self.waiting.then_some(self.players[0].cash),
             unlimited: self.unlimited,
             pending_takeover: self.pending_takeover,
+            #[cfg(feature = "multiplayer")]
+            decisions: self.decisions.clone(),
             rules: self.rules.clone(),
             terrain: Some(crate::earthworks::export(&self.world)),
         }
@@ -738,8 +750,15 @@ impl Game {
         for (m, k) in f.markets.into_iter().zip(now) {
             g.markets[k] = m;
         }
+        // A multiplayer rejoin must preserve the live bid and countdown.
+        let multiplayer = g.players.iter().any(|p| p.progress.is_some());
+        if multiplayer {
+            g.begin_as_loaded();
+        }
         (g.auction, g.auction_queue) = (f.auction, f.auction_queue);
-        g.begin_as_loaded();
+        if !multiplayer {
+            g.begin_as_loaded();
+        }
         (g.news, g.news_at) = (f.news, f.news_at);
         (g.links, g.column, g.view) = (f.links, f.column, f.view);
         g.told = g.news.len();
@@ -762,6 +781,10 @@ impl Game {
         g.waiting = f.waiting.is_some();
         g.unlimited = f.unlimited;
         g.pending_takeover = f.pending_takeover;
+        #[cfg(feature = "multiplayer")]
+        {
+            g.decisions = f.decisions;
+        }
         // the ground as it was saved; older saves: the scenario ground, industry stamps, then
         // every track
         match &f.terrain {
@@ -855,7 +878,7 @@ impl Game {
         };
         // the player buys trains, engines and transfers into debt: from the buttons
         //  to the commands nothing asks
-        let credit = self.actor == 0 && matches!(line, "Trains" | "Train Rerouting");
+        let credit = !self.players[self.actor].ai && matches!(line, "Trains" | "Train Rerouting");
         ensure!(credit || amount <= self.players[self.actor].cash, "Not enough cash ({} needed)", money(amount));
         self.players[self.actor].cash -= amount;
         self.players[self.actor].outlay += amount;
@@ -1936,7 +1959,7 @@ impl Game {
     /// Anybody may lay track through a building, as in the original; with F10 rivals go
     /// around them.
     fn check_through(&self, q: &Quote) -> Result<()> {
-        ensure!(self.actor == 0 || !crate::network::shaping() || q.through.is_none(), "{}", q.through.unwrap_or_default());
+        ensure!(!self.players[self.actor].ai || !crate::network::shaping() || q.through.is_none(), "{}", q.through.unwrap_or_default());
         Ok(())
     }
 
@@ -1990,7 +2013,7 @@ impl Game {
     /// Pay for the track quoted and lay it.
     fn lay(&mut self, from: NodeId, to: Target, q: Quote, share: Option<(i64, i64)>) -> Result<NodeId> {
         let double = share.is_some();
-        let share = share.unwrap_or_else(|| Quote::shares(std::slice::from_ref(&q), self.actor != 0));
+        let share = share.unwrap_or_else(|| Quote::shares(std::slice::from_ref(&q), self.players[self.actor].ai));
         self.spend("Track".into(), share.0 * q.plan.len() as i64)?;
         let first = self.net.pieces.len();
         let n = self.net.build(from, to, q);
@@ -2041,7 +2064,7 @@ impl Game {
 
     /// Pay for the track quoted from a free point and lay it.
     fn lay_free(&mut self, to: Target, q: Quote, share: Option<(i64, i64)>, joins: bool) -> Result<NodeId> {
-        let share = share.unwrap_or_else(|| Quote::shares(std::slice::from_ref(&q), self.actor != 0));
+        let share = share.unwrap_or_else(|| Quote::shares(std::slice::from_ref(&q), self.players[self.actor].ai));
         self.spend("Track".into(), share.0 * q.plan.len() as i64)?;
         let first = self.net.pieces.len();
         let from = self.net.add_free_start(&q);
@@ -2366,7 +2389,7 @@ impl Game {
                     continue;
                 }
                 t.maintenance_in = 40;
-                t.review |= t.owner != 0 && t.review_due(self.calendar.turns);
+                t.review |= self.players[t.owner].ai && t.review_due(self.calendar.turns);
                 let upkeep = upkeep_of(t, maint[t.owner].0, maint[t.owner].1);
                 let p = &mut self.players[t.owner];
                 p.cash -= upkeep;
@@ -2451,7 +2474,7 @@ impl Game {
         if arrived && crate::ways::smart() {
             self.trains[i].strict = self.routing != 0;
         }
-        if arrived && self.trains[i].owner != 0 {
+        if arrived && self.players[self.trains[i].owner].ai {
             let t = &self.trains[i];
             let leg = t.leg;
             let actor = std::mem::replace(&mut self.actor, t.owner);
@@ -2558,7 +2581,7 @@ impl Game {
     /// track up to piece `last` there: on every track of every station, towards its `b` end and then
     /// `a`, 750 out where 1000 units of track run on without junction or signal.
     fn find_station_signals(&mut self, of: &[usize], last: usize) {
-        if self.actor != 0 {
+        if self.players[self.actor].ai {
             return;
         }
         let ways = of.iter().flat_map(|&st| self.net.station_tracks(st).into_iter().flat_map(move |p| [(st, p, true), (st, p, false)]));
@@ -2881,7 +2904,7 @@ impl Game {
         let samples = crate::structures::sample(&self.world, &self.world.structures, &curve);
         // the player's bridges and tunnels are found anew on the ground as the piece before left
         // it; a rival keeps those of its plan, and the price is the plan's
-        if self.actor == 0 {
+        if !self.players[self.actor].ai {
             self.net.fit_spans(&self.world, p, self.calendar.year, None);
         }
         let bridges = self.world.structures.bridged(&self.net.pieces[p].spans, curve.length);
@@ -2892,7 +2915,7 @@ impl Game {
             self.net.fit_spans(&self.world, q, self.calendar.year, None);
         }
         if let Some(t) = &mut self.towns {
-            t.laid(&curve, &self.net.pieces[p].spans, self.actor == 0);
+            t.laid(&curve, &self.net.pieces[p].spans, !self.players[self.actor].ai);
         }
     }
 

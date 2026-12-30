@@ -63,3 +63,9 @@ The vendored miniquad tests run separately from workspace tests.
 Run `sh packaging/build-macos.sh --super` to build the native app for this
 Mac in `target/super/Railroads-RE Extended (Super).app`. It uses the system
 Metal frameworks and the same shaders as the Cargo build.
+
+## Enhanced multiplayer
+
+See [private multiplayer](multiplayer.md) for packaging flags, protocol limits, test commands and remaining release checks.
+The session lives in `crates/smr-game/src/session`. Use `--features multiplayer` when building `smr-game`.
+Default game packages omit the transport. The networking crates can be tested independently without game data.

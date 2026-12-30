@@ -66,6 +66,20 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo clippy --locked --workspace --lib --bins
       - run: cargo test --locked --workspace --lib --bins
+      - run: cargo test --locked -p smr-game --features multiplayer
+      - run: cargo clippy --locked -p smr-game --all-targets --features multiplayer
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libx11-dev libxi-dev libgl1-mesa-dev
+      - run: cargo test --locked -p smr-net -p smr-protocol
+      - run: cargo build --locked -p smr-game --features multiplayer --bin smr-game
 
   msrv:
     name: oldest supported Rust
@@ -76,12 +90,12 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.95 --profile minimal
-      - run: cargo +1.95 check --locked --workspace --lib --bins
+      - run: cargo +1.95 check --locked --workspace --lib --bins --all-features
 
   # The one check that the branch rules ask for. Jobs can be added above without touching the rules.
   ci-ok:
     if: always()
-    needs: [style, dependencies, test, msrv]
+    needs: [style, dependencies, test, linux, msrv]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

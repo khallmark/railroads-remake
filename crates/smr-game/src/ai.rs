@@ -393,10 +393,15 @@ impl Game {
             let mut p = Player::new(&name, &format!("{last} Railroad"), true);
             p.robber = robber;
             p.ai_state = AiState { wake: 0, started: false, track_cap: TRACK_CAP, ..Default::default() };
-            self.companies.push(crate::stocks::Company::new(self.players.len()));
-            self.players.push(p);
-            self.apply_start(self.players.len() - 1);
+            self.add_company(p);
         }
+    }
+
+    pub(crate) fn add_company(&mut self, player: Player) {
+        let seat = self.players.len();
+        self.companies.push(crate::stocks::Company::new(seat));
+        self.players.push(player);
+        self.apply_start(seat);
     }
 
     /// Every railroad draws its own start city: one of the

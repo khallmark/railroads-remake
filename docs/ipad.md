@@ -123,3 +123,17 @@ It uses a simulator-only save slot. The desktop test loads that file using the
 same original data and advances the train to another arrival. To transfer a
 personal save, copy `railroads-re-experimental/quick.json` from the app's
 Documents folder in Files. Keep data folders, saves and test captures local.
+
+## Enhanced multiplayer preview
+
+Regenerate the project after changes to `build.sh`. Add `SMR_MULTIPLAYER=1` to the Xcode build or test command.
+In this build the lobby opens before the usual solo startup. Choose **Solo game** to continue offline.
+Import the map data before testing. The [multiplayer guide](multiplayer.md) describes invitations and checkpoints.
+
+To run the lobby touch test on the seeded simulator, append the following settings to the existing test command.
+
+```sh
+SMR_MULTIPLAYER=1 SWIFT_ACTIVE_COMPILATION_CONDITIONS=SMR_MULTIPLAYER -only-testing:TouchTests/TouchTests/testMultiplayerLobby
+```
+
+The test starts a LAN host. Grant the local network prompt if requested. For an unattended run, grant access beforehand.

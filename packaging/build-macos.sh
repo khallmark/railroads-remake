@@ -12,14 +12,14 @@ if [ "${1:-}" = --super ]; then
   exe=Railroads-RE-Super
   id=io.github.khallmark.railroads-re-super
   pkg="$target/super"
-  cargo build --locked --release -p smr-game --bin smr-game
+  build_game
 else
   exe="$name"
   id="io.github.gluchy1.$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
   pkg="$target/pkg"
   rustup target add aarch64-apple-darwin x86_64-apple-darwin
   for t in aarch64 x86_64; do
-    cargo build --locked --release -p smr-game --bin smr-game --target "$t-apple-darwin"
+    build_game --target "$t-apple-darwin"
   done
 fi
 app="$pkg/$name.app"
@@ -53,6 +53,7 @@ for n in 16 32 128 256; do
 done
 iconutil -c icns "$target/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 cp LICENSE THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
+if [ "${SMR_MULTIPLAYER:-0}" = 1 ]; then cat MULTIPLAYER-NOTICES.txt >> "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"; fi
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 if [ "${1:-}" = --super ]; then

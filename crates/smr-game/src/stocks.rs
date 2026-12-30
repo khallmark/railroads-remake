@@ -87,6 +87,18 @@ impl Company {
 }
 
 impl Game {
+    fn buyout_locked(&self, seat: usize) -> bool {
+        #[cfg(feature = "multiplayer")]
+        {
+            self.decisions.iter().any(|d| d.buyer as usize == seat || d.victim as usize == seat)
+        }
+        #[cfg(not(feature = "multiplayer"))]
+        {
+            let _ = seat;
+            false
+        }
+    }
+
     /// Cost for the acting player of one more share of `c` (a buyout when none are free).
     pub fn share_cost(&self, c: usize) -> i64 {
         self.companies[c].buy_price(self.actor)
@@ -112,6 +124,7 @@ impl Game {
     pub fn buy_share(&mut self, c: usize) -> Result<()> {
         let me = self.actor;
         ensure!(c < self.companies.len() && !self.players[c].out, "No such company");
+        ensure!(!self.buyout_locked(c) && !self.buyout_locked(me), "Buyout decision pending");
         let co = &self.companies[c];
         ensure!(co.cooldown[me] == 0, "Wait a moment before trading {} again", self.players[c].name);
         ensure!(co.held[me] < SHARES, "You own all of {}", self.players[c].name);
@@ -166,6 +179,7 @@ impl Game {
     pub fn sell_share(&mut self, c: usize) -> Result<()> {
         let me = self.actor;
         ensure!(c < self.companies.len() && !self.players[c].out, "No such company");
+        ensure!(!self.buyout_locked(c) && !self.buyout_locked(me), "Buyout decision pending");
         let co = &mut self.companies[c];
         ensure!(co.cooldown[me] == 0, "Wait a moment before trading again");
         if co.held[me] == 0 {
@@ -301,7 +315,7 @@ impl Game {
         let boost = 0.25 * self.companies[victim].price;
         self.companies[buyer].momentum += boost;
         self.stations_bought(buyer, &stations);
-        if victim == 0 {
+        if victim == 0 && self.net.humans <= 1 {
             // the local player taken over: game over
             self.goals.over = true;
         } else if buyer == 0 && self.players.iter().skip(1).all(|p| p.out) {
@@ -312,7 +326,10 @@ impl Game {
             .filter(|&c| c != buyer && c != victim && !self.players[c].out && self.companies[c].held[buyer] >= SHARES)
             .collect();
         for c in chain {
-            if self.players[buyer].ai {
+            if self.players[c].out || self.buyout_locked(c) {
+                continue;
+            }
+            if self.players[buyer].ai || self.net.humans > 1 {
                 self.take_over(buyer, c);
             } else if self.pending_takeover.is_none() {
                 self.pending_takeover = Some(c);

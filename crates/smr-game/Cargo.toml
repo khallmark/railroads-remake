@@ -7,6 +7,8 @@ default-run = "smr-game"
 license.workspace = true
 
 [dependencies]
+smr-protocol = { path = "../smr-protocol", optional = true }
+smr-net = { path = "../smr-net", optional = true }
 sevenz-rust2 = { version = "0.21.1", default-features = false }
 lzma-rust2 = { version = "0.19", default-features = false, features = ["std", "optimization"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
@@ -32,3 +34,6 @@ sk-vpx-sys = "0.16"
 oxideav-core = "0.3"
 oxideav-vp8 = "0.2.3"
 lewton = { version = "0.10", default-features = false }
+
+[features]
+multiplayer = ["dep:smr-protocol", "dep:smr-net"]
