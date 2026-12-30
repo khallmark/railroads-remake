@@ -42,11 +42,15 @@ regional placement. A regional save needs a build with Super’s version 4 reade
 | Pinch or spread | Zoom around the initial midpoint | Zoom without moving the preview |
 | Two fingers sliding vertically | Change the pitch | Tilt without moving the preview |
 | Two fingers sliding horizontally | Rotate the view | Rotate without moving the preview |
+| Two fingers sliding diagonally | Rotate and change pitch together | Orbit without moving the preview |
 | Release | Finish the gesture | Keep the preview until **Build**, **Place** or **Cancel** |
 
-The first clear two-finger movement sets the gesture until you lift.
-A twist never rotates the map. Lift and start a new gesture to switch
-between zoom, pitch and rotation. **North** resets heading and automatic pitch. Track height uses **Lower**, **Ground** and **Raise**.
+Within 10° of horizontal or vertical in either direction, a two-finger
+drag moves only that axis. As you steer diagonally, the second axis
+blends in until both have full sensitivity at 45°. Change direction
+without lifting. A pinch stays zoom-only even if you twist. Lift to
+switch between zooming and dragging. **North** resets heading and
+automatic pitch. Track height uses **Lower**, **Ground** and **Raise**.
 A finger lifting after a pinch cannot issue a tap. The initial pick of a track
 end uses a tap. Aiming begins after that pick. Desktop dialogs outside the
 first route still have small controls and keyboard-oriented interactions.

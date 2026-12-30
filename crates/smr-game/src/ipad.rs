@@ -18,8 +18,18 @@ struct Motion {
 #[derive(Clone, Copy)]
 enum TwoFinger {
     Zoom,
-    Pitch,
-    Rotate,
+    Orbit,
+}
+
+/// Keep full speed on the dominant axis. The other component starts at
+/// zero 10 degrees off-axis and reaches its full speed on a diagonal.
+fn orbit_delta(shift: Vec2) -> Vec2 {
+    let slope = 10f32.to_radians().tan();
+    let along = |a: f32, b: f32| {
+        let minor = (a.abs() - b.abs() * slope) / (1. - slope);
+        minor.clamp(0., a.abs()).copysign(a)
+    };
+    vec2(along(shift.x, shift.y), along(shift.y, shift.x))
 }
 
 struct Pair {
@@ -50,7 +60,7 @@ impl Pair {
             if spread >= SLOP && spread >= travel {
                 self.mode = Some(TwoFinger::Zoom);
             } else if travel >= SLOP && (a - x).dot(b - y) > 0. {
-                self.mode = Some(if shift.x.abs() > shift.y.abs() { TwoFinger::Rotate } else { TwoFinger::Pitch });
+                self.mode = Some(TwoFinger::Orbit);
             } else {
                 return;
             }
@@ -61,8 +71,11 @@ impl Pair {
                 motion.pivot = Some((self.start[0] + self.start[1]) * 0.5);
                 motion.zoom += (after.max(16.) / before.max(16.)).ln();
             }
-            TwoFinger::Rotate => motion.turn += shift.x * 0.5f32.to_radians(),
-            TwoFinger::Pitch => motion.tilt += shift.y * 0.004,
+            TwoFinger::Orbit => {
+                let delta = orbit_delta(shift);
+                motion.turn += delta.x * 0.5f32.to_radians();
+                motion.tilt += delta.y * 0.004;
+            }
         }
         self.last = now;
     }
@@ -352,16 +365,48 @@ mod tests {
     }
 
     #[test]
-    fn vertical_swipe_only_changes_pitch_until_lift() {
+    fn a_drag_can_change_direction_without_lifting() {
         let mut g = pair();
         g.event(Moved, 3, vec2(202., 66.));
         g.event(Moved, 7, vec2(99., 64.));
         g.flush_pair(false);
         assert!((g.motion.tilt + 0.14).abs() < 0.0001);
-        g.event(Moved, 3, vec2(232., 66.));
-        g.event(Moved, 7, vec2(119., 64.));
+        assert_eq!(g.motion.turn, 0.);
+        g.motion = Motion::default();
+        g.event(Moved, 3, vec2(232., 36.));
+        g.event(Moved, 7, vec2(129., 34.));
         g.flush_pair(false);
-        assert_eq!((g.motion.turn, g.motion.zoom, g.motion.pan), (0., 0., Vec2::ZERO));
+        assert!((g.motion.turn - 15f32.to_radians()).abs() < 0.0001);
+        assert!((g.motion.tilt + 0.12).abs() < 0.0001);
+        g.motion = Motion::default();
+        g.event(Moved, 3, vec2(202., 36.));
+        g.event(Moved, 7, vec2(99., 34.));
+        g.flush_pair(false);
+        assert!(g.motion.turn < 0.);
+        assert_eq!((g.motion.tilt, g.motion.zoom, g.motion.pan), (0., 0., Vec2::ZERO));
+    }
+
+    #[test]
+    fn ten_degree_axis_zones_blend_into_all_four_diagonals() {
+        for x in [-1., 1.] {
+            for y in [-1., 1.] {
+                let drag = |degrees: f32| vec2(x, y * degrees.to_radians().tan());
+                for degrees in [0., 9.99, 10.] {
+                    let v = drag(degrees);
+                    assert_eq!(orbit_delta(v), vec2(x, 0.));
+                    assert_eq!(orbit_delta(vec2(v.y, v.x)), vec2(0., x));
+                }
+                let just = orbit_delta(drag(10.01));
+                assert!(just.y * y > 0. && just.y.abs() < 0.001);
+                let v = drag(28.);
+                let blended = orbit_delta(v);
+                assert_eq!(blended.x, x);
+                assert!(blended.y * y > 0. && blended.y.abs() < v.y.abs());
+                assert_eq!(orbit_delta(vec2(v.y, v.x)), vec2(blended.y, x));
+                assert_eq!(orbit_delta(vec2(x, y)), vec2(x, y));
+            }
+        }
+        assert_eq!(orbit_delta(Vec2::ZERO), Vec2::ZERO);
     }
 
     #[test]
