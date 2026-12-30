@@ -33,7 +33,7 @@ def main():
         shutil.copytree(Path(__file__).resolve().parents[2] / "mods", root / "mods")
         for name, x in [("ok", 886), ("cancel", 954)]:
             # All engines, Right Now, add money, OK or Cancel, then F9.
-            save = run(binary, root, name, "GameRules", [(142, 599), (503, 124), (763, 198), (x, 694)])
+            save = run(binary, root, name, "GameRules", [(581, 604), (525, 124), (776, 270), (x, 694)])
             assert save["rules"]["any_year"] == (name == "ok"), name
             assert save["players"][0]["cash"] == 1_500_000, name
             assert save["version"] == 2 and not save.get("mod_data"), name

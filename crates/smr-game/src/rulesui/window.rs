@@ -2,7 +2,7 @@
 //! Lua returns plain data. Only player input can dispatch a command.
 use super::*;
 use anyhow::{Context, Result};
-use smr_game::interface::{Command, Form, Input, Item, Window};
+use smr_game::interface::{Command, Form, Input, Item, Row, Style, Tab, Window};
 
 pub(super) async fn pick(windows: &[Window]) -> usize {
     if windows.len() == 1 {
@@ -38,11 +38,63 @@ fn presets(form: &Form) -> Result<Vec<Known>> {
     Ok(known)
 }
 
+/// Room for the name of a group of rows, for a tab's notice, and for what a slider stands at.
+const HEADING: f32 = 26.0;
+const NOTICE: f32 = 30.0;
+const VALUE: f32 = 68.0;
+/// The button that undoes a row, and the most room a row takes.
+const UNDO: f32 = 58.0;
+const TALL: f32 = 50.0;
+/// Actions stand in this many columns.
+const COLUMNS: f32 = 5.0;
+
 #[derive(Clone, Copy)]
 enum Target<'a> {
     Level,
     Preset,
     Control(&'a Item),
+    Undo(&'a str),
+}
+
+/// The option a slider goes to from number `at` of `most` when its grip is put at `to`. One that is
+/// dragged takes the nearest; a key, which moves the grip by hundredths, always gets to the next.
+fn stop(at: usize, most: usize, to: f32, dragged: bool) -> usize {
+    let near = (to * most as f32).round() as usize;
+    let by = to - at as f32 / most.max(1) as f32;
+    if near != at || dragged || by.abs() < 0.002 {
+        near.min(most)
+    } else if by > 0.0 {
+        (at + 1).min(most)
+    } else {
+        at.saturating_sub(1)
+    }
+}
+
+/// Where the rows of a tab have their controls: from `x` on, `cell` for a button and two for others.
+struct Grid {
+    x: f32,
+    room: f32,
+    undo: bool,
+    cell: f32,
+}
+
+impl Grid {
+    fn new(tab: &Tab, p: Rect) -> Self {
+        let x = p.x + (p.w * f32::from(tab.split) / 100.0).floor();
+        let undo = tab.rows.iter().any(|r| !r.reset.is_empty());
+        let room = p.x + p.w - x - if undo { UNDO + 8.0 } else { 0.0 };
+        let actions = tab.rows.iter().flat_map(|r| &r.items).any(|i| i.options.is_empty() && i.checked.is_none());
+        Self { x, room, undo, cell: if actions { room / COLUMNS } else { 160.0 } }
+    }
+
+    fn cells(item: &Item) -> f32 {
+        if item.options.is_empty() && item.checked.is_none() { 1.0 } else { 2.0 }
+    }
+
+    /// A cell of a row with these `items`: smaller when they would not all fit.
+    fn cell(&self, items: &[Item], room: f32) -> f32 {
+        self.cell.min(room / items.iter().map(Self::cells).sum::<f32>().max(1.0))
+    }
 }
 
 struct Controls<'a, 'b> {
@@ -62,6 +114,11 @@ impl<'a> Controls<'a, '_> {
         if !item.tip.is_empty() {
             tips::over(r, self.idle, tips::owned(&item.tip));
         }
+        match item.style {
+            Style::Slider => return self.slider(item, r, enabled),
+            Style::Segments => return self.segments(item, r, enabled),
+            Style::List => (),
+        }
         if !item.options.is_empty() {
             self.boxes.one(self.tex, r, item.options.clone(), item.selected - 1, enabled, self.mouse);
             self.slots.push(target);
@@ -77,44 +134,152 @@ impl<'a> Controls<'a, '_> {
         }
     }
 
-    fn row(&mut self, row: &'a smr_game::interface::Row, area: Rect) {
-        let x = area.x + if row.label.is_empty() { 0.0 } else { (area.w * 0.26).min(214.0) };
-        let color = if row.changed { ui::CHOSEN } else { WHITE };
-        ui::soft(
-            &ui::dotted(&row.label, (x - area.x - 4.0).max(0.0), 14.0, Face::Bold),
-            area.x,
-            area.y + 18.0,
-            Face::Bold,
-            color,
-            ui::SHADE,
-        );
-        let count = row.items.len().max(1) as f32;
-        let available = area.x + area.w - x;
-        let width = (available / count).min(if count == 1.0 { 320.0 } else { 168.0 });
-        let label_only = row.items.is_empty();
-        let about = if label_only { x } else { x + width * count + 6.0 };
-        let room = area.x + area.w - about;
-        if !row.tip.is_empty() {
-            if room > 180.0 {
-                let lines = reports::wrap(&row.tip, room, 14.0, Face::Normal);
-                for (i, line) in lines.iter().take(2).enumerate() {
-                    ui::soft(
-                        line,
-                        about,
-                        area.y + if lines.len() > 1 { 10.0 } else { 17.0 } + 15.0 * i as f32,
-                        Face::Normal,
-                        FAINT,
-                        ui::SHADE,
-                    );
-                }
-            }
-            tips::over(area, self.idle, tips::owned(&row.tip));
+    /// Its options from the least to the most, with a mark at the standard one and a line from there
+    /// to where it stands; that is said beside it.
+    fn slider(&mut self, item: &'a Item, r: Rect, enabled: bool) {
+        let (at, most) = (item.selected - 1, item.options.len() - 1);
+        let bar = Rect::new(r.x, r.y, r.w - VALUE, r.h);
+        let way = Rect::new(bar.x + 10.0, bar.y, bar.w - 20.0, bar.h);
+        let place = |k: usize| (way.x + way.w * k as f32 / most as f32).round();
+        let y = (r.y + r.h * 0.5).round();
+        let other = item.normal > 0 && item.normal != item.selected;
+        if item.normal > 0 {
+            draw_rectangle(place(item.normal - 1) - 1.0, y + 7.0, 2.0, 6.0, FAINT);
         }
-        for (i, item) in row.items.iter().enumerate() {
-            let r = Rect::new(x + i as f32 * width, area.y, width - 7.0, if item.options.is_empty() { 22.0 } else { ui::COMBO });
-            self.item(item, r, true);
+        let v = at as f32 / most as f32;
+        ui::slider(self.tex, bar, way, v, if enabled { self.idle } else { Vec2::NEG_ONE });
+        if other {
+            let (a, b) = (place(at), place(item.normal - 1));
+            // the grip stays on top of it
+            let (a, b) = if a < b { (a + 9.0, b) } else { (b, a - 9.0) };
+            draw_rectangle(a, y - 1.0, (b - a).max(0.0), 3.0, ui::CHOSEN);
+        }
+        let ink = if !enabled {
+            FAINT
+        } else if other {
+            ui::CHOSEN
+        } else {
+            WHITE
+        };
+        ui::soft(&ui::dotted(&item.options[at], VALUE - 6.0, 14.0, Face::Bold), bar.x + bar.w + 6.0, y + 4.0, Face::Bold, ink, ui::SHADE);
+        if enabled {
+            let to = hold::slide(bar, way, v, self.idle);
+            let k = stop(at, most, to, hold::slides(bar));
+            if k != at {
+                self.hit = Some((Target::Control(item), k));
+            }
         }
     }
+
+    fn segments(&mut self, item: &'a Item, r: Rect, enabled: bool) {
+        let w = (r.w / item.options.len() as f32).floor();
+        for (k, label) in item.options.iter().enumerate() {
+            let b = Rect::new(r.x + k as f32 * w, r.y + ((r.h - 21.0) * 0.5).floor(), w - 6.0, 21.0);
+            let on = k + 1 == item.selected;
+            if enabled {
+                ui::toggle(b, label, on, self.idle);
+            } else {
+                ui::button_if(b, label, false, self.idle);
+            }
+            if on {
+                draw_rectangle(b.x + 2.0, b.y + b.h + 2.0, b.w - 4.0, 2.0, ui::CHOSEN);
+            } else if enabled && self.press && b.contains(self.idle) {
+                self.hit = Some((Target::Control(item), k));
+            }
+        }
+    }
+
+    /// A row in `area`: its name with what it is about below, then its controls.
+    fn row(&mut self, row: &'a Row, area: Rect, grid: &Grid) {
+        let bare = row.label.is_empty();
+        let (x, room) = if bare { (area.x, grid.x + grid.room - area.x) } else { (grid.x, grid.room) };
+        let line = Rect::new(area.x - 6.0, area.y, area.w + 12.0, area.h - 2.0);
+        if line.contains(self.idle) {
+            draw_rectangle(line.x, line.y, line.w, line.h, Color::new(1.0, 1.0, 1.0, 0.06));
+        }
+        if row.changed {
+            draw_rectangle(line.x, line.y + 3.0, 3.0, line.h - 6.0, ui::CHOSEN);
+        }
+        if !bare {
+            let wide = x - area.x - 14.0;
+            let lines = reports::wrap(&row.tip, wide, 14.0, Face::Normal);
+            let fit = (((area.h - 15.0) / 15.0).max(0.0) as usize).min(2).min(lines.len());
+            let top = area.y + ((area.h - 2.0 - 15.0 * (fit + 1) as f32) * 0.5).floor().max(0.0) + 12.0;
+            let ink = if row.changed { ui::CHOSEN } else { WHITE };
+            ui::soft(&ui::dotted(&row.label, wide, 14.0, Face::Bold), area.x + 4.0, top, Face::Bold, ink, ui::SHADE);
+            for (k, line) in lines.iter().take(fit).enumerate() {
+                // what does not fit is in the tooltip
+                let cut = k + 1 == fit && lines.len() > fit;
+                let line = if cut { ui::dotted(&format!("{line} {}", lines[fit]), wide, 14.0, Face::Normal) } else { line.clone() };
+                ui::soft(&line, area.x + 4.0, top + 15.0 * (k + 1) as f32, Face::Normal, FAINT, ui::SHADE);
+            }
+            if fit < lines.len() {
+                tips::over(area, self.idle, tips::owned(&row.tip));
+            }
+        }
+        let cell = grid.cell(&row.items, room);
+        let mut x = x;
+        for item in &row.items {
+            let w = cell * Grid::cells(item);
+            let h = if item.options.is_empty() { 20.0 } else { ui::COMBO };
+            self.item(item, Rect::new(x, area.y + ((area.h - 2.0 - h) * 0.5).floor(), (w - 7.0).floor(), h), true);
+            x += w;
+        }
+        if grid.undo && row.changed && !row.reset.is_empty() {
+            let b = Rect::new(area.x + area.w - UNDO, area.y + ((area.h - 22.0) * 0.5).floor(), UNDO, 20.0);
+            ui::button(b, "Reset", self.idle);
+            tips::over(b, self.idle, tips::says("Go back to the standard setting."));
+            if self.press && b.contains(self.idle) {
+                self.hit = Some((Target::Undo(&row.reset), 0));
+            }
+        }
+    }
+
+    /// All rows of `tab` from `y` on, in their groups.
+    fn rows(&mut self, tab: &'a Tab, p: Rect, mut y: f32, tall: f32) {
+        let grid = Grid::new(tab, p);
+        let grouped = tab.rows.first().is_some_and(|r| !r.heading.is_empty());
+        if let Some(columns) = &tab.columns {
+            // over the first line of a group, or on one of their own
+            for (k, who) in columns.iter().enumerate() {
+                let cell = tab.rows.first().map_or(grid.cell, |r| grid.cell(&r.items, grid.room));
+                ui::bright(who, grid.x + 10.0 + 2.0 * cell * k as f32, y + 14.0);
+            }
+            if !grouped {
+                y += 18.0;
+            }
+        }
+        let groups = tab.rows.iter().filter(|r| !r.heading.is_empty()).count() as f32;
+        let dy = tall.min((p.y + p.h - y - groups * HEADING) / tab.rows.len().max(1) as f32).floor();
+        for row in &tab.rows {
+            if !row.heading.is_empty() {
+                ui::caps(&row.heading, p.x, y + 15.0, 15.0, FAINT);
+                draw_rectangle(p.x - 2.0, y + 20.0, p.w + 4.0, 1.0, Color::new(1.0, 1.0, 1.0, 0.22));
+                y += HEADING;
+            }
+            self.row(row, Rect::new(p.x, y, p.w, dy), &grid);
+            y += dy;
+        }
+    }
+}
+
+/// What stands above the rows of a tab, on a ground of its own.
+fn notice(text: &str, r: Rect) {
+    const AMBER: Color = Color::new(1.0, 0.72, 0.2, 1.0);
+    draw_rectangle(r.x, r.y, r.w, r.h, Color { a: 0.16, ..AMBER });
+    draw_rectangle(r.x, r.y, 3.0, r.h, AMBER);
+    ui::soft(&ui::dotted(text, r.w - 20.0, 14.0, Face::Bold), r.x + 12.0, (r.y + r.h * 0.5 + 4.0).round(), Face::Bold, WHITE, ui::SHADE);
+}
+
+/// What preset number `at` is for: the form's own stand first in the list.
+fn about(form: &Form, at: Option<usize>) -> Option<&str> {
+    form.presets.get(at?).map(|p| p.about.as_str()).filter(|s| !s.is_empty())
+}
+
+/// The names of the settings that are not the standard ones.
+fn changed(form: &Form) -> String {
+    let names: Vec<_> = form.tabs.iter().flat_map(|t| &t.rows).filter(|r| r.changed).map(|r| r.label.as_str()).collect();
+    names.join("\n")
 }
 
 pub(super) async fn show(
@@ -172,7 +337,7 @@ pub(super) async fn show(
         let mut x = c.x;
         let mut turn = None;
         for (k, t) in form.tabs.iter().enumerate() {
-            let label = if t.changed { format!("{} *", t.label) } else { t.label.clone() };
+            let label = if t.changes > 0 { format!("{} ({})", t.label, t.changes) } else { t.label.clone() };
             let r = Rect::new(x, c.y + top, ui::said(&label, 14.0, Face::Bold) + 27.0, TAB_H);
             ui::tab(tex, r, &label, k == tab, idle);
             if clicked(r) {
@@ -212,18 +377,11 @@ pub(super) async fn show(
         }
         let used = if page.engines.is_some() { &mut list.boxes } else { &mut boxes };
         let mut controls = Controls { tex, boxes: used, mouse, idle, press, slots: Vec::new(), hit: None };
-        if let Some(columns) = &page.columns {
-            let x = p.x + (p.w * 0.26).min(214.0);
-            for (k, who) in columns.iter().enumerate() {
-                ui::bright(who, x + 168.0 * k as f32, y + 10.0);
-            }
-            y += 18.0;
+        if !page.notice.is_empty() {
+            notice(&page.notice, Rect::new(p.x - 6.0, y - 6.0, p.w + 12.0, NOTICE - 6.0));
+            y += NOTICE - 4.0;
         }
-        let dy = LINE.min((p.y + p.h - y) / page.rows.len().max(1) as f32);
-        for row in &page.rows {
-            controls.row(row, Rect::new(p.x, y, p.w, dy));
-            y += dy;
-        }
+        controls.rows(page, p, y, if form.compact || page.engines.is_some() { LINE } else { TALL });
         let mut x = c.x + 6.0;
         let level = levels.get(draft.difficulty);
         if form.level {
@@ -236,27 +394,28 @@ pub(super) async fn show(
             tips::over(b, idle, level.map_or(tips::NOTHING, tips::difficulty));
             x += 211.0;
         }
+        let buttons: f32 = form.toolbar.iter().map(|b| ui::push_width(&b.label)).sum();
         let at = all.iter().position(|a| a.1 == draft.rules);
         let own = at.filter(|&k| all[k].2);
         if !all.is_empty() {
             ui::bright("Rules", x, c.y + 18.0);
+            // on a small screen the buttons beside it need their room
+            let wide = (c.x + c.w - x - 58.0 - buttons).clamp(100.0, 193.0);
             let mut labels: Vec<_> = all.iter().map(|a| a.0.clone()).collect();
             if at.is_none() {
                 labels.push(OWN.into());
             }
-            controls.boxes.one(
-                controls.tex,
-                Rect::new(x + 48.0, c.y + 1.0, 193.0, ui::COMBO),
-                labels,
-                at.unwrap_or(all.len()),
-                true,
-                mouse,
-            );
+            controls.boxes.one(controls.tex, Rect::new(x + 48.0, c.y + 1.0, wide, ui::COMBO), labels, at.unwrap_or(all.len()), true, mouse);
             controls.slots.push(Target::Preset);
-            x += 251.0;
+            if let Some(about) = about(&form, at) {
+                tips::over(Rect::new(x + 48.0, c.y + 1.0, wide, ui::COMBO), idle, tips::owned(about));
+            }
+            x += wide + 58.0;
         }
         let width = ((c.x + c.w - x) / form.toolbar.len().max(1) as f32).min(110.0);
+        let even = form.toolbar.iter().all(|b| ui::push_width(&b.label) <= width);
         for item in &form.toolbar {
+            let width = if even { width } else { ui::push_width(&item.label) };
             controls.item(
                 item,
                 Rect::new(x, c.y + 4.0, width - 4.0, 20.0),
@@ -283,6 +442,17 @@ pub(super) async fn show(
             if enough { WHITE } else { ui::CHOSEN },
             ui::SHADE,
         );
+        if enough && !skipping && now.said.is_empty() && !form.presets.is_empty() {
+            let end = c.x + 6.0 + ui::said(&info, 14.0, Face::Bold);
+            let room = c.x + c.w - 140.0 - end - 14.0;
+            if let Some(about) = about(&form, at).filter(|s| ui::said(s, 14.0, Face::Normal) <= room) {
+                ui::soft(about, end + 14.0, low + 14.0, Face::Normal, FAINT, ui::SHADE);
+            }
+            let list = changed(&form);
+            if !list.is_empty() {
+                tips::over(Rect::new(c.x, low - 3.0, end - c.x, 24.0), idle, tips::owned(&list));
+            }
+        }
         let [ok, cancel] = [125.0, 61.0].map(|x| Rect::new(c.x + c.w - x, low, 58.0, 19.0));
         ui::button_if(ok, "OK", enough && !skipping, idle);
         ui::button_if(cancel, "Cancel", !skipping, idle);
@@ -302,6 +472,13 @@ pub(super) async fn show(
             match target {
                 Target::Level => draft.take(Slot::Level, k, &all),
                 Target::Preset => draft.take(Slot::Known, k, &all),
+                Target::Undo(id) => {
+                    input.id = id.to_string();
+                    input.index = 1;
+                    w.render(&mut draft.rules, game.as_deref(), &input)?;
+                    input.id.clear();
+                    input.index = 0;
+                }
                 Target::Control(item) => match &item.command {
                     Some(Command::SavePreset) => {
                         if let Some(title) = name(tex, own.map_or("", |k| all[k].0.as_str()), &all).await {
@@ -354,5 +531,29 @@ pub(super) async fn show(
             form = w.render(&mut draft.rules, game.as_deref(), &input)?;
         }
         back.next().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_moves_a_slider_by_one_option_on_any_scale() {
+        for most in 1..=12 {
+            for at in 0..=most {
+                let v = at as f32 / most as f32;
+                assert_eq!(stop(at, most, hold::slid(v, 1.0), false), (at + 1).min(most), "{at} of {most}");
+                assert_eq!(stop(at, most, hold::slid(v, -1.0), false), at.saturating_sub(1), "{at} of {most}");
+                assert_eq!(stop(at, most, v, false), at);
+                assert_eq!([-100.0, 100.0].map(|n| stop(at, most, hold::slid(v, n), false)), [0, most]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_dragged_slider_takes_the_nearest_option() {
+        assert_eq!([0.0, 0.05, 0.08, 0.5, 0.97, 1.0].map(|to| stop(5, 7, to, true)), [0, 0, 1, 4, 7, 7]);
+        assert_eq!(stop(3, 7, 0.45, true), 3);
     }
 }

@@ -23,6 +23,12 @@ fn interface_rejects_malformed_content() {
         "return {title='X',tabs={{label='x'}},patch={speed=2}}",
         "return {title='X',tabs={{label='x',rows={{items={{command={op='news'}}}}}}}}",
         "return {title='X',tabs={{label='x',rows={{items={{id='test',options={'1'},selected=2}}}}}}}",
+        "return {title='X',tabs={{label='x',rows={{items={{id='test',options={'1'},selected=1,style='slider'}}}}}}}",
+        "return {title='X',tabs={{label='x',rows={{items={{id='test',options={'1','2'},selected=1,normal=3}}}}}}}",
+        "return {title='X',tabs={{label='x',rows={{items={{id='test',options={'1','2'},selected=1,style='dial'}}}}}}}",
+        "return {title='X',tabs={{label='x',rows={{items={{id='test',options={'1','2','3','4','5'},selected=1,style='segments'}}}}}}}",
+        "return {title='X',tabs={{label='x',rows={{reset='a',items={{id='a'}}}}}}}",
+        "return {title='X',tabs={{label='x',split=90}}}",
     ] {
         let w = Window { id: "test".into(), code: code.into(), config: json!({}) };
         let mut d = Rules::default();
@@ -60,6 +66,39 @@ fn interface_all_choices_match_native() {
                 assert_eq!(draft, expected, "{} option {}", r.label, k);
             }
         }
+    }
+}
+
+#[test]
+fn interface_marks_changes_and_undoes_one_row() {
+    use crate::rules::rows;
+    let window = example("GameRules");
+    let full = Rules {
+        cash: [2.0, 3.0],
+        fares: [1.0, 2.0],
+        growth: [2.0, 3.0],
+        shrink: false,
+        temper: 3,
+        sold_for: 20.0,
+        off: [["Steam".to_string()].into(), Default::default()],
+        ..Default::default()
+    };
+    let form = window.render(&mut full.clone(), None, &Input::default()).unwrap();
+    assert_eq!(form.tabs.iter().map(|t| t.changes as usize).sum::<usize>(), full.changes());
+    assert_eq!(form.tabs.iter().map(|t| t.changes).collect::<Vec<_>>(), [2, 2, 3, 0, 1]);
+    for (native, row) in rows().zip(form.tabs.iter().flat_map(|t| &t.rows)) {
+        assert_eq!(row.changed, native.changed(&full), "{}", native.label);
+        let mut draft = full.clone();
+        let after = window.render(&mut draft, None, &Input { id: row.reset.clone(), index: 1, ..Default::default() }).unwrap();
+        // the row alone goes back, others and the engine lists stay
+        assert!(!native.changed(&draft), "{}", native.label);
+        assert_eq!(draft.changes(), full.changes() - usize::from(row.changed), "{}", native.label);
+        assert_eq!(draft.off, full.off);
+        assert_eq!(after.tabs.iter().flat_map(|t| &t.rows).count(), rows().count());
+    }
+    let plain = window.render(&mut Rules::default(), None, &Input::default()).unwrap();
+    for item in plain.tabs.iter().flat_map(|t| &t.rows).flat_map(|r| &r.items).filter(|i| i.style == Style::Slider) {
+        assert_eq!(item.normal, item.selected, "{}", item.id);
     }
 }
 

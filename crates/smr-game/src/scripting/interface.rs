@@ -55,6 +55,8 @@ pub struct Form {
 #[serde(deny_unknown_fields)]
 pub struct Preset {
     pub name: String,
+    #[serde(default)]
+    pub about: String,
     pub values: BTreeMap<String, Value>,
 }
 
@@ -66,10 +68,21 @@ pub struct Tab {
     pub engines: Option<EnginePicker>,
     #[serde(default)]
     pub columns: Option<[String; 2]>,
+    /// How many of its settings are not the standard ones: shown on the tab.
     #[serde(default)]
-    pub changed: bool,
+    pub changes: u32,
+    /// A warning that stands above the rows.
+    #[serde(default)]
+    pub notice: String,
+    /// The part of the width that the labels take, in percent.
+    #[serde(default = "split")]
+    pub split: u8,
     #[serde(default)]
     pub rows: Vec<Row>,
+}
+
+fn split() -> u8 {
+    26
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -83,9 +96,13 @@ pub struct EnginePicker {
 #[derive(Deserialize, Debug, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Row {
+    /// Begins a group of rows with this name.
+    pub heading: String,
     pub label: String,
     pub tip: String,
     pub changed: bool,
+    /// The event of the button that a changed row has to undo it.
+    pub reset: String,
     pub items: Vec<Item>,
 }
 
@@ -99,7 +116,22 @@ pub struct Item {
     pub checked: Option<bool>,
     pub options: Vec<String>,
     pub selected: usize,
+    pub style: Style,
+    /// The option a slider marks as the standard one, from 1; 0 for none.
+    pub normal: usize,
     pub command: Option<Command>,
+}
+
+/// How the options of an item are shown.
+#[derive(Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Style {
+    #[default]
+    List,
+    /// From the least to the most.
+    Slider,
+    /// A few buttons side by side.
+    Segments,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -226,8 +258,10 @@ impl Window {
                 ensure!(tab.engines.is_none() && tab.rows.len() <= 5, "Too many controls in a compact window");
             }
             ensure!(tab.rows.len() <= if tab.engines.is_some() { 2 } else { 11 }, "Too many rows");
+            ensure!((15..=60).contains(&tab.split), "Label width outside 15 to 60 percent");
             for r in &tab.rows {
                 ensure!(r.items.len() <= 6, "Too many controls");
+                ensure!(r.reset.len() <= 64 && (r.reset.is_empty() || ids.insert(&r.reset)), "Invalid or duplicate reset ID");
             }
         }
         for item in form.toolbar.iter().chain(form.tabs.iter().flat_map(|t| &t.rows).flat_map(|r| &r.items)) {
@@ -235,6 +269,13 @@ impl Window {
             ensure!(item.options.is_empty() || item.checked.is_none(), "Ambiguous control");
             ensure!(item.command.is_some() == item.id.is_empty(), "Expected a command or event ID");
             ensure!(item.options.is_empty() || (1..=item.options.len()).contains(&item.selected), "Selection out of range");
+            ensure!(item.normal <= item.options.len(), "Standard option out of range");
+            let fits = match item.style {
+                Style::List => true,
+                Style::Slider => item.options.len() >= 2,
+                Style::Segments => (2..=4).contains(&item.options.len()),
+            };
+            ensure!(fits, "Wrong number of options for this style");
             if let Some(cmd) = &item.command {
                 ensure!(game.is_some() || matches!(cmd, Command::SavePreset | Command::DeletePreset), "Live action during setup");
             }

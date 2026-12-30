@@ -13,7 +13,7 @@ target/debug/smr-game --user-dir "$(mktemp -d)"
 ```
 
 1. In **Mods & Maps**, enable **[Lua] Game Rules**. Open **Customize** in scenario setup or **Ctrl+R** in a running game. The game menu works too.
-2. Try **Boom**, change one freight multiplier, filter locomotives and clear the matches for one side. **Save As** writes the familiar JSON preset. Cancel discards draft rules and difficulty changes. Saving and deleting a preset are immediate.
+2. Try **Boom**. The tabs count what it changes and the footer says what it is for. Drag a freight slider or move it with the arrow keys, then use that row's **Reset**. Filter locomotives and clear the matches for one side. **Save As** writes the familiar JSON preset. Cancel discards draft rules and difficulty changes. Saving and deleting a preset are immediate.
 3. During play, try **Right Now**. Add cash or advance a year, then cancel. Those actions persist. A time skip simulates the intervening turns and skips auction participation and news. Historical Industry Progression still gets its annual events.
 4. Save and disable the interface. Open that save again and inspect the settings in the native editor. A UI-only mod creates no save dependency. Gameplay mods still follow their [own save rules](modding.md#saves-and-limits).
 5. Enable **Long Weekends**. With two interfaces enabled, choose a panel or the native editor. With one, it opens directly. With neither, the native editor opens. Changes are sequential. Each window starts from the last confirmed rules.
@@ -57,9 +57,11 @@ Each evaluation starts in a fresh Lua 5.4 environment. The form is cached betwee
 
 ## Form reference
 
-- Supply a title and one to eight tabs. Each tab has a label, optional changed indicator, optional two column headings in `columns` and up to eleven rows. A row supports label, tip, changed and up to six items.
+- Supply a title and one to eight tabs. Each tab has a label, optional two column headings in `columns` and up to eleven rows. `changes` is a count shown on the tab, `notice` a warning above the rows, and `split` the width of the labels in percent, 15 to 60 with 26 as the default.
+- A row supports label, tip, changed and up to six items. The tip stands below the label, and in a tooltip when it does not fit. `heading` begins a named group of rows. `reset` is an event ID: while the row is changed it has a Reset button that sends this event. Your script returns the patch.
 - An item has a unique event `id` or one native `command`. Use `label` for buttons, `checked` for checkboxes or `options` and one-based `selected` for dropdowns. Optional `disabled` and `tip` apply to all three.
-- Use `compact=true` for small panels with at most five rows and no header or locomotive picker. A full window supports `level=true`, a toolbar of up to four items and up to 64 named presets. Presets contain a name and values over the standard settings. User files appear alongside these presets. Define presets when the window opens.
+- Options are a drop-down list unless `style` says otherwise. `"slider"` suits two or more options that go from the least to the most. Set `normal` to the one-based standard option to mark it. `"segments"` shows two to four options as buttons side by side. Both send the same event as a list. Keep a list where the first option means no limit.
+- Use `compact=true` for small panels with at most five rows and no header or locomotive picker. A full window supports `level=true`, a toolbar of up to four items and up to 64 named presets. Presets contain a name, values over the standard settings and an optional short `about` text. User files appear alongside these presets. Define presets when the window opens.
 - A tab with `engines={sides={"You","Rivals"},select="Select All",clear="Clear All"}` includes the native filterable locomotive list and up to two extra rows. Bulk edits apply only to the filtered list. At least one engine must remain on each side.
 - Return `patch` only on a named input. Unknown fields, invalid types and values outside the native limits fail the edit. Use the list widget to change engine exclusions. Set `reset=true` to start from standard rules before a patch. OK uses the existing native rules application path. Starting cash affects new games only.
 - Each file has a 128 KiB limit. Each evaluation has an 8 MiB VM budget and a million-instruction hook. Output traversal is bounded to 16 levels and 512 KiB including bookkeeping. Use dense lists, strings up to 1,024 bytes and IDs up to 64 bytes. This in-process prototype has not been security audited.
