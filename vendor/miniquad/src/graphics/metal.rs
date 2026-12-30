@@ -164,6 +164,29 @@ fn roundup_ub_buffer(current_buffer: u64) -> u64 {
     ((current_buffer) + ((UNIFORM_BUFFER_ALIGN) - 1)) & !((UNIFORM_BUFFER_ALIGN) - 1)
 }
 
+// A binding must fit wholly within one page. Only the last page in
+// use is advanced. Pages are reused when this frame slot retires.
+fn uniform_slice(cursor: u64, size: u64) -> (usize, u64, u64) {
+    let offset = cursor % MAX_UNIFORM_BUFFER_SIZE;
+    let start = if offset + size > MAX_UNIFORM_BUFFER_SIZE {
+        cursor + MAX_UNIFORM_BUFFER_SIZE - offset
+    } else {
+        cursor
+    };
+    ((start / MAX_UNIFORM_BUFFER_SIZE) as usize, start % MAX_UNIFORM_BUFFER_SIZE, roundup_ub_buffer(start + size))
+}
+
+#[test]
+fn uniform_slices_cross_pages_without_splitting_a_binding() {
+    let page = MAX_UNIFORM_BUFFER_SIZE;
+    let align = UNIFORM_BUFFER_ALIGN;
+    assert_eq!(uniform_slice(0, 7), (0, 0, align));
+    assert_eq!(uniform_slice(page - align, align), (0, page - align, page));
+    assert_eq!(uniform_slice(page, 7), (1, 0, page + align));
+    assert_eq!(uniform_slice(page - align, align + 1), (1, 0, page + 2 * align));
+    assert_eq!(uniform_slice(page + align, page), (2, 0, 3 * page));
+}
+
 // Each immutable mesh has exactly one allocation. Updates replace storage so
 // encoded draws can keep their previous bytes until their command buffer retires.
 struct Buffer {
@@ -265,7 +288,7 @@ pub struct MetalContext {
     view: ObjcId,
     device: ObjcId,
     current_frame_index: usize,
-    uniform_buffers: [ObjcId; 3],
+    uniform_buffers: [Vec<ObjcId>; NUM_INFLIGHT_FRAMES],
     // cached index_buffer from apply_bindings
     index_buffer: Option<(ObjcId, usize, usize)>,
     // Append-only storage for short-lived geometry. Each logical buffer
@@ -274,7 +297,7 @@ pub struct MetalContext {
     stream_end: usize,
     bound_images: [(ObjcId, ObjcId); 16],
     // The same physical encoder can span several logical passes.
-    bound_uniforms: bool,
+    bound_uniforms: ObjcId,
     bound_vertices: [(ObjcId, usize); 2],
     viewport: Option<[i32; 4]>,
     scissor: Option<[i32; 4]>,
@@ -431,20 +454,6 @@ impl MetalContext {
                 }
             }
 
-            // Shared storage on Apple silicon needs no per-draw didModifyRange.
-            let options = MTLResourceOptions::CPUCacheModeWriteCombined;
-            #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
-            let options = options | MTLResourceOptions::StorageModeManaged;
-
-            let uniform_buffers = [
-                msg_send![device, newBufferWithLength:MAX_UNIFORM_BUFFER_SIZE
-                          options:options],
-                msg_send![device, newBufferWithLength:MAX_UNIFORM_BUFFER_SIZE
-                          options:options],
-                msg_send![device, newBufferWithLength:MAX_UNIFORM_BUFFER_SIZE
-                          options:options],
-            ];
-
             MetalContext {
                 command_queue,
                 command_buffer: None,
@@ -467,14 +476,14 @@ impl MetalContext {
                 stream: nil,
                 stream_end: 0,
                 bound_images: [(nil, nil); 16],
-                bound_uniforms: false,
+                bound_uniforms: nil,
                 bound_vertices: [(nil, 0); 2],
                 viewport: None,
                 scissor: None,
                 target_size: (0, 0),
                 submitted: [nil; NUM_INFLIGHT_FRAMES],
                 current_pipeline: None,
-                uniform_buffers,
+                uniform_buffers: Default::default(),
                 current_frame_index: 1,
                 current_ub_offset: 0,
             }
@@ -1163,16 +1172,15 @@ impl RenderingBackend for MetalContext {
 
         let render_encoder = self.render_encoder.unwrap();
 
-        // Large scenes can exhaust a frame's uniform arena. A command buffer
-        // retains this spill allocation until its last encoded use finishes.
-        if self.current_ub_offset + size as u64 > MAX_UNIFORM_BUFFER_SIZE {
+        // A single oversized binding cannot use a standard page.
+        if size as u64 > MAX_UNIFORM_BUFFER_SIZE {
             unsafe {
                 let spill: ObjcId =
                     msg_send![self.device,newBufferWithBytes:uniform_ptr length:size options:MTLResourceOptions::StorageModeShared];
                 assert!(!spill.is_null());
                 msg_send_![render_encoder,setVertexBuffer:spill offset:0u64 atIndex:0u64];
                 msg_send_![render_encoder,setFragmentBuffer:spill offset:0u64 atIndex:0u64];
-                self.bound_uniforms = false;
+                self.bound_uniforms = nil;
                 msg_send_![spill, release];
             }
             return;
@@ -1181,24 +1189,35 @@ impl RenderingBackend for MetalContext {
         if self.current_ub_offset == 0 {
             self.recycle_uniforms();
         }
-        let buffer = self.uniform_buffers[self.current_frame_index];
+        let (page, offset, next) = uniform_slice(self.current_ub_offset, size as u64);
+        let pages = &mut self.uniform_buffers[self.current_frame_index];
         unsafe {
+            if page == pages.len() {
+                // Shared storage on Apple silicon needs no per-draw didModifyRange.
+                let options = MTLResourceOptions::CPUCacheModeWriteCombined;
+                #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+                let options = options | MTLResourceOptions::StorageModeManaged;
+                let buffer: ObjcId = msg_send![self.device, newBufferWithLength:MAX_UNIFORM_BUFFER_SIZE options:options];
+                assert!(!buffer.is_null());
+                pages.push(buffer);
+            }
+            let buffer = pages[page];
             let dest: *mut std::ffi::c_void = msg_send![buffer, contents];
-            std::ptr::copy(uniform_ptr as _, dest.add(self.current_ub_offset as usize), size);
+            std::ptr::copy(uniform_ptr as _, dest.add(offset as usize), size);
 
             #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
-            msg_send_![buffer, didModifyRange:NSRange::new(self.current_ub_offset, size as u64)];
+            msg_send_![buffer, didModifyRange:NSRange::new(offset, size as u64)];
 
-            if self.bound_uniforms {
-                msg_send_![render_encoder, setVertexBufferOffset:self.current_ub_offset atIndex:0u64];
-                msg_send_![render_encoder, setFragmentBufferOffset:self.current_ub_offset atIndex:0u64];
+            if self.bound_uniforms == buffer {
+                msg_send_![render_encoder, setVertexBufferOffset:offset atIndex:0u64];
+                msg_send_![render_encoder, setFragmentBufferOffset:offset atIndex:0u64];
             } else {
-                msg_send_![render_encoder, setVertexBuffer:buffer offset:self.current_ub_offset atIndex:0u64];
-                msg_send_![render_encoder, setFragmentBuffer:buffer offset:self.current_ub_offset atIndex:0u64];
-                self.bound_uniforms = true;
+                msg_send_![render_encoder, setVertexBuffer:buffer offset:offset atIndex:0u64];
+                msg_send_![render_encoder, setFragmentBuffer:buffer offset:offset atIndex:0u64];
+                self.bound_uniforms = buffer;
             }
         }
-        self.current_ub_offset = roundup_ub_buffer(self.current_ub_offset + size as u64);
+        self.current_ub_offset = next;
     }
 
     fn begin_default_pass(&mut self, action: PassAction) {
@@ -1289,7 +1308,7 @@ impl RenderingBackend for MetalContext {
             ];
 
             self.bound_images.fill((nil, nil));
-            self.bound_uniforms = false;
+            self.bound_uniforms = nil;
             self.bound_vertices.fill((nil, 0));
             self.viewport = None;
             self.scissor = None;
