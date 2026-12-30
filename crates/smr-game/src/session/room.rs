@@ -448,8 +448,26 @@ mod tests {
         for r in [&host, &guest] {
             receive(r, |n| matches!(n,Notice::Message(Output::Frame(f)) if f.state.live))?;
         }
-        assert!(guest.send(Input::Submit(Request { epoch, seq: 2, order: Order::Speed(0) })));
-        receive(&guest, |n| matches!(n, Notice::Message(Output::Reply(Reply { seq: 2, error: Some(_), .. }))))?;
+        let buy = Input::Submit(Request { epoch, seq: 2, order: Order::Trade { company: 1, buy: true, price: 0 } });
+        // Simulate a lost rejection. The next response must match, even after a resync.
+        let mut refused = None;
+        assert!(guest.send(buy));
+        receive(&guest, |n| {
+            if let Notice::Message(Output::Reply(reply)) = n
+                && reply.seq == 2
+                && reply.error.is_some()
+            {
+                refused = Some(reply);
+                return true;
+            }
+            false
+        })?;
+        assert!(guest.send(Input::Resync));
+        receive(&guest, |n| matches!(n,Notice::Message(Output::Frame(f)) if f.base.is_none()))?;
+        assert!(guest.send(buy));
+        receive(&guest, |n| matches!(n,Notice::Message(Output::Reply(reply)) if Some(&reply)==refused.as_ref()))?;
+        assert!(guest.send(Input::Submit(Request { epoch, seq: 3, order: Order::Speed(0) })));
+        receive(&guest, |n| matches!(n, Notice::Message(Output::Reply(Reply { seq: 3, error: Some(_), .. }))))?;
         assert!(host.send(Input::Submit(Request { epoch, seq: 2, order: Order::Speed(0) })));
         receive(&guest, |n| matches!(n,Notice::Message(Output::Frame(f)) if f.state.speed==0))?;
         Ok(())

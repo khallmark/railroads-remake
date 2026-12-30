@@ -248,6 +248,16 @@ fn nearest<T: Copy>(p: Vec2, items: impl Iterator<Item = (T, Vec2)>) -> Option<(
     items.filter(|(_, q)| q.distance(p) < 32.).min_by(|(_, a), (_, b)| a.distance(p).total_cmp(&b.distance(p)))
 }
 
+/// A disconnect may lose the request or only its reply. In either case the same
+/// sequence is safe to submit again. Never renumber a purchase on reconnect.
+fn resume_order(pending: Option<Request>, epoch: u64, next: u64) -> Result<Option<Request>, &'static str> {
+    let Some(request) = pending else { return Ok(None) };
+    if request.epoch != epoch || request.seq != next && request.seq.checked_add(1) != Some(next) {
+        return Err("The host has a different order history");
+    }
+    Ok(Some(request))
+}
+
 async fn play(room: Room, name: &str) -> String {
     let mut chart = None;
     let mut view = Replica::default();
@@ -258,7 +268,8 @@ async fn play(room: Room, name: &str) -> String {
     let mut prev = std::collections::HashMap::new();
     let mut moved = get_time();
     let mut leaving = false;
-    let mut pending = None;
+    let mut pending: Option<Request> = None;
+    let mut rejoining = false;
     let mut syncing = false;
     loop {
         loop {
@@ -287,10 +298,13 @@ async fn play(room: Room, name: &str) -> String {
                     if id as usize >= MAX_SEATS || next == 0 || next == u64::MAX {
                         return "Invalid seat".into();
                     }
+                    if seat.is_some_and(|previous| previous != id) {
+                        return "The host changed your seat".into();
+                    }
+                    rejoining = seat.is_some();
                     seat = Some(id);
                     seq = next;
                     syncing = true;
-                    pending = None;
                     status = format!("Railroad {} connected", id + 1);
                     #[cfg(target_os = "ios")]
                     {
@@ -319,6 +333,19 @@ async fn play(room: Room, name: &str) -> String {
                         syncing = true;
                     } else {
                         syncing = false;
+                        if std::mem::take(&mut rejoining) {
+                            match resume_order(pending, view.state.epoch, seq) {
+                                Err(error) => return error.into(),
+                                Ok(None) => status = "Reconnected".into(),
+                                Ok(Some(request)) => {
+                                    if !room.send(Input::Submit(request)) {
+                                        return "Unable to confirm the last order".into();
+                                    }
+                                    seq = request.seq + 1;
+                                    status = "Confirming the last order...".into();
+                                }
+                            }
+                        }
                     }
                 }
                 Notice::Message(Output::Private { ledger, decision }) => {
@@ -329,7 +356,7 @@ async fn play(room: Room, name: &str) -> String {
                     board.decision = decision;
                 }
                 Notice::Message(Output::Reply(reply)) => {
-                    if pending == Some(reply.seq) {
+                    if pending.is_some_and(|req| req.seq == reply.seq) {
                         pending = None;
                         status = reply.error.unwrap_or_else(|| "Order accepted".into());
                     }
@@ -401,8 +428,9 @@ async fn play(room: Room, name: &str) -> String {
                 && pending.is_none()
                 && !leaving
             {
-                if room.send(Input::Submit(Request { epoch: s.epoch, seq, order })) {
-                    pending = Some(seq);
+                let request = Request { epoch: s.epoch, seq, order };
+                if room.send(Input::Submit(request)) {
+                    pending = Some(request);
                     seq += 1;
                     status = "Waiting for the host...".into();
                 } else {
@@ -754,4 +782,14 @@ impl Board {
         }
         action
     }
+}
+
+#[test]
+fn multiplayer_reconnect_replays_only_the_same_order() {
+    let request = Some(Request { epoch: 4, seq: 17, order: Order::BuyTrain(StationId(2), StationId(3)) });
+    assert_eq!(resume_order(request, 4, 17), Ok(request));
+    assert_eq!(resume_order(request, 4, 18), Ok(request));
+    assert_eq!(resume_order(None, 4, 18), Ok(None));
+    assert!(resume_order(request, 4, 19).is_err());
+    assert!(resume_order(request, 5, 17).is_err());
 }
