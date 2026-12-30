@@ -524,6 +524,23 @@ impl World {
         self.half() * SPACING * 0.7
     }
 
+    /// Only the unused margin fades. Finish before the outermost terrain samples.
+    pub(crate) fn haze_bounds(&self) -> [f32; 2] {
+        let edge = self.half() * SPACING;
+        [edge * 0.80, edge * 0.99]
+    }
+
+    /// Match the terrain shader's smoothstep along both axes, including corners.
+    pub(crate) fn scenery_visibility(&self, pos: [f32; 2]) -> f32 {
+        let [start, end] = self.haze_bounds();
+        pos.into_iter()
+            .map(|v| {
+                let t = ((v.abs() - start) / (end - start)).clamp(0.0, 1.0);
+                1.0 - t * t * (3.0 - 2.0 * t)
+            })
+            .product()
+    }
+
     /// Which of [`Self::ages`] a year is in; after them all the last one goes on.
     pub fn age(&self, year: u32) -> usize {
         self.ages.iter().position(|a| year <= a.stop).unwrap_or(self.ages.len().saturating_sub(1))

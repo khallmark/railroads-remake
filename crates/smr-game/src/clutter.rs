@@ -138,6 +138,10 @@ pub fn place(world: &World, sets: &ClutterSets, density: u32, keep_out: &[([f32;
                 continue;
             }
             let seed = table[row & 255].wrapping_mul(0x285B).wrapping_add(table[col & 255].wrapping_mul(0x24F7));
+            // Thin distant models deterministically as the terrain fades away.
+            if Lcg(seed).next() >= 32768.0 * world.scenery_visibility(centre).powi(3) {
+                continue;
+            }
             if let Some(tree) = tree {
                 let k = sets.trees.iter().position(|m| m.uid == tree).unwrap_or_else(|| Lcg(seed).pick(sets.trees.len()));
                 groups.entry((0, k)).or_default().push(instance(world, &sets.trees[k], col, row, seed));
