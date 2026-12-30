@@ -16,6 +16,19 @@ use smr_game::driver::Driver;
 use smr_game::files::Mod;
 use smr_game::keys::{self, Chord};
 
+// Keep the numeric preference readable in both directions with older builds.
+mod focus_setting {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+        Ok(f32::deserialize(d)? > 0.)
+    }
+
+    pub fn serialize<S: Serializer>(enabled: &bool, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_f32(f32::from(*enabled))
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
@@ -42,7 +55,8 @@ pub struct Options {
     pub anisotropy: u8,
     pub mirror_quality: usize,
     pub fxaa: bool,
-    pub focus_blur: f32,
+    #[serde(rename = "focus_blur", with = "focus_setting")]
+    pub depth_of_field: bool,
     pub motion_blur: f32,
     pub fog: f32,
     pub volumetrics: usize,
@@ -128,7 +142,7 @@ impl Default for Options {
             anisotropy: 1,
             mirror_quality: 0,
             fxaa: false,
-            focus_blur: 0.0,
+            depth_of_field: false,
             motion_blur: 0.0,
             fog: 0.0,
             volumetrics: 0,
@@ -655,7 +669,11 @@ const SECTIONS: [Section; 9] = [
                 |o, k| o.mirror_quality = k,
             ),
             Row::Check("FXAA", "Smooth high-contrast edges after rendering. Can be combined with hardware anti-aliasing.", |o| &mut o.fxaa),
-            Row::Slider("Depth of Field", "Keep the map near the camera target sharp. Move fully left to disable.", |o| &mut o.focus_blur),
+            Row::Check(
+                "Depth of Field",
+                "Focus on the camera target. Close views soften the foreground and background. Zoom out for a sharper map.",
+                |o| &mut o.depth_of_field,
+            ),
             Row::Slider("Camera Motion Blur", "Soften motion when panning or rotating. Move fully left to disable.", |o| {
                 &mut o.motion_blur
             }),
@@ -849,7 +867,8 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
             2 => check(50.0, 244.0, 300.0),
             #[cfg(target_os = "macos")]
             7 => check(50.0, 304.0, 300.0),
-            3..=5 => slider(400.0, 64.0 + (k - 3.0) * 90.0, 300.0),
+            3 => check(400.0, 64.0, 300.0),
+            4..=5 => slider(400.0, 64.0 + (k - 3.0) * 90.0, 300.0),
             _ => list(400.0, 334.0, 300.0),
         },
         "Atmosphere" => match i {
@@ -1497,6 +1516,21 @@ mod tests {
     }
 
     #[test]
+    fn legacy_focus_slider_maps_to_one_switch() {
+        assert!(!Options::read(b"{}").unwrap().depth_of_field);
+        for (slider, enabled) in [(0., false), (0.01, true), (0.614, true), (1., true)] {
+            let old = serde_json::json!({"focus_blur": slider, "motion_blur": 0.25});
+            let prefs = Options::read(&serde_json::to_vec(&old).unwrap()).unwrap();
+            assert_eq!(prefs.depth_of_field, enabled);
+            assert_eq!(prefs.motion_blur, 0.25);
+            let saved = serde_json::to_value(prefs).unwrap();
+            assert_eq!(saved["focus_blur"], f32::from(enabled));
+        }
+        let rows = SECTIONS.iter().find(|s| s.0 == "Optics").unwrap().1;
+        assert!(matches!(rows[3], Row::Check("Depth of Field", ..)));
+    }
+
+    #[test]
     fn display_and_atmosphere_round_trip() {
         let mut o = Options::read(b"{}").unwrap();
         assert_eq!((o.ui_scale, o.weather, o.daylight), (0, 0, 0));
@@ -1504,7 +1538,7 @@ mod tests {
         o.mirror_quality = 2;
         o.fxaa = true;
         o.motion_blur = 0.2;
-        o.focus_blur = 0.6;
+        o.depth_of_field = true;
         o.volumetrics = 2;
         o.fog = 0.3;
         o.ui_scale = 250;

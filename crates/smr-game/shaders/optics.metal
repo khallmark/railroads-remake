@@ -57,13 +57,16 @@ fragment half4 fragmentShader(float4 pos [[position]], uint lane [[thread_index_
     float3 world=h.xyz/h.w;
     float3 ray=world-u.eye.xyz;
     float dist=max(length(ray),1.0f);
-    float radius=u.effects.x*min(abs(1-u.eye.w/dist)*36,14.0f);
+    // Before dividing by w, h.w is reciprocal forward depth across a flat
+    // focus plane. Limit the ten-tap disk to avoid sparse rings up close.
+    float radius=min(u.effects.x*abs(1-u.eye.w*h.w),4.0f);
     float4 old=u.previousVP*float4(world,1);
     float2 motion=old.w>0 ? (targetUV(old.xy/old.w*0.5+0.5)-uv)*u.effects.y : float2(0);
     float speed=length(motion/px);
     if (speed>100) { motion=0; speed=0; }
     if (radius>0.5 || speed>0.75) {
         motion*=min(1.0f,24/max(speed,1.0f));
+        radius*=smoothstep(0.5f,1.0f,radius);
         half3 sum=2.0h*c;
         for (int i=0;i<10;++i) {
             float2 offset=disk[i]*radius*float2(px.x,-px.y)+motion*(i*0.1-0.45);

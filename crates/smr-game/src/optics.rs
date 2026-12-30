@@ -13,7 +13,22 @@ pub struct Lens {
 }
 
 fn enabled(o: &Options) -> bool {
-    o.fxaa || o.fog > 0.0 || o.volumetrics > 0 || o.motion_blur > 0.0 || o.focus_blur > 0.0
+    o.fxaa || o.fog > 0.0 || o.volumetrics > 0 || o.motion_blur > 0.0 || o.depth_of_field
+}
+
+/// Thin lens on a model railway. One world unit represents a millimetre
+/// on the layout. Derive the focal length from the actual projection and
+/// a 36 x 24 mm sensor diagonal, including when the window changes shape.
+/// At axial distance z the blur radius is this value times |1 - focus / z|.
+fn blur_scale(fovy: f32, pixels: Vec2, focus: f32) -> f32 {
+    const F_NUMBER: f32 = 8.0;
+    let sensor_diagonal = 36.0_f32.hypot(24.);
+    let focal_px = pixels.y / (2. * (0.5 * fovy).tan());
+    let focal_mm = focal_px * sensor_diagonal / pixels.length();
+    if focus <= focal_mm {
+        return 0.;
+    }
+    focal_px * focal_mm / (2. * F_NUMBER * (focus - focal_mm))
 }
 
 fn material() -> anyhow::Result<Paint> {
@@ -160,7 +175,8 @@ impl Lens {
         shader.set_uniform("last", last);
         shader.set_uniform("eye", camera.position.extend(focus));
         shader.set_uniform("sun", Vec3::from(sun).extend([0., 4., 10.][o.volumetrics.min(2)]));
-        shader.set_uniform("effects", vec4(o.focus_blur, o.motion_blur * shutter, o.fog, o.fxaa as u8 as f32));
+        let defocus = if o.depth_of_field { blur_scale(camera.fovy, vec2(w as f32, h as f32), focus) } else { 0. };
+        shader.set_uniform("effects", vec4(defocus, o.motion_blur * shutter, o.fog, o.fxaa as u8 as f32));
         shader.set_uniform("viewport", vec4(1. / w as f32, 1. / h as f32, drift.x, drift.y));
         gl_use_material(shader);
         draw_texture_ex(
@@ -175,12 +191,42 @@ impl Lens {
 }
 
 #[test]
+fn lens_tracks_camera_distance_and_render_resolution() {
+    let pixels = vec2(1600., 1200.);
+    let fovy = 2. * (0.6 * 22.5_f32.to_radians().tan()).atan();
+    let radius = |focus, z: f32| blur_scale(fovy, pixels, focus) * (1. - focus / z).abs();
+    let map = super::DIST[0];
+    let ride = super::RIDE_DIST[0];
+    assert_eq!(radius(map, map), 0.);
+    assert!(radius(map, map * 1.25) < 0.5);
+    assert!(radius(ride, ride * 1.25) > 0.5);
+    assert!(radius(ride, ride * 0.5) > radius(ride, ride * 1.5));
+    assert!(radius(19500., f32::INFINITY) < 0.5);
+    assert_eq!(blur_scale(fovy, pixels * 2., map), 2. * blur_scale(fovy, pixels, map));
+    assert!(blur_scale(fovy * 0.8, pixels, map) > blur_scale(fovy, pixels, map));
+    assert_eq!(blur_scale(fovy, pixels, 0.), 0.);
+}
+
+#[test]
+fn inverse_projection_preserves_focus_across_the_whole_plane() {
+    let focus = super::DIST[0];
+    let projection = Mat4::perspective_rh_gl(0.5, 1.5, 0.02 * focus, 150_000.);
+    let view = Mat4::look_at_rh(vec3(300., -1000., 500.), Vec3::ZERO, Vec3::Z);
+    let inverse = (projection * view).inverse();
+    for x in [-0.95, 0., 0.95] {
+        let clip = projection * vec4(0., 0., -focus, 1.);
+        let h = inverse * vec4(x, 0.9, clip.z / clip.w, 1.);
+        assert!((1. - focus * h.w).abs() < 0.0001);
+    }
+}
+
+#[test]
 fn optional_pass_is_idle_by_default() {
     let mut o = Options::default();
     assert!(!enabled(&o));
-    o.focus_blur = 0.5;
+    o.depth_of_field = true;
     assert!(enabled(&o));
-    o.focus_blur = 0.;
+    o.depth_of_field = false;
     o.motion_blur = 0.5;
     assert!(enabled(&o));
     o.motion_blur = 0.;

@@ -35,18 +35,21 @@ void main() {
     if (effects.w>0.5) color = smoothEdge(uv,color);
     float z = texture(Depth,uv).r;
     vec4 world = back*vec4(uv*2.0-1.0,z*2.0-1.0,1.0);
+    // Inverse projection gives reciprocal forward depth before the divide.
+    // Match the ten-tap disk limit in the Metal shader.
+    float radius = min(effects.x*abs(1.0-eye.w*world.w),4.0);
     world /= world.w;
     vec3 ray = world.xyz-eye.xyz;
     float dist = max(length(ray),1.0);
-    // A thin lens focused on the camera target. Reproject static geometry
-    // into the previous frame for camera velocity, rejecting camera cuts.
-    float radius = effects.x*min(abs(1.0-eye.w/dist)*36.0,14.0);
+    // Reproject static geometry for camera velocity, rejecting camera cuts.
     vec4 old = last*world;
     vec2 motion = old.w>0.0 ? (old.xy/old.w*0.5+0.5-uv)*effects.y : vec2(0.0);
     float pixels = length(motion/viewport.xy);
     if (pixels>100.0) motion = vec2(0.0);
     else motion *= min(1.0,24.0/max(1.0,pixels));
     if (radius>0.5 || length(motion/viewport.xy)>0.75) {
+        // Ease in subpixel blur so crossing the sampling threshold never pops.
+        radius *= smoothstep(0.5,1.0,radius);
         vec3 sum = 2.0*color;
         for (int i=0; i<10; ++i) {
             float f = (float(i)+0.5)*0.1;

@@ -48,7 +48,10 @@ Use **Options → Optics** for the following controls. They start off or at the 
   Water-heavy views can cost extra GPU time. Turn the option off to compare the same scene.
 - **FXAA** smooths contrast edges in the rendered scene. You can combine it with the hardware
   anti-aliasing setting under Graphics.
-- **Depth of Field** focuses on the camera target. **Camera Motion Blur** follows the camera as
+- **Depth of Field** is a single switch. The lens focuses on the camera target at f/8.
+  Close views soften objects in front of and behind that plane. Zoom out and more of
+  the map stays sharp. A previous nonzero slider setting enables it automatically.
+- **Camera Motion Blur** follows the camera as
   you pan, zoom or rotate. It does not track the speed of individual trains.
 - **Distance Fog** fades distant scenery. **Volumetric Lighting** samples the air between the
   camera and visible surfaces, taking height, sunlight and the cloud layer into account.
