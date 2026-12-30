@@ -23,6 +23,7 @@ pub struct Setup {
     pub rivals: usize,
     /// Map size (ours): 0 the scenario's own, 1 large, 2 huge.
     pub size: u8,
+    pub original_sites: bool,
     /// Start (month, year) and End Year, from the eras.
     pub start: Option<(u32, u32)>,
     pub end_year: Option<u32>,
@@ -99,6 +100,7 @@ enum Combo {
     Routing,
     Ai,
     Size,
+    Placement,
 }
 
 /// Scenario Setup (live screenshot of the original, 1920×1080; unscaled, centred): on brushed
@@ -135,6 +137,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
     let mut routing = opts.last_routing.min(1);
     let mut rivals = opts.last_ai.min(smr_game::players::MAX_RIVALS);
     let mut size = (opts.last_size as usize).min(2);
+    let mut original_sites = opts.last_original_sites;
     let mut random = [opts.last_land, opts.last_cities];
     let mut unlimited = false;
     let mut rules = opts.last_rules.clone().tidy();
@@ -272,6 +275,16 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         let ais: Vec<String> = (0..=smr_game::players::MAX_RIVALS).map(|i| i.to_string()).collect();
         let sizes: Vec<String> =
             ["Original", "Large (1.5x)", "Huge (2x)"].into_iter().take(if own { 1 } else { 3 }).map(String::from).collect();
+        let enhanced = smr_game::landscape::Layout::has_enhanced_sites(&e.folder);
+        let fixed = !random[0] && !random[1];
+        let placement = if !fixed {
+            vec!["Randomized map".to_string()]
+        } else if !enhanced {
+            vec!["Original city placement".to_string()]
+        } else {
+            vec!["Original city placement".to_string(), "Enhanced city placement".to_string()]
+        };
+        let selected = usize::from(fixed && enhanced && !original_sites);
         let combos = [
             (Combo::Start, at(77.0, 579.0, 84.0, ui::COMBO), start_years, first),
             (Combo::End, at(77.0, 636.0, 84.0, ui::COMBO), end_years, last),
@@ -279,8 +292,20 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
             (Combo::Routing, at(282.0, 636.0, 162.0, ui::COMBO), routes, routing),
             (Combo::Ai, at(525.0, 579.0, 137.0, ui::COMBO), ais, rivals),
             (Combo::Size, at(525.0, 636.0, 137.0, ui::COMBO), sizes, size),
+            (Combo::Placement, at(738.0, 554.0, 261.0, ui::COMBO), placement, selected),
         ];
-        let live = |k: usize| !combos[k].2.is_empty() && !(train_table && matches!(combos[k].0, Combo::Start | Combo::End | Combo::Ai));
+        let live = |k: usize| {
+            !combos[k].2.is_empty()
+                && match combos[k].0 {
+                    Combo::Placement => enhanced && fixed,
+                    Combo::Start | Combo::End | Combo::Ai => !train_table,
+                    _ => true,
+                }
+        };
+        if held.is_some_and(|k| !live(k)) {
+            held = None;
+            down = DropList::SHUT;
+        }
         let was_down = held.is_some_and(|k| down.holds(combos[k].1, combos[k].2.len(), mouse));
         let idle = if was_down { Vec2::NEG_ONE } else { mouse };
         for (k, (kind, r, items, sel)) in combos.iter().enumerate() {
@@ -300,12 +325,8 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
                 ui::combo(tex, *r, plain, how);
             }
         }
-        // the original's two stand in the middle of the panel, as wide as the longer one
-        let wide =
-            ["Randomize landscape", "Randomize city locations"].map(|s| ui::said(s, 14.0, Face::Normal)).into_iter().fold(0.0, f32::max)
-                + 34.0;
-        let boxes = [("Randomize landscape", 573.0), ("Randomize city locations", 611.0), ("Test mode: unlimited money", 649.0)]
-            .map(|(label, y)| (label, at(705.0 + ((329.0 - wide) * 0.5).round(), y - 15.0, wide.max(207.0), 30.0)));
+        let boxes = [("Randomize landscape", 581.), ("Randomize city locations", 610.), ("Test mode: unlimited money", 639.)]
+            .map(|(label, y)| (label, at(738., y, 261., 29.)));
         for (k, (label, r)) in boxes.iter().enumerate() {
             let on = if k == 2 { &mut unlimited } else { &mut random[k] };
             if !was_down && clicked(*r) {
@@ -339,6 +360,14 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
             ] {
                 tips::over(b, mouse, tip);
             }
+            let placement_tip = if !enhanced {
+                "This map uses its original city sites."
+            } else if !fixed {
+                "Turn off both random options to choose city placement."
+            } else {
+                "Original uses scenario coordinates. Enhanced corrects city locations and adds regional towns on larger maps where available."
+            };
+            tips::over(combos[6].1, mouse, tips::says(placement_tip));
             tips::over(more, mouse, tips::says("Play a map made by another player."));
             tips::over(change, mouse, tips::says("Change engines, prices, trains, rivals and other rules."));
         }
@@ -359,6 +388,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
                 Combo::Routing => routing = i,
                 Combo::Ai => rivals = i,
                 Combo::Size => size = i,
+                Combo::Placement => original_sites = i == 0,
             }
             match combos[k].0 {
                 Combo::Start => last = end_for(&e.eras, first, last),
@@ -422,6 +452,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
                 (opts.last_difficulty, opts.last_routing, opts.last_ai) = (difficulty, routing, rivals);
                 (opts.last_land, opts.last_cities) = (random[0], random[1]);
                 opts.last_size = size as u8;
+                opts.last_original_sites = original_sites;
                 opts.save();
                 return Some(Setup {
                     folder: e.folder.clone(),
@@ -429,6 +460,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
                     routing: routing as u8,
                     rivals,
                     size: size as u8,
+                    original_sites,
                     start: e.eras.get(first).map(|x| x.begin),
                     end_year: e.eras.get(last).map(|x| x.end.1),
                     random,
