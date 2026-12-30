@@ -150,7 +150,13 @@ fn by(name: &str) -> By {
 pub fn moved(name: &'static str, r: Rect) -> Rect {
     MOVED.with_borrow_mut(|all| all.iter_mut().filter(|m| m.0 == name).for_each(|m| m.3 = true));
     let by = by(name);
-    Rect::new(r.x + by.at.x, r.y + by.at.y, r.w + by.size.x, r.h + by.size.y)
+    if by.at == Vec2::ZERO && by.size == Vec2::ZERO { r } else { placed(r, by, screen()) }
+}
+
+/// `r` where it was moved to, on a screen of size `room`: it may be smaller now than when it was.
+fn placed(r: Rect, by: By, room: Vec2) -> Rect {
+    let r = Rect::new(r.x + by.at.x, r.y + by.at.y, r.w + by.size.x, r.h + by.size.y);
+    r.offset(back_in(r, room))
 }
 
 /// The edge or corner of the window in `r` that is under `m` (`ForceSizableMargin`, `DragCorner`).
@@ -469,6 +475,13 @@ mod tests {
         let drawn = [Drawn::Control(below), Drawn::Window(r(20.0, 20.0, 200.0, 100.0)), Drawn::Control(r(100.0, 90.0, 60.0, 18.0))];
         assert!(empty(&drawn, vec2(30.0, 30.0)), "a button under the window is not in the way");
         assert!(!empty(&drawn, vec2(110.0, 95.0)) && !empty(&drawn, vec2(10.0, 10.0)) && !empty(&drawn, vec2(500.0, 10.0)));
+    }
+
+    #[test]
+    fn a_window_that_opens_smaller_than_it_was_left_is_still_in_reach() {
+        let (room, by) = (vec2(1100.0, 760.0), By { at: vec2(904.0, 0.0), size: Vec2::ZERO });
+        assert_eq!(placed(Rect::new(100.0, 40.0, 900.0, 680.0), by, room).x, 1004.0);
+        assert_eq!(placed(Rect::new(220.0, 200.0, 660.0, 360.0), by, room).x, 1004.0);
     }
 
     #[test]

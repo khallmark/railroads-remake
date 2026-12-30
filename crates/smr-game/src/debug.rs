@@ -520,6 +520,8 @@ pub async fn ask_comment() -> Option<(String, Vec<Vec2>)> {
         let high = 104.0 + 20.0 * lines.len().max(3) as f32;
         let r = Rect::new(w * 0.5 - 340.0, if top { 50.0 } else { h - high - 20.0 }, 680.0, high);
         let mouse = Vec2::from(mouse_position());
+        let r = crate::hold::moved("Bug Report", r);
+        crate::hold::drag("Bug Report", r, mouse);
         if is_mouse_button_pressed(MouseButton::Left) && !r.contains(mouse) {
             marks.push(mouse);
         }

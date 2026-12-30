@@ -1897,7 +1897,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         } else {
             None
         };
-        let action = action.filter(|&a| !on_top && (on_map || a == ui::act::SAVE));
+        let action = action.filter(|&a| !on_top && (on_map || a == ui::act::SAVE) && !(game_menu && game_menu_frame().contains(mouse)));
         let act = |i: usize| action == Some(i);
         // the original's shortcuts (KeyMap_ENU.xml), besides the number keys
         let key = |k| on_map && (!ctrl || keys::bound(k, false).is_some()) && is_key_pressed(k);
@@ -1939,11 +1939,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             options::show_tab(&opts, n, number("--options-list"));
         }
         // Close keyboard help with its current shortcut, Escape or a click.
-        let keys_title = Rect { h: 29.0, ..keys_at().0 }.contains(mouse);
+        let mut keys_title = false;
         if keys_help {
+            let r = keys_at().0;
+            keys_title = Rect { h: 29.0, ..r }.contains(mouse);
             // by its title only: a click anywhere else closes it
             let hand = if keys_title || hold::carried().is_some() { mouse } else { Vec2::NEG_ONE };
-            hold::drag(KEYS_TITLE, keys_at().0, hand);
+            hold::drag(KEYS_TITLE, r, hand);
         }
         if keys_help
             && (is_mouse_button_pressed(MouseButton::Left) && !keys_title
