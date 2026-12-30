@@ -70,6 +70,11 @@ vertex Part vertexShader(Model a [[stage_in]], constant float *u [[buffer(0)]]) 
 #endif
 fragment float4 fragmentShader(Part f [[stage_in]], constant float *u [[buffer(0)]], MAPS(COUNT)) {
     float3 n=normalize(f.normal), paint=1, lit=1, cam, gain, highlight;
+#ifdef INSTANCED
+    // Opaque buildings cast a solid silhouette. Foliage still needs its
+    // texture alpha test, including all four seasonal weights.
+    if (u[27]<0 && u[23]>=0.5) return float4(0,0,0,1);
+#endif
     float4 s=READ(0,f.uv);
 #ifdef INSTANCED
     float4 t=s*u[19];

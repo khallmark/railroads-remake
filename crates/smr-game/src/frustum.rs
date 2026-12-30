@@ -3,6 +3,41 @@
 use crate::direct::{self, Buffer, Pen};
 use macroquad::prelude::*;
 
+/// Only the reflection pass has a smaller visible region than its render
+/// target. Keep the original projection for every vertex and shader.
+pub(crate) fn culling_view(view: Mat4) -> Mat4 {
+    #[cfg(target_vendor = "apple")]
+    return direct::culling_view(view);
+    #[cfg(not(target_vendor = "apple"))]
+    view
+}
+
+#[cfg(any(target_vendor = "apple", test))]
+pub(crate) fn crop(view: Mat4, [x, y, w, h]: [i32; 4], side: f32) -> Mat4 {
+    // Expand by one pixel for rounding at the clip planes. Metal's scissor
+    // uses bottom-left coordinates here, before the backend flips Y.
+    let size = vec2(w as f32, h as f32) + 2.;
+    let offset = (Vec2::splat(side) - 2. * vec2(x as f32 - 1., y as f32 - 1.)) / size - 1.;
+    Mat4::from_scale_rotation_translation((Vec2::splat(side) / size).extend(1.), Quat::IDENTITY, offset.extend(0.)) * view
+}
+
+#[test]
+fn reflection_crop_preserves_depth_and_the_filter_border() {
+    let clip = crop(Mat4::IDENTITY, [60, 10, 30, 20], 100.);
+    let f = Frustum::new(clip);
+    for x in [0.2, 0.8] {
+        for y in [-0.8, -0.4] {
+            for z in [-1., 1.] {
+                assert!(f.sees_sphere(vec3(x, y, z), 0.));
+            }
+        }
+    }
+    assert!(f.sees_sphere(vec3(0.19, -0.81, 0.), 0.));
+    assert!(!f.sees_sphere(vec3(0.5, 0.6, 0.), 0.));
+    assert!(!f.sees_sphere(vec3(0.5, -0.6, 1.1), 0.));
+    assert!(!f.sees_sphere(Vec3::ZERO, 0.1));
+}
+
 /// The six planes of a view-projection matrix, normals inwards.
 pub struct Frustum([Vec4; 6]);
 
@@ -18,7 +53,7 @@ impl Frustum {
     }
 
     /// An axis-aligned box needs just the corner farthest inside each plane.
-    fn sees_aligned(&self, min: Vec3, max: Vec3) -> bool {
+    pub(crate) fn sees_aligned(&self, min: Vec3, max: Vec3) -> bool {
         self.0.iter().all(|p| {
             let n = p.truncate();
             n.dot(Vec3::select(n.cmpge(Vec3::ZERO), max, min)) + p.w >= 0.0

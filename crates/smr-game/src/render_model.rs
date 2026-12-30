@@ -850,10 +850,11 @@ impl Instanced {
 
     fn draw_pass(&self, view_proj: Mat4, eye: Vec3, pipeline: usize, solid: f32, of: Option<&[bool]>) {
         let mut seen = self.seen.borrow_mut();
-        if of.is_some() || seen.view != Some(view_proj) {
-            let frustum = crate::frustum::Frustum::new(view_proj);
+        let cull = crate::frustum::culling_view(view_proj);
+        if of.is_some() || seen.view != Some(cull) {
+            let frustum = crate::frustum::Frustum::new(cull);
             // Filtered reflections must not replace the unfiltered visibility cache.
-            seen.view = of.is_none().then_some(view_proj);
+            seen.view = of.is_none().then_some(cull);
             let Visibility { counts, scratch, .. } = &mut *seen;
             counts.clear();
             counts.extend(self.sets.iter().map(|s| s.cull(&frustum, of, scratch)));

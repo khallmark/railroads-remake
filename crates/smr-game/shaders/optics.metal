@@ -14,9 +14,12 @@ half luma(half3 c) { return dot(c, half3(0.299h,0.587h,0.114h)); }
 half3 pixel(texture2d<half> image, float2 uv) { return image.sample(linearEdge,uv,level(0)).rgb; }
 
 half3 fxaa(texture2d<half> image, float2 uv, float2 px, half3 c) {
-    float2 other=float2(px.x,-px.y);
-    half a=luma(pixel(image,uv-px)), b=luma(pixel(image,uv+other));
-    half d=luma(pixel(image,uv-other)), e=luma(pixel(image,uv+px));
+    // Exact texel neighbours. Only the later subpixel taps need filtering.
+    constexpr sampler point(coord::normalized, address::clamp_to_edge, filter::nearest);
+    half a=luma(image.sample(point,uv,level(0),int2(-1,-1)).rgb);
+    half b=luma(image.sample(point,uv,level(0),int2( 1,-1)).rgb);
+    half d=luma(image.sample(point,uv,level(0),int2(-1, 1)).rgb);
+    half e=luma(image.sample(point,uv,level(0),int2( 1, 1)).rgb);
     half lo=min(luma(c),min(min(a,b),min(d,e)));
     half hi=max(luma(c),max(max(a,b),max(d,e)));
     if (hi-lo<max(0.04h,hi*0.12h)) return c;

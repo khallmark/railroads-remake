@@ -1259,6 +1259,9 @@ pub trait RenderingBackend {
     fn render_pass_depth_attachment(&self, _render_pass: RenderPass) -> Option<TextureId> {
         None
     }
+    /// The just-ended pass only needs its colour. The caller must clear
+    /// depth before reusing this target and must not sample the old depth.
+    fn discard_render_pass_depth(&mut self, _pass: RenderPass) {}
     fn delete_render_pass(&mut self, render_pass: RenderPass);
     fn new_pipeline(
         &mut self,

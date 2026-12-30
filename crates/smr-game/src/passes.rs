@@ -33,6 +33,15 @@ impl Camera for Pass<'_> {
     }
 }
 
+/// Keep transient depth on the GPU tile. Only call after flushing the last
+/// draw of a colour-only result that clears depth on every redraw.
+pub(crate) fn discard_depth(to: &RenderTarget) {
+    if crate::native_metal() {
+        // SAFETY: on the render thread, after set_default_camera flushed the pass.
+        unsafe { get_internal_gl() }.quad_context.discard_render_pass_depth(to.render_pass.raw_miniquad_id());
+    }
+}
+
 /// Draw `what` into `to`, cleared to nothing (alpha 0).
 pub fn into(to: &RenderTarget, view_proj: Mat4, what: impl FnOnce()) {
     set_camera(&Pass { view_proj, to, depth: true });
@@ -226,7 +235,9 @@ impl HallShadows {
     /// What is left of the light, to be drawn from `view` by `casters`.
     pub fn update(&self, view: Mat4, casters: impl FnOnce()) {
         into(&self.casters, view, casters);
+        discard_depth(&self.casters);
         into(&self.out, Mat4::IDENTITY, || fill(&self.blend));
+        discard_depth(&self.out);
     }
 
     pub fn texture(&self) -> &Texture2D {
@@ -518,6 +529,7 @@ impl Shadows {
                     m(view)
                 }
             });
+            discard_depth(&self.moving);
             self.moved = moves;
             changed = true;
         }
@@ -535,6 +547,7 @@ impl Shadows {
         self.blend
             .set_uniform("still_at", (corner.rem_euclid(IVec2::splat(wide)).as_vec2() / wide as f32).extend(ACROSS as f32 / ROUND as f32));
         into(&self.out, Mat4::IDENTITY, || fill(&self.blend));
+        discard_depth(&self.out);
     }
 
     pub fn texture(&self) -> &Texture2D {

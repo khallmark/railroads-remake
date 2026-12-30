@@ -972,7 +972,7 @@ impl Terrain3d {
     }
 
     fn ground(&self, view_proj: Mat4, eye: Vec3, which: impl Fn(usize) -> bool) {
-        let frustum = Frustum::new(view_proj);
+        let frustum = Frustum::new(crate::frustum::culling_view(view_proj));
         let mut u = self.ground.uniforms;
         u.sun = crate::light::direction();
         u.projection = view_proj;
@@ -1033,7 +1033,7 @@ impl Terrain3d {
         if crate::native_metal() {
             let visible = Frustum::new(camera);
             let patches = self.water.tiles.iter().flatten().filter(|t| t.mesh.seen(&visible)).flat_map(|t| &t.patches);
-            return direct::clipped(reflection_bounds(&visible, mirror, side, self.water.slope, patches), draw);
+            return direct::clipped(reflection_bounds(&visible, mirror, side, self.water.slope, patches), side, draw);
         }
         let _ = (camera, mirror, side);
         draw();
@@ -1297,7 +1297,7 @@ fn reflection_bounds<'a>(
 ) -> Option<[i32; 4]> {
     let (mut lo, mut hi) = (Vec2::ONE, Vec2::ZERO);
     for &[a, b] in patches {
-        if !visible.sees_box([a.truncate(), b.truncate()], Mat4::IDENTITY) {
+        if !visible.sees_aligned(a.truncate(), b.truncate()) {
             continue;
         }
         let depth = (b.w / 550.).clamp(0., 1.);
