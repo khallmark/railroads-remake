@@ -311,7 +311,7 @@ pub(super) async fn show(
     mut game: Option<&mut Game>,
 ) -> Result<Option<(usize, Rules)>> {
     let engines = world::engines(install).unwrap_or_default();
-    let (_plain, _sharp) = (smr_game::lang::plain(), ui::sharp());
+    let _plain = smr_game::lang::plain();
     let mut draft = Draft::new(levels, start, game.is_some());
     let mut input = Input { seed: macroquad::miniquad::date::now() as u32, ..Default::default() };
     let mut form = w.render(&mut draft.rules, game.as_deref(), &input)?;

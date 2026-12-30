@@ -475,7 +475,7 @@ pub use smr_game::tga::decode as decode_tga;
 struct Kit {
     frame: Option<Texture2D>,
     /// The font files by [`Face`], and the fonts made of them so far, one for each size
-    /// and density ([`Sharp`]).
+    /// and [`density`].
     files: [Option<Vec<u8>>; 8],
     fonts: HashMap<(Face, u16, u16), Option<Font>>,
     /// The slide-out panel beside the main panel (mainingame/Int_Main_Slide.tga, 273×183).
@@ -488,26 +488,12 @@ struct Kit {
 thread_local! {
     static KIT: std::cell::RefCell<Kit> = std::cell::RefCell::default();
     static STAINS: std::cell::RefCell<HashMap<u16, Stains>> = std::cell::RefCell::default();
-    static SHARP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// While it is there, letters and their shadows are fitted to the pixels of the screen (ours). The
-/// original's are fitted to its own large pixels, of which a dense screen has several for each one.
-pub struct Sharp(bool);
-
-pub fn sharp() -> Sharp {
-    Sharp(SHARP.replace(true))
-}
-
-impl Drop for Sharp {
-    fn drop(&mut self) {
-        SHARP.set(self.0);
-    }
-}
-
-/// How many of the screen's pixels stand side by side in one that letters are fitted to.
+/// How many of the screen's pixels stand side by side in one of the original's. Letters and their
+/// shadows are fitted to the screen's (ours): the original knew no dense screens.
 fn density() -> u16 {
-    if SHARP.get() { whole(screen_dpi_scale()) } else { 1 }
+    whole(screen_dpi_scale())
 }
 
 /// Letters cannot be fitted to a part of a pixel: such a screen keeps the original's.
@@ -1586,16 +1572,5 @@ mod tests {
     #[test]
     fn letters_are_fitted_to_whole_pixels_only() {
         assert_eq!([1.0, 1.25, 1.5, 2.0, 3.0, 0.5].map(whole), [1, 1, 1, 2, 3, 1]);
-    }
-
-    #[test]
-    fn sharp_letters_end_with_the_window_that_asked_for_them() {
-        assert!(!SHARP.get());
-        {
-            let _outer = sharp();
-            drop(sharp());
-            assert!(SHARP.get());
-        }
-        assert!(!SHARP.get());
     }
 }
