@@ -3212,7 +3212,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             .filter(|_| orbit && !on_paint && near_train.is_none() && !hud.covers(mouse) && !list.rect(&game).contains(mouse));
         let works = places.and_then(|m| m.works.under_ray(&game.world, ro, rd)).map(|(i, far)| (game.world.cities.len() + i, far));
         let city = places.and_then(|m| m.city_under(ro, rd));
-        pointed = works.or(city).map(|p| p.0).map(|p| pointed.filter(|q| q.0 == p).unwrap_or((p, get_time())));
+        // A lifted finger leaves no hover target. Otherwise the last tap
+        // opens detail panels as unrelated towns pan underneath it.
+        #[cfg(target_os = "ios")]
+        let hover = ipad::click();
+        #[cfg(not(target_os = "ios"))]
+        let hover = true;
+        pointed = works.or(city).filter(|_| hover).map(|p| p.0).map(|p| pointed.filter(|q| q.0 == p).unwrap_or((p, get_time())));
         if right_click && tool != Tool::Look {
             // the right button puts a tool away
             tool = Tool::Look;
@@ -3937,7 +3943,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let mut panels = hud.panels().to_vec();
         panels.push(list.rect(&game));
         #[cfg(target_os = "ios")]
-        panels.push(ipad::toolbar_bounds(8));
+        panels.push(ipad::toolbar_bounds(tool));
         panels.extend(
             top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window | TopButton::North).then_some(rect)),
         );

@@ -204,8 +204,31 @@ pub fn placement(tool: Tool, hit: Option<Vec3>, picked: bool, on_map: bool) -> (
     })
 }
 
+fn controls(tool: Tool) -> &'static [(&'static str, Action)] {
+    use Action::*;
+    use KeyCode::*;
+    match tool {
+        Tool::Station => &[("Cancel", Key(Escape)), ("Rotate", Key(E)), ("Build", Build)],
+        Tool::Signal => &[("Cancel", Key(Escape)), ("Place", Build)],
+        Tool::Track(None) => &[("Cancel", Key(Escape)), ("Next end", Key(X))],
+        Tool::Parallel(_) => &[("Cancel", Key(Escape)), ("Build", Build)],
+        Tool::Look => &[
+            ("Station", Key(Key1)),
+            ("Track", Key(T)),
+            ("Train", Key(Key3)),
+            ("North", North),
+            ("Pause", Key(P)),
+            ("Speed", Key(G)),
+            ("Save", Key(F9)),
+            ("Load", Key(F12)),
+        ],
+        _ => &[("Cancel", Key(Escape)), ("Lower", Key(Minus)), ("Ground", Key(Enter)), ("Raise", Key(Equal)), ("Build", Build)],
+    }
+}
+
 /// Keep Super's city labels clear of the touch controls at every window width.
-pub fn toolbar_bounds(count: usize) -> Rect {
+pub fn toolbar_bounds(tool: Tool) -> Rect {
+    let count = controls(tool).len();
     let width = screen_width().min(count as f32 * 92.);
     Rect::new((screen_width() - width) * 0.5, 42., width, 50.)
 }
@@ -222,32 +245,17 @@ pub fn bar(tool: Tool, matrix: &Mat4, paused: bool) {
         if s.mode != Some(tool) {
             s.pin = None;
         }
-        let controls: &[(&str, Action)] = match tool {
-            Tool::Station => &[("Cancel", Key(Escape)), ("Rotate", Key(E)), ("Build", Build)],
-            Tool::Signal => &[("Cancel", Key(Escape)), ("Place", Build)],
-            Tool::Track(None) => &[("Cancel", Key(Escape)), ("Next end", Key(X))],
-            Tool::Parallel(_) => &[("Cancel", Key(Escape)), ("Build", Build)],
-            Tool::Look => &[
-                ("Station", Key(Key1)),
-                ("Track", Key(T)),
-                ("Train", Key(Key3)),
-                ("North", North),
-                (if paused { "Play" } else { "Pause" }, Key(P)),
-                ("Speed", Key(G)),
-                ("Save", Key(F9)),
-                ("Load", Key(F12)),
-            ],
-            _ => &[("Cancel", Key(Escape)), ("Lower", Key(Minus)), ("Ground", Key(Enter)), ("Raise", Key(Equal)), ("Build", Build)],
-        };
+        let controls = controls(tool);
         if building && let Some(at) = s.pin.and_then(|p| super::project(matrix, p)) {
             draw_circle_lines(at.x, at.y, 16., 3., WHITE);
             draw_circle_lines(at.x, at.y, 18., 1., BLACK);
             draw_circle(at.x, at.y, 3., GOLD);
         }
-        let bar = toolbar_bounds(controls.len());
+        let bar = toolbar_bounds(tool);
         let step = bar.w / controls.len() as f32;
         for (i, &(label, act)) in controls.iter().enumerate() {
             let r = Rect::new(bar.x + step * i as f32, bar.y, step - 2., bar.h);
+            let label = if paused && act == Key(P) { "Play" } else { label };
             let enabled = act != Build || s.pin.is_some();
             crate::ui::push(r, label, 18., crate::ui::Face::Bold, enabled, Vec2::NEG_ONE);
             s.buttons.push((r, act));
