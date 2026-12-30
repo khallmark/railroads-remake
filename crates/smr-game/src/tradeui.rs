@@ -1,5 +1,6 @@
 //! The railroads in the top right corner with their shares, and the auction window.
 
+use crate::controls;
 use crate::money;
 use crate::pace::get_time;
 use crate::{is_mouse_button_down, tips};
@@ -49,7 +50,7 @@ pub fn draw_plates(game: &Game, tex: &mut UiTex, open: &[bool], mouse: Vec2, out
     let left = right - name;
     // many railroads (ours) stand closer together
     let (row, line) = if live.len() > 6 { (36.0, 11.0) } else { (50.0, 18.0) };
-    let height: f32 = live.iter().map(|&p| if shown(p) { row + 53.0 } else { row }).sum();
+    let height: f32 = live.iter().map(|&p| if shown(p) { row + 57.0 } else { row }).sum();
     let back = Rect::new(left - 31.0, 34.0, name + 41.0, height + 16.0);
     let mut rows = Vec::new();
     reports::skin(tex, "mainingame/Tint_box.tga", back, [33.0, 16.0, 0.0, 22.0], Fill::Stretch, WHITE);
@@ -81,7 +82,7 @@ pub fn draw_plates(game: &Game, tex: &mut UiTex, open: &[bool], mouse: Vec2, out
         if on {
             stocks(game, p, right, y, mouse, &mut rows);
         }
-        y += if on { row + 53.0 } else { row };
+        y += if on { row + 57.0 } else { row };
         if k + 1 < live.len()
             && let Some(t) = tex.tga("mainingame/Divider.tga")
         {
@@ -111,15 +112,15 @@ fn stocks(game: &Game, p: usize, right: f32, y: f32, mouse: Vec2, out: &mut Butt
         draw_rectangle(x, y + 35.0, w, 2.0, c);
         x += w + 3.0;
     }
-    let buy = ui::push_before(right - 3.0, y + 40.0, "Buy");
+    let buy = ui::push_before(right - 3.0, y + 44.0, "Buy");
     let wide = ui::push_width("Sell") - 6.0;
-    let sell = Rect::new(left.min(buy.x - 6.0 - wide), buy.y, wide, 18.0);
+    let sell = Rect::new(left.min(buy.x - 6.0 - wide), buy.y, wide, buy.h);
     let [can_sell, can_buy] = game.trade_open(p);
     ui::button_if(sell, "Sell", can_sell, mouse);
     ui::button_if(buy, "Buy", can_buy, mouse);
     for (b, v) in [(sell, game.companies[p].sell_price()), (buy, game.share_cost(p))] {
         let s = money(v);
-        ui::text_shadow(&s, ui::middle(&s, S, Face::Bold, b.x, b.w), y + 73.0, S, WHITE);
+        ui::text_shadow(&s, ui::middle(&s, S, Face::Bold, b.x, b.w), y + 77.0, S, WHITE);
     }
     if can_buy {
         out.push((buy, TopButton::Buy(p)));
@@ -187,7 +188,7 @@ pub fn draw_auction(game: &Game, tex: &mut UiTex, mouse: Vec2, last: &mut (i64, 
     crate::focus::shy();
     // the rest was laid out in a frame 3 px wider all around
     let r = Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0);
-    let small = Rect::new(r.x + 267.0, r.y + 23.0, 24.0, 18.0);
+    let small = Rect::new(r.x + 267.0, r.y + 8.0, 24.0, 18.0);
     ui::button_if(small, "-", true, mouse);
     tips::over(small, mouse, tips::MINIMIZE);
     // the picture, 256 px, in its frame
@@ -251,14 +252,14 @@ pub fn draw_auction(game: &Game, tex: &mut UiTex, mouse: Vec2, last: &mut (i64, 
     let mut mine = vec![(small, TopButton::AuctionSmall(true))];
     for (v, label, tip) in steps {
         let w = ui::push_width(&label);
-        let b = Rect::new(x + 3.0, r.y + 475.0, w - 6.0, 18.0);
+        let b = controls::tall(Rect::new(x + 3.0, r.y + 479.0, w - 6.0, 18.0));
         ui::button_if(b, &label, true, mouse);
         tips::over(b, mouse, tip);
         mine.push((b, TopButton::Raise(v)));
         x += w;
     }
     if go {
-        let b = Rect::new(x, r.y + 471.0, 27.0, 27.0);
+        let b = Rect::new(x, r.y + 474.0, 27.0, 27.0);
         if let Some(t) = tex.tga("mainingame/Int_MinimapButtons.tga") {
             let (w, h) = (t.width() / 14.0, t.height() / 4.0);
             let row = if !b.contains(mouse) {

@@ -3,6 +3,7 @@
 //! left with the stations to click and a callout for every stop, the engine, ten stops, the
 //! priority and OK / Cancel on the right. "Change" opens the engines on sale.
 
+use crate::controls;
 use crate::reports::{At, INK, S, car, car_in, clean, clip, put, put_soft, skin, steps, swatch};
 use crate::ui::{Face, Fill, nine, said, tile};
 use crate::{BuyDialog, Models, money, options, tips, ui};
@@ -386,7 +387,7 @@ fn panel_hits(game: &Game, d: &BuyDialog, c: Rect) -> Vec<(Rect, RouteHit)> {
     let right = c.x + c.w - 16.0;
     v.push((ui::push_before(right, c.y + 75.0, "Clear"), RouteHit::Clear));
     v.push((Rect::new(c.x + 13.0, low, 34.0 + said(WAIT, S, Face::Normal), 30.0), RouteHit::Wait));
-    v.push((Rect::new(c.x + 16.0, low + 33.0, ui::push_width("Delete") - 6.0, 18.0), RouteHit::Delete));
+    v.push((controls::tall(Rect::new(c.x + 16.0, low + 33.0, ui::push_width("Delete") - 6.0, 18.0)), RouteHit::Delete));
     v.push((ui::push_before(right, low + 33.0, "Close"), RouteHit::Close));
     v.push((c, RouteHit::Nothing));
     v
@@ -937,7 +938,7 @@ fn picker_hits(game: &Game, d: &BuyDialog) -> Vec<(Rect, RouteHit)> {
     let sale = d.hall(game);
     let on = |on: bool, h: RouteHit| if on { h } else { RouteHit::Nothing };
     let cancel = ui::push_before(r.x + r.w - 24.0, r.y + r.h - 43.0, "Cancel");
-    let select = ui::push_before(cancel.x - 6.0, cancel.y, "Select");
+    let select = ui::push_before(cancel.x - 6.0, r.y + r.h - 43.0, "Select");
     let mut v = vec![
         (Rect::new(r.x + 24.0, r.y + 24.0, 58.0, 36.0), on(d.picking != sale.first().copied(), RouteHit::Previous)),
         (Rect::new(r.x + r.w - 82.0, r.y + 24.0, 58.0, 36.0), on(d.picking != sale.last().copied(), RouteHit::Next)),
@@ -945,7 +946,7 @@ fn picker_hits(game: &Game, d: &BuyDialog) -> Vec<(Rect, RouteHit)> {
         (cancel, RouteHit::Back),
     ];
     // the list to find one in (ours)
-    v.push((ui::push_before(select.x - 6.0, cancel.y, "List..."), RouteHit::Find));
+    v.push((ui::push_before(select.x - 6.0, r.y + r.h - 43.0, "List..."), RouteHit::Find));
     v
 }
 

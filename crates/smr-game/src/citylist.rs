@@ -1,6 +1,7 @@
 //! "Jump to city.": a small window in the middle of the running game with all its
 //! cities by name in a drop-down list. OK puts the camera over the chosen one.
 
+use crate::controls;
 use crate::droplist::DropList;
 use crate::ui::{self, Face, UiTex};
 use crate::{focus, hold, is_key_pressed, is_mouse_button_pressed};
@@ -34,9 +35,7 @@ impl CityList {
         let name = self.names.iter().map(|n| ui::said(&n.0, 14.0, Face::Bold)).fold(0.0, f32::max);
         let r = hold::moved(TITLE, ui::centred((wide[0] + wide[1]).max(name.ceil() + 26.0) + 60.0, 115.0));
         let c = ui::inside(r);
-        let button = |x: f32, w: f32| Rect::new(x + 3.0, c.y + c.h - 21.0, w - 6.0, 19.0);
-        let right = c.x + c.w;
-        let buttons = [button(right - wide[1] - wide[0], wide[0]), button(right - wide[1], wide[1])];
+        let buttons = controls::foot(c, BUTTONS);
         (r, Rect::new(c.x + 3.0, c.y + 3.0, c.w - 6.0, ui::COMBO), buttons)
     }
 

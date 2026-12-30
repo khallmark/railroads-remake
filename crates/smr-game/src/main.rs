@@ -41,6 +41,7 @@ use std::rc::Rc;
 /// Distance of the depot building from the station track centre line.
 const DEPOT_OFFSET: f32 = 0.0;
 mod citylist;
+mod controls;
 mod debug;
 mod decal;
 mod droplist;
@@ -1938,12 +1939,23 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             options::show_tab(&opts, n, number("--options-list"));
         }
         // Close keyboard help with its current shortcut, Escape or a click.
+        let keys_title = Rect { h: 29.0, ..keys_at().0 }.contains(mouse);
+        if keys_help {
+            // by its title only: a click anywhere else closes it
+            let hand = if keys_title || hold::carried().is_some() { mouse } else { Vec2::NEG_ONE };
+            hold::drag(KEYS_TITLE, keys_at().0, hand);
+        }
         if keys_help
-            && (is_mouse_button_pressed(MouseButton::Left) || is_key_pressed(KeyCode::Escape) || is_ctrl_key_pressed(KeyCode::Slash))
+            && (is_mouse_button_pressed(MouseButton::Left) && !keys_title
+                || is_key_pressed(KeyCode::Escape)
+                || is_ctrl_key_pressed(KeyCode::Slash))
         {
             (keys_help, options_closed) = (false, true);
         } else if is_ctrl_key_pressed(KeyCode::Slash) && (on_map || game_menu) && options_open.is_none() {
             (keys_help, game_menu) = (true, false);
+        }
+        if game_menu && options_open.is_none() {
+            hold::drag(MENU, game_menu_frame(), mouse);
         }
         if let Some(snap) = &options_open {
             if let options::Outcome::Close(keep) = options::update(&mut opts, mouse) {
@@ -2327,7 +2339,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // buy dialog: clicks toggle goods, Enter or the Buy row buys
         // buyout window: Merge or Liquidate the company just bought outright
         if let Some(c) = game.pending_takeover {
-            let (_, _, scrap, merge) = buyout_rects(&game, c);
+            let (r, _, scrap, merge) = buyout_rects(&game, c);
+            hold::drag(BUYOUT, r, mouse);
             if is_mouse_button_pressed(MouseButton::Left) && (scrap.contains(mouse) || merge.contains(mouse)) {
                 game.resolve_takeover(scrap.contains(mouse));
                 ui_click = true;
@@ -5916,8 +5929,8 @@ fn grade_word(pitch: f32, with_way: bool) -> String {
 fn end_buttons() -> (Rect, Rect) {
     let wide = |s: &str| ui::said(s, 14.0, ui::Face::Bold).ceil() + 18.0;
     let (right, y) = (screen_width() - 104.0, screen_height() - 53.0);
-    let cont = Rect::new(right - wide("Keep Playing"), y, wide("Keep Playing"), 26.0);
-    (cont, Rect::new(cont.x - wide("Exit") - 4.0, y, wide("Exit"), 26.0))
+    let cont = Rect::new(right - wide("Keep Playing"), y, wide("Keep Playing"), controls::HIGH);
+    (cont, Rect::new(cont.x - wide("Exit") - 4.0, y, wide("Exit"), controls::HIGH))
 }
 
 /// Column of Int_Alert_Icons.tga for a ticker line (RailroadTheme_Custom.thm, styles
@@ -6039,6 +6052,7 @@ fn draw_feature(game: &Game, e: usize, time: f32, models: Option<&mut Models>, t
 }
 
 /// The in-game menu: buttons and their tooltips.
+const MENU: &str = "Main Menu";
 const GAME_MENU: [(&str, &str); 8] = [
     ("Resume Game", "Continue the game you are currently playing."),
     ("Options", "The options screen allows you to change settings in the game."),
@@ -6053,15 +6067,25 @@ const GAME_MENU: [(&str, &str); 8] = [
 const LOSE: &str = "You will lose all progress in your current game.";
 
 /// Every control, in two columns, over the stopped game. This window is ours, in English only.
-fn draw_keys() {
-    use ui::Face::Bold;
+const KEYS_TITLE: &str = if keys::MAC { "Keys (macOS)" } else { "Keys" };
+
+/// Where the list of keys stands, its lines from the first with the names of its groups on, and how
+/// high each is.
+fn keys_at() -> (Rect, Vec<[String; 2]>, usize, f32) {
     let lines: Vec<[String; 2]> = keys::list(keys::MAC).into_iter().map(|l| [keys::now(l), l.1.into()]).collect();
     let split = lines.iter().position(|l| l[1] == "Game").unwrap_or(lines.len() / 2);
-    let columns = [&lines[..split], &lines[split..]];
-    let rows = columns.iter().map(|c| c.len()).max().unwrap_or(0) as f32;
+    let rows = split.max(lines.len() - split) as f32;
     let row = (screen_height() - 90.0).min(rows * 24.0) / rows;
+    let r = ui::centred(1180.0f32.min(screen_width() - 10.0), rows * row + 82.0);
+    (hold::moved(KEYS_TITLE, r), lines, split, row)
+}
+
+fn draw_keys() {
+    use ui::Face::Bold;
+    let (r, lines, split, row) = keys_at();
+    let columns = [&lines[..split], &lines[split..]];
     let mut size = (row * 0.75).min(17.0);
-    let (w, h) = (1180.0f32.min(screen_width() - 10.0), rows * row + 82.0);
+    let Rect { x, y, w, h } = r;
     // room for the longest keys and the longest words of a column
     let room = |column: &[[String; 2]], size: f32| {
         let most =
@@ -6072,10 +6096,8 @@ fn draw_keys() {
         size -= 1.0;
     }
     let first = room(columns[0], size);
-    let (x, y) = ((screen_width() - w) * 0.5, (screen_height() - h) * 0.5);
     draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0, 0.0, 0.0, 0.35));
-    ui::panel(x, y, w, h);
-    ui::caps_label(if keys::MAC { "KEYS (MACOS)" } else { "KEYS" }, x + w * 0.5, y + 28.0, 22.0, GOLD);
+    ui::window_over(r, KEYS_TITLE, 248);
     for (i, column) in columns.iter().enumerate() {
         let left = x + 16.0 + i as f32 * (w * 0.5).max(first.0 + first.1);
         let words = left + room(column, size).0;
@@ -6090,24 +6112,25 @@ fn draw_keys() {
         }
     }
     let close = keys::help_footer(keys::bound(KeyCode::Slash, true));
-    ui::text(&close, x + 16.0, y + h - 8.0, 14.0, LIGHTGRAY);
+    ui::text(&close, x + 16.0, y + h - 14.0, 14.0, LIGHTGRAY);
 }
 
 /// The menu's window, as big as its buttons ask.
 fn game_menu_frame() -> Rect {
-    ui::centred(
+    let r = ui::centred(
         GAME_MENU.iter().map(|m| ui::push_width(m.0) + 40.0).fold(180.0, f32::max).ceil(),
         28.5 + 32.0 * (GAME_MENU.len() + 1) as f32 - 0.5,
-    )
+    );
+    hold::moved(MENU, r)
 }
 
 fn game_menu_rect(i: usize) -> Rect {
     let r = game_menu_frame();
-    Rect::new(r.x + 23.0, r.y + 47.0 + i as f32 * 32.0, r.w - 46.0, 18.0)
+    controls::tall(Rect::new(r.x + 23.0, r.y + 47.0 + i as f32 * 32.0, r.w - 46.0, 18.0))
 }
 
 fn draw_game_menu(train_table: bool, mouse: Vec2) {
-    ui::window(game_menu_frame(), "Main Menu");
+    ui::window(game_menu_frame(), MENU);
     for (i, &(title, desc)) in GAME_MENU.iter().enumerate() {
         let (r, on) = (game_menu_rect(i), i != 5 || !train_table);
         ui::button_if(r, title, on, mouse);
@@ -6204,7 +6227,7 @@ fn era_intro_rects() -> (Rect, Rect) {
     // 600×300 of 1024×768; on a screen smaller than any of the original's as on its least
     let share = |of: f32, all: f32, least: f32| (of * all).floor().max(least.min(all - 20.0));
     let r = hold::moved(ERA, ui::centred(share(600.0 / 1024.0, screen_width(), 468.0), share(300.0 / 768.0, screen_height(), 234.0)));
-    (r, Rect::new(r.x + r.w - 73.0, r.y + r.h - 33.0, 58.0, 18.0))
+    (r, controls::foot(ui::inside(r), ["OK"])[0])
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -6342,7 +6365,7 @@ fn customize_rects() -> (Rect, [(Rect, CustomHit); 10]) {
     // wider on both sides where a language needs more
     let button = |x: f32, y: f32, w: f32, hit: CustomHit| {
         let more = ((ui::said(custom_label(hit), 14.0, ui::Face::Bold) + 8.0 - w) * 0.5).ceil().max(0.0);
-        (b(x - more, y, w + more * 2.0, 18.0), hit)
+        (controls::tall(b(x - more, y, w + more * 2.0, 18.0)), hit)
     };
     (
         r,
@@ -6351,12 +6374,12 @@ fn customize_rects() -> (Rect, [(Rect, CustomHit); 10]) {
             button(396.0, 256.0, 160.0, CustomHit::SkinNext),
             button(20.0, 440.0, 98.0, CustomHit::LogoPrev),
             button(198.0, 440.0, 98.0, CustomHit::LogoNext),
-            (b(26.0, 474.0, 264.0, 18.0), CustomHit::LogoAll),
+            (controls::tall(b(26.0, 474.0, 264.0, 18.0)), CustomHit::LogoAll),
             (b(322.0, 309.0, 232.0, 118.0), CustomHit::Hue),
             (b(566.0, 309.0, 20.0, 118.0), CustomHit::Value),
-            (b(322.0, 474.0, 264.0, 18.0), CustomHit::ColorAll),
-            (b(18.0, 518.0, 280.0, 18.0), CustomHit::Cancel),
-            (b(314.0, 518.0, 280.0, 18.0), CustomHit::Apply),
+            (controls::tall(b(322.0, 474.0, 264.0, 18.0)), CustomHit::ColorAll),
+            (controls::tall(b(18.0, 518.0, 280.0, 18.0)), CustomHit::Cancel),
+            (controls::tall(b(314.0, 518.0, 280.0, 18.0)), CustomHit::Apply),
         ],
     )
 }
@@ -6439,23 +6462,24 @@ fn draw_customize(game: &Game, c: &Customize, mouse: Vec2, tex: &mut ui::UiTex, 
 
 /// The question after a buyout: a 400×200 field in a window whose corner stands at
 /// 312/1024 and 100/768 of the screen, Liquidate at the left under the text, Merge at the right.
+/// The window that asks what becomes of a railroad that was bought (ours: the original's has no title).
+const BUYOUT: &str = "Railroad Buyout";
+
 fn buyout_rects(game: &Game, bought: usize) -> (Rect, String, Rect, Rect) {
     let r = Rect::new((screen_width() * 312.0 / 1024.0).floor(), (screen_height() * 100.0 / 768.0).floor(), 448.0, 248.0);
+    let r = hold::moved(BUYOUT, r);
     let text = format!(
         "You have gained control of {}'s railroad.  Would you like to liquidate the railroad and receive {}, or merge this railroad into your existing operation?",
         game.players[bought].name,
         money(game.liquidation_value(bought))
     );
-    let rows = reports::wrap(&text, 396.0, reports::S, ui::Face::Bold).len() as f32;
-    let y = r.y + 49.0 + rows * 18.0;
-    let wide = |s: &str, least: f32| (ui::said(s, 14.0, ui::Face::Bold) + 12.0).max(least);
-    let merge = wide("Merge", 52.0);
-    (r, text, Rect::new(r.x + 14.0, y, wide("Liquidate", 78.0), 18.0), Rect::new(r.x + 408.0 - merge, y, merge, 18.0))
+    let [scrap, merge] = controls::foot(ui::inside(r), ["Liquidate", "Merge"]);
+    (r, text, scrap, merge)
 }
 
 fn draw_buyout(game: &Game, bought: usize, mouse: Vec2) {
     let (r, text, scrap, merge) = buyout_rects(game, bought);
-    ui::window(r, "");
+    ui::window(r, BUYOUT);
     ui::message(&text, r.x + 13.0, r.y + 49.0, 396.0);
     ui::button(scrap, "Liquidate", mouse);
     ui::button(merge, "Merge", mouse);
@@ -6473,15 +6497,15 @@ enum RouteAsk {
 /// on the screen, its words at the top.
 fn route_ask_rects() -> (Rect, Rect, Rect) {
     let r = hold::moved("Transfer Train", ui::centred(384.0, 256.0));
-    let y = r.y + r.h - 33.0;
-    (r, Rect::new(r.x + r.w - 137.0, y, 58.0, 18.0), Rect::new(r.x + r.w - 73.0, y, 58.0, 18.0))
+    let [yes, no] = controls::foot(ui::inside(r), ["Yes", "No"]);
+    (r, yes, no)
 }
 
 fn draw_route_ask(ask: &RouteAsk, mouse: Vec2) {
     let (r, yes, no) = route_ask_rects();
     let (title, body) = match ask {
         RouteAsk::Unsold(goods) => (
-            "",
+            "Edit Route",
             format!(
                 "The following goods are being picked up on your route but are not being delivered: {goods}\n\nThis route may lose money. Are you sure you want to create this route?"
             ),

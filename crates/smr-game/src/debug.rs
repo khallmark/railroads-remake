@@ -529,9 +529,7 @@ pub async fn ask_comment() -> Option<(String, Vec<Vec2>)> {
         for m in &marks {
             draw_circle_lines(m.x, m.y, 22.0, 5.0, RED);
         }
-        draw_rectangle(r.x, r.y, r.w, r.h, Color::from_rgba(30, 24, 18, 235));
-        draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, Color::from_rgba(215, 180, 110, 255));
-        ui::text("BUG REPORT - what happened, what did you expect?", r.x + 16.0, r.y + 28.0, 20.0, GOLD);
+        ui::window_over(r, "Bug Report: what happened, what did you expect?", 248);
         for (k, l) in lines.iter().enumerate() {
             let end = if k + 1 == lines.len() && (get_time() * 2.0) as i64 % 2 == 0 { "_" } else { "" };
             draw_text_ex(
@@ -541,11 +539,11 @@ pub async fn ask_comment() -> Option<(String, Vec<Vec2>)> {
                 TextParams { font: font.as_ref(), font_size: 17, color: WHITE, ..Default::default() },
             );
         }
-        ui::text("Click the picture to mark the spot (right click: undo)", r.x + 16.0, r.y + high - 32.0, 15.0, LIGHTGRAY);
+        ui::text("Click the picture to mark the spot (right click: undo)", r.x + 16.0, r.y + high - 34.0, 15.0, LIGHTGRAY);
         ui::text(
             "Enter: save    Shift+Enter: new line    Tab: move this box    Esc: cancel",
             r.x + 16.0,
-            r.y + high - 12.0,
+            r.y + high - 16.0,
             15.0,
             LIGHTGRAY,
         );

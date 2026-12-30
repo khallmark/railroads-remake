@@ -3,6 +3,7 @@
 use crate::{focus, is_mouse_button_pressed, mouse_position, popmenu};
 use macroquad::prelude::*;
 
+use crate::controls;
 use crate::droplist::{self, DropList};
 use crate::pace::next_frame;
 use crate::reel::Reel;
@@ -313,14 +314,14 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
             }
             ui::check(tex, *r, label, *on, idle);
         }
-        let more = at(2.0, 674.0, 110.0, 19.0);
+        let more = controls::tall(at(2.0, 674.0, 110.0, 18.0));
         ui::button(more, "Player Maps...", idle);
         // what the game goes by (ours)
-        let change = at(282.0 + 162.0 - 84.0, 556.0, 84.0, 19.0);
+        let change = controls::tall(at(282.0 + 162.0 - 84.0, 552.0, 84.0, 18.0));
         ui::button(change, "Customize...", idle);
-        let cancel = Rect { h: 19.0, ..ui::push_before(ox + 1032.0, oy + 674.0, "Cancel") };
-        let ok = Rect { h: 19.0, ..ui::push_before(cancel.x - 7.0, cancel.y, "Ok") };
-        for (b, l) in [(prev, "<"), (next, ">"), (ok, "Ok"), (cancel, "Cancel")] {
+        let cancel = ui::push_before(ox + 1032.0, oy + 674.0, "Cancel");
+        let ok = ui::push_before(cancel.x - 7.0, oy + 674.0, "OK");
+        for (b, l) in [(prev, "<"), (next, ">"), (ok, "OK"), (cancel, "Cancel")] {
             ui::button(b, l, idle);
         }
         if !was_down {

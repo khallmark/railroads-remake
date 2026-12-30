@@ -3,7 +3,7 @@
 
 use crate::focus::{self, Kind};
 use crate::hold::{Bar, Part};
-use crate::{hold, is_mouse_button_down, pace, tips};
+use crate::{controls, hold, is_mouse_button_down, pace, tips};
 use macroquad::prelude::*;
 use smr_game::assets::Assets;
 use smr_game::files::Folder;
@@ -778,20 +778,9 @@ pub fn caps(s: &str, x: f32, y: f32, size: f32, color: Color) {
     say(s, x, y, size, Face::City, color);
 }
 
-/// Width of a [`caps_label`].
+/// Width of what [`caps`] writes.
 pub fn caps_width(s: &str, size: f32) -> f32 {
     said(s, size, Face::City)
-}
-
-/// Map label in Copperplate (city names, "supplies" lines), centred on `x`, with a dark
-/// outline like the original's.
-pub fn caps_label(s: &str, x: f32, y: f32, size: f32, color: Color) {
-    let x = x - caps_width(s, size) * 0.5;
-    let outline = Color::new(0.0, 0.0, 0.0, 0.75);
-    for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (1.0, 1.0)] {
-        say(s, x + dx, y + dy, size, Face::City, outline);
-    }
-    say(s, x, y, size, Face::City, color);
 }
 
 /// A framed panel.
@@ -1016,7 +1005,7 @@ pub fn push_width(label: &str) -> f32 {
 /// A push button of that label whose right edge stands at `right`.
 pub fn push_before(right: f32, y: f32, label: &str) -> Rect {
     let w = push_width(label).ceil() - 6.0;
-    Rect::new(right - w, y, w, 18.0)
+    controls::tall(Rect::new(right - w, y, w, 18.0))
 }
 
 /// A window with a message or a question and buttons, as large as they need.
@@ -1050,7 +1039,7 @@ impl Popup {
         let buttons = labels
             .iter()
             .map(|l| {
-                let b = Rect::new(x + 3.0, y, push_width(l) - 6.0, 18.0);
+                let b = controls::tall(Rect::new(x + 3.0, y, push_width(l) - 6.0, 18.0));
                 x += push_width(l) + gap;
                 b
             })

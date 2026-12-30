@@ -1,6 +1,7 @@
 //! The "Game Alert Log" (key Q): the alerts so far, the oldest first, and which kinds
 //! of them it shows. The game goes on behind it.
 
+use crate::controls;
 use crate::droplist::DropList;
 use crate::focus;
 use crate::ui::{self, Face, UiTex};
@@ -44,12 +45,12 @@ fn frame() -> Rect {
 fn places() -> (Rect, Rect, Rect) {
     let c = ui::inside(frame());
     let end = c.y + c.h;
-    let wide = ui::push_width("Close");
+    let [close] = controls::foot(c, ["Close"]);
     let box_ = FILTERS.iter().map(|f| ui::said(f, 14.0, Face::Bold)).fold(0.0, f32::max) + 56.0;
     (
         Rect::new(c.x, c.y, c.w, c.h - 71.0),
         Rect::new(c.x + ui::said("Filter:", 14.0, Face::Bold).ceil() + 13.0, end - 60.0, box_ - 6.0, ui::COMBO),
-        Rect::new(c.x + c.w - wide + 3.0, end - 22.0, wide - 6.0, 18.0),
+        close,
     )
 }
 

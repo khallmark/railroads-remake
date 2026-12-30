@@ -2,6 +2,7 @@
 //! figures and what it would do on the route that is planned; in the rules of a game
 //! (`rulesui.rs`) it says which of them there are.
 
+use crate::controls;
 use crate::droplist::Boxes;
 use crate::field::{self, Sel};
 use crate::reports::clip;
@@ -305,7 +306,7 @@ impl List {
         let sources: Vec<String> = std::iter::once("Any".to_string()).chain(self.sources.iter().cloned()).collect();
         let source = self.sources.iter().position(|s| *s == f.source).map_or(0, |k| k + 1);
         let place = |all: &[i32], v: i32| all.iter().position(|&x| x == v).unwrap_or(0);
-        self.boxes.one(tex, at(326.0, 5.0, 190.0), sources, source, true, mouse);
+        self.boxes.one(tex, at(326.0, 5.0, 190.0_f32.min(end - 262.0 - 326.0)), sources, source, true, mouse);
         self.boxes.one(
             tex,
             at(576.0_f32.min(end - 204.0), 5.0, 200.0),
@@ -536,11 +537,10 @@ pub async fn choose(tex: &mut UiTex, list: &mut List, f: &mut Filter, about: &st
         let busy = list.boxes.busy();
         let double = list.show(tex, Rect::new(c.x, c.y + 2.0, c.w, c.h - 52.0), f, None, idle);
         let (shown, all) = list.count();
-        let low = c.y + c.h - 21.0;
+        let [clear, ok, cancel] = controls::foot(c, ["Clear Filters", "OK", "Cancel"]);
+        let low = ok.y;
         ui::soft(&ui::dotted(about, c.w - 8.0, 14.0, Face::Normal), c.x + 4.0, low - 13.0, Face::Normal, WHITE, ui::SHADE);
-        let clear = Rect::new(c.x + c.w - 235.0, low, 104.0, 19.0);
-        let [ok, cancel] = [125.0, 61.0].map(|x| Rect::new(c.x + c.w - x, low, 58.0, 19.0));
-        ui::bright(&format!("{shown} of {all}"), c.x + 4.0, low + 14.0);
+        ui::bright(&format!("{shown} of {all}"), c.x + 4.0, low + 17.0);
         ui::button_if(clear, "Clear Filters", *f != Filter::default() || !list.text.is_empty(), idle);
         ui::button_if(ok, "OK", list.chosen.is_some(), idle);
         ui::button(cancel, "Cancel", idle);

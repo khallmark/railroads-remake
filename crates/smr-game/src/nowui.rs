@@ -36,7 +36,7 @@ impl Now {
         let busy = self.skip.0 > 0;
         let cities = g.world.cities.len();
         let row = |k: usize| p.y + 4.0 + k as f32 * LINE;
-        let at = |x: f32, k: usize, w: f32| Rect::new(p.x + x, row(k) + 3.0, w, 19.0);
+        let at = |x: f32, k: usize, w: f32| Rect::new(p.x + x, row(k), w, ui::COMBO);
         let label = |s: &str, k: usize| ui::bright(s, p.x + 6.0, row(k) + 18.0);
         let text = |s: &str, x: f32, k: usize| ui::soft(s, p.x + x, row(k) + 18.0, Face::Normal, WHITE, ui::SHADE);
         let hit = |r: Rect, name: &str, live: bool, about: &'static str| {
