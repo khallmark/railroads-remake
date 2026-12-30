@@ -2,6 +2,7 @@
 //! track), with the place's two further pages: the station upgrade and a new
 //! industry in the city.
 
+use crate::controls;
 use crate::is_mouse_button_down;
 use crate::options::Options;
 use crate::reports::{self, S, skin};
@@ -228,7 +229,7 @@ fn buttons(game: &Game, what: Subject, page: Page, locked: bool) -> Vec<Button> 
                         for (k, kind) in (2..=3).filter_map(|n| game.world.depots.sized(n)).enumerate() {
                             let on = game.net.stations[s].size as usize == k + 1;
                             let wide = ui::push_width(&kind.name);
-                            let r = Rect::new(x + 3.0, o.y + 57.0, wide - 6.0, 18.0);
+                            let r = controls::tall(Rect::new(x + 3.0, o.y + 57.0, wide - 6.0, 18.0));
                             x += wide;
                             out.push(Button { r, act: Act::Upgrade(s), on, look: Look::Text(kind.name.clone()), tip: tips::PAGE_LEVEL });
                         }

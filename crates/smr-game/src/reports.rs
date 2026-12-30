@@ -1,6 +1,7 @@
 //! The report screen: one page over the whole window, a strip of seven tabs, the
 //! money and Close above it. Sizes are the original's, in pixels, whatever the window's size.
 
+use crate::controls;
 use crate::hold;
 use crate::options::Options;
 use crate::tips::{self, Tip};
@@ -660,6 +661,7 @@ impl Reports {
 
     /// A push button that asks for `hit`.
     fn push(&mut self, r: Rect, name: &str, hit: Hit, mouse: Vec2) {
+        let r = controls::tall(r);
         ui::button(r, name, mouse);
         self.hits.push((r, hit));
     }
@@ -1079,9 +1081,9 @@ impl Reports {
             [game.companies[p].sell_price(), game.share_cost(p)].map(money)
         };
         let y = at.y + 92.0;
-        let sold = Rect::new(at.x + 11.0, y, ui::push_width(&sell) - 6.0, 18.0);
+        let sold = controls::tall(Rect::new(at.x + 11.0, y + 3.0, ui::push_width(&sell) - 6.0, 18.0));
         let wide = ui::push_width(&buy) - 6.0;
-        let bought = Rect::new(at.x + 205.0 - wide, y, wide, 18.0);
+        let bought = controls::tall(Rect::new(at.x + 205.0 - wide, y + 3.0, wide, 18.0));
         light("Sell", sold.x + sold.w * 0.5 - 1.0, at.y + 84.0);
         light("Buy", bought.x + bought.w * 0.5 + 1.0, at.y + 84.0);
         let [can_sell, can_buy] = game.trade_open(p);
@@ -1274,7 +1276,7 @@ impl Reports {
             y += 48.0;
         }
         self.clip(None);
-        self.push(Rect::new(x + 3.0, y + 3.0, half - 38.0, 18.0), "Edit Route", Hit::Ask(Ask::Route(i)), mouse);
+        self.push(Rect::new(x + 3.0, y + 9.0, half - 38.0, 18.0), "Edit Route", Hit::Ask(Ask::Route(i)), mouse);
         // money, time and an empty third
         let x = route.x + half;
         let third = (route.h / 3.0).ceil();

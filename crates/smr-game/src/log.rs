@@ -1,10 +1,11 @@
 //! The "Game Alert Log" (key Q): the alerts so far, the oldest first, and which kinds
 //! of them it shows. The game goes on behind it.
 
+use crate::controls;
 use crate::droplist::DropList;
 use crate::focus;
 use crate::ui::{self, Face, UiTex};
-use crate::{reports, tips, toolui};
+use crate::{hold, reports, tips, toolui, windows};
 use macroquad::prelude::*;
 use smr_game::game::Game;
 
@@ -37,19 +38,19 @@ pub struct Log {
 }
 
 fn frame() -> Rect {
-    Rect::new(((screen_width() - 650.0) * 0.5).floor() + 3.0, 101.0, 644.0, 445.0)
+    hold::moved(windows::LOG, Rect::new(((screen_width() - 650.0) * 0.5).floor() + 3.0, 101.0, 644.0, 445.0))
 }
 
 /// The list, the box of its filter and Close, one under the other.
 fn places() -> (Rect, Rect, Rect) {
     let c = ui::inside(frame());
     let end = c.y + c.h;
-    let wide = ui::push_width("Close");
+    let [close] = controls::foot(c, ["Close"]);
     let box_ = FILTERS.iter().map(|f| ui::said(f, 14.0, Face::Bold)).fold(0.0, f32::max) + 56.0;
     (
         Rect::new(c.x, c.y, c.w, c.h - 71.0),
         Rect::new(c.x + ui::said("Filter:", 14.0, Face::Bold).ceil() + 13.0, end - 60.0, box_ - 6.0, ui::COMBO),
-        Rect::new(c.x + c.w - wide + 3.0, end - 22.0, wide - 6.0, 18.0),
+        close,
     )
 }
 
@@ -123,6 +124,9 @@ impl Log {
 
     /// This frame's click and keys for the filter; true: they were its list's.
     pub fn choose(&mut self, m: Vec2) -> bool {
+        if self.open {
+            hold::drag(windows::LOG, frame(), m);
+        }
         let was_down = self.list.holds(places().1, FILTERS.len(), m);
         self.list.focus = focus::on(places().1);
         if self.open
@@ -148,7 +152,9 @@ impl Log {
         if self.covers(m) {
             tips::none();
         }
-        ui::window(frame(), "Game Alert Log");
+        ui::window(frame(), windows::LOG);
+        // a press on a row is for the row, and does not move the window
+        hold::control(places().0);
         let (list, filter, close) = places();
         let (most, before) = self.rolled();
         let (at, f) = ui::rolling(tex, list, high(&self.rows), false, before, if self.list.is_down() { Vec2::NEG_ONE } else { m });
@@ -162,7 +168,8 @@ impl Log {
             if y + r.h <= f.y || y >= f.y + f.h {
                 continue;
             }
-            crate::monkey::spot(Rect::new(f.x, y, f.w, r.h));
+            // (what is cut off lies under the title)
+            Rect::new(f.x, y, f.w, r.h).intersect(f).into_iter().for_each(crate::monkey::spot);
             if let Some(t) = tex.tga("mainingame/Int_Main_TrainGoods_Default.tga") {
                 let h = t.height() / 3.0;
                 let state = if over == Some(k) { h } else { 0.0 };

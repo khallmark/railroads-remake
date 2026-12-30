@@ -1,12 +1,13 @@
 //! "Jump to city.": a small window in the middle of the running game with all its
 //! cities by name in a drop-down list. OK puts the camera over the chosen one.
 
+use crate::controls;
 use crate::droplist::DropList;
 use crate::ui::{self, Face, UiTex};
 use crate::{focus, hold, is_key_pressed, is_mouse_button_pressed};
 use macroquad::prelude::*;
 
-const TITLE: &str = "Jump to city.";
+const TITLE: &str = crate::windows::CITIES;
 const BUTTONS: [&str; 2] = ["OK", "Cancel"];
 
 pub struct CityList {
@@ -34,9 +35,7 @@ impl CityList {
         let name = self.names.iter().map(|n| ui::said(&n.0, 14.0, Face::Bold)).fold(0.0, f32::max);
         let r = hold::moved(TITLE, ui::centred((wide[0] + wide[1]).max(name.ceil() + 26.0) + 60.0, 115.0));
         let c = ui::inside(r);
-        let button = |x: f32, w: f32| Rect::new(x + 3.0, c.y + c.h - 21.0, w - 6.0, 19.0);
-        let right = c.x + c.w;
-        let buttons = [button(right - wide[1] - wide[0], wide[0]), button(right - wide[1], wide[1])];
+        let buttons = controls::foot(c, BUTTONS);
         (r, Rect::new(c.x + 3.0, c.y + 3.0, c.w - 6.0, ui::COMBO), buttons)
     }
 
@@ -50,12 +49,12 @@ impl CityList {
         self.list.is_down()
     }
 
-    /// What this frame's click or key says; None: it stays. The `other` list may have the keys.
-    pub fn answer(&mut self, mouse: Vec2, other: &DropList) -> Option<Answer> {
+    /// What this frame's click or key says; None: it stays. It has the `keys` when it is in front.
+    pub fn answer(&mut self, mouse: Vec2, keys: bool) -> Option<Answer> {
         let (r, list, [ok, cancel]) = self.places();
         hold::drag(TITLE, r, mouse);
         let was_down = self.list.holds(list, self.names.len(), mouse);
-        self.list.focus = !other.focus && focus::on(list);
+        self.list.focus = keys && focus::on(list);
         if let Some(k) = self.list.update(list, self.names.len(), self.chosen, mouse) {
             self.chosen = k;
         }
@@ -63,7 +62,6 @@ impl CityList {
             return None;
         }
         let click = is_mouse_button_pressed(MouseButton::Left);
-        let keys = !other.is_down();
         if keys && is_key_pressed(KeyCode::Escape) || click && cancel.contains(mouse) {
             return Some(Answer::Cancel);
         }

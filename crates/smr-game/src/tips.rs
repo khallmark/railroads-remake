@@ -38,6 +38,10 @@ pub const fn says(text: &'static str) -> Tip {
 /// For a control that has none.
 pub const NOTHING: Tip = says("");
 
+pub fn owned(text: &str) -> Tip {
+    made(String::new(), text.to_owned())
+}
+
 fn made(name: String, text: impl Into<Text>) -> Tip {
     Tip { name: name.into(), command: "", text: text.into(), refused: false }
 }

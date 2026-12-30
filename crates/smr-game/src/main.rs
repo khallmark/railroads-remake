@@ -9,6 +9,7 @@ mod sound;
 mod trainsound;
 mod ui;
 mod updates;
+mod windows;
 
 use macroquad::prelude::*;
 use pace::{get_frame_time, get_time, next_frame};
@@ -40,6 +41,7 @@ use std::rc::Rc;
 /// Distance of the depot building from the station track centre line.
 const DEPOT_OFFSET: f32 = 0.0;
 mod citylist;
+mod controls;
 mod debug;
 mod decal;
 mod droplist;
@@ -1559,7 +1561,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut city_list: Option<citylist::CityList> = None;
     let mut naming: Option<naming::Naming> = None;
     // of these two in one corner, the one opened last is on top
-    let mut cities_top = false;
     let hud = ui::Hud::new(install);
     // the list above the minimap; `--list trains`, `--list goods`
     let mut list = gamelist::GameList::default();
@@ -1621,6 +1622,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut announced: Vec<usize> = Vec::new();
     let mut message_seen = (String::new(), 0.0);
     let mut auction_small = false;
+    let mut auction_open = false;
     // taken away by a screen over the map, with so many ticks left
     let mut auction_away = None;
     // the last bid seen, and until when its bidder's face shows
@@ -1732,25 +1734,38 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let on_map = free_keys && map_seen;
         // "Jump to city." stands over the running game and has its own clicks and Esc
         let choosing = city_list.is_some();
-        // the little window of a stopped game is over the map and can be moved
-        let on_paused = paused && on_map && {
-            let r = toolui::paused_at().0;
-            hold::drag(toolui::PAUSED, r, mouse);
-            r.contains(mouse)
-        };
-        // "Name Train" does the same, and all keys are its own
-        let on_name = on_map && !on_paused && naming.as_ref().is_some_and(|n| n.covers(mouse));
-        let on_cities = on_map && !on_paused && city_list.as_ref().is_some_and(|c| c.covers(mouse));
-        let cities_first = cities_top && !caught();
-        let (on_name, on_cities) = (on_name && !(cities_first && on_cities), on_cities && (cities_first || !on_name));
-        // the painting window lies over these
-        let on_paint = free_keys && painting && !on_paused && customize_rects().0.contains(mouse);
-        let (on_name, on_cities) = (on_name && !on_paint, on_cities && !on_paint);
-        let on_log = on_paint || on_name || on_cities || on_paused || on_map && log.covers(mouse);
+        // the windows over the running game, and the one of them that the mouse is on
+        windows::arrange(
+            &[
+                (windows::PAUSED, paused && !end_open, map_seen && !game_menu, on_map && toolui::paused_at().0.contains(mouse)),
+                (
+                    windows::AUCTION,
+                    game.auction.is_some() && !auction_small,
+                    auction_open && map_seen,
+                    on_map && tradeui::auction_at().contains(mouse),
+                ),
+                (windows::LOG, log.open, map_seen, on_map && log.covers(mouse)),
+                (windows::CITIES, choosing, map_seen, on_map && city_list.as_ref().is_some_and(|c| c.covers(mouse))),
+                (windows::NAMING, naming.is_some(), map_seen, on_map && naming.as_ref().is_some_and(|n| n.covers(mouse))),
+                (windows::PAINT, customize.is_some(), painting, free_keys && customize_rects().0.contains(mouse)),
+            ]
+            .into_iter()
+            .filter(|w| w.1)
+            .map(|w| (w.0, w.2, w.3))
+            .collect::<Vec<_>>(),
+            is_mouse_button_pressed(MouseButton::Left) || is_mouse_button_pressed(MouseButton::Right),
+        );
+        let (over, front) = (windows::over(), windows::front());
+        let on_top = over.is_some();
+        if on_map {
+            hold::drag(windows::PAUSED, toolui::paused_at().0, windows::hand(windows::PAUSED, mouse));
+            hold::drag(windows::AUCTION, tradeui::auction_at(), windows::hand(windows::AUCTION, mouse));
+        }
         TYPING.store(false, std::sync::atomic::Ordering::Relaxed);
         if on_map && let Some(n) = naming.as_mut() {
-            let answer = n.answer(mouse, !on_cities && !on_paint);
-            TYPING.store(true, std::sync::atomic::Ordering::Relaxed);
+            let answer = n.answer(mouse, over == Some(windows::NAMING), front == Some(windows::NAMING));
+            // while it is in front all keys are its own, whatever lies over it
+            TYPING.store(front == Some(windows::NAMING), std::sync::atomic::Ordering::Relaxed);
             if let Some(naming::Answer::Name(new)) = &answer
                 && let Some(t) = game.trains.iter_mut().find(|t| t.id == n.train)
             {
@@ -1764,8 +1779,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let answer = city_list
             .as_mut()
             .filter(|_| on_map)
-            .and_then(|c| c.answer(if on_name || on_paint { Vec2::NEG_ONE } else { mouse }, &log.list));
-        let log_keys = on_map && log.choose(if on_paint || on_name || on_cities { Vec2::NEG_ONE } else { mouse });
+            .and_then(|c| c.answer(windows::hand(windows::CITIES, mouse), front == Some(windows::CITIES)));
+        let log_keys = on_map && log.choose(windows::hand(windows::LOG, mouse));
         // the keys that a list that is let down takes, nothing else does
         if city_keys || log_keys {
             TYPING.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1802,7 +1817,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // dragging with the wheel held turns the view half a degree a pixel (the right button too: ours)
         let on_alert = alert_rows.iter().any(|r| r.0.contains(mouse));
         if orbit
-            && (!(on_log || on_alert) || drag.is_some())
+            && (!(on_top || on_alert) || drag.is_some())
             && (is_mouse_button_down(MouseButton::Right) || is_mouse_button_down(MouseButton::Middle))
         {
             if let Some(prev) = drag {
@@ -1817,7 +1832,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
         let ctrl = cmd || is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         // Only the active map or free camera receives camera input.
-        let camera_keys = on_map && !painting && !choosing && !log.list.focus && !typing() && !caught();
+        let camera_keys = on_map && !painting && front != Some(windows::CITIES) && !log.list.focus && !typing() && !caught();
         let mods = held();
         let track = tool.track_stage();
         let train_selected = sel_train.is_some();
@@ -1887,7 +1902,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         } else {
             None
         };
-        let action = action.filter(|&a| on_map && !on_log || a == ui::act::SAVE);
+        let action = action.filter(|&a| !on_top && (on_map || a == ui::act::SAVE) && !(game_menu && game_menu_frame().contains(mouse)));
         let act = |i: usize| action == Some(i);
         // the original's shortcuts (KeyMap_ENU.xml), besides the number keys
         let key = |k| on_map && (!ctrl || keys::bound(k, false).is_some()) && is_key_pressed(k);
@@ -1929,12 +1944,25 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             options::show_tab(&opts, n, number("--options-list"));
         }
         // Close keyboard help with its current shortcut, Escape or a click.
+        let mut keys_title = false;
+        if keys_help {
+            let r = keys_at().0;
+            keys_title = Rect { h: 29.0, ..r }.contains(mouse);
+            // by its title only: a click anywhere else closes it
+            let hand = if keys_title || hold::carried().is_some() { mouse } else { Vec2::NEG_ONE };
+            hold::drag(KEYS_TITLE, r, hand);
+        }
         if keys_help
-            && (is_mouse_button_pressed(MouseButton::Left) || is_key_pressed(KeyCode::Escape) || is_ctrl_key_pressed(KeyCode::Slash))
+            && (is_mouse_button_pressed(MouseButton::Left) && !keys_title
+                || is_key_pressed(KeyCode::Escape)
+                || is_ctrl_key_pressed(KeyCode::Slash))
         {
             (keys_help, options_closed) = (false, true);
         } else if is_ctrl_key_pressed(KeyCode::Slash) && (on_map || game_menu) && options_open.is_none() {
             (keys_help, game_menu) = (true, false);
+        }
+        if game_menu && options_open.is_none() {
+            hold::drag(MENU, game_menu_frame(), mouse);
         }
         if let Some(snap) = &options_open {
             if let options::Outcome::Close(keep) = options::update(&mut opts, mouse) {
@@ -2074,7 +2102,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             tool = Tool::Look;
             message.clear();
         }
-        let mut ui_click = on_log;
+        let mut ui_click = on_top;
         // a button was pressed in this frame: it clicks once, below
         let mut button = action.is_some();
         if covered
@@ -2084,7 +2112,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             ui_click = true;
         }
         let on_list = !covered
-            && !on_log
+            && !on_top
             && list.rect(&game).contains(mouse)
             && ui::minimap_pick(mouse, game.world.map_half()).is_none()
             && !hud.covers(mouse);
@@ -2247,8 +2275,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     (flying, drag) = (None, None);
                 }
             }
-            if key(KeyCode::C) && customize.is_none() {
-                customize = Some(Customize { tool: tool != Tool::Look, ..Customize::new(i, game.trains[i].look()) });
+            if key(KeyCode::C) {
+                if customize.is_none() {
+                    customize = Some(Customize { tool: tool != Tool::Look, ..Customize::new(i, game.trains[i].look()) });
+                }
+                windows::raise(windows::PAINT);
             }
         }
         match action.or(pressed) {
@@ -2280,9 +2311,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 }
             }
             Some(ui::act::CITY) => {
-                cities_top |= city_list.is_none();
                 city_list.get_or_insert_with(|| citylist::CityList::new(game.world.cities.iter().map(|c| c.name.as_str())));
                 log.list.focus = false;
+                windows::raise(windows::CITIES);
             }
             Some(a @ (ui::act::GOODS | ui::act::INDUSTRIES | ui::act::PATENTS)) => {
                 reports.toggle(match a {
@@ -2300,7 +2331,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // at once, and so does dragging on; not from a track half planned, and with the track tool
         // only the press
         let press = is_mouse_button_pressed(MouseButton::Left);
-        let there = ui::minimap_pick(mouse, game.world.map_half()).filter(|_| on_map && !on_log);
+        let there = ui::minimap_pick(mouse, game.world.map_half()).filter(|_| on_map && !on_top);
         on_minimap = if press { there.is_some() } else { on_minimap && is_mouse_button_down(MouseButton::Left) };
         if let Some(p) = there.filter(|_| on_minimap) {
             let still = match tool {
@@ -2319,18 +2350,24 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // buy dialog: clicks toggle goods, Enter or the Buy row buys
         // buyout window: Merge or Liquidate the company just bought outright
         if let Some(c) = game.pending_takeover {
-            let (_, _, scrap, merge) = buyout_rects(&game, c);
+            let (r, _, scrap, merge) = buyout_rects(&game, c);
+            hold::drag(BUYOUT, r, mouse);
             if is_mouse_button_pressed(MouseButton::Left) && (scrap.contains(mouse) || merge.contains(mouse)) {
                 game.resolve_takeover(scrap.contains(mouse));
                 ui_click = true;
             }
         }
-        // Esc goes to what was opened last, not to the painting window when a tool was taken up since
-        // or a dialogue is open
-        let paint_esc = naming.is_none() && !choosing && (tool == Tool::Look || customize.as_ref().is_some_and(|c| c.tool));
+        // Esc goes to the window in front, not to the painting one or the log when a tool was taken up
+        // since
+        let paint_esc = front == Some(windows::PAINT) && (tool == Tool::Look || customize.as_ref().is_some_and(|c| c.tool));
         // these have an Esc of their own, and the buyout waits for its answer
+        let log_esc = on_map && front == Some(windows::LOG) && !log_keys && tool == Tool::Look && is_key_pressed(KeyCode::Escape);
+        if log_esc {
+            log.open = false;
+        }
         let mut own_esc = covered
-            || choosing
+            || log_esc
+            || on_map && matches!(front, Some(windows::CITIES | windows::NAMING))
             || painting && free_keys && paint_esc
             || route_ask.is_some()
             || era_open.is_some()
@@ -2359,14 +2396,14 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             let click = is_mouse_button_pressed(MouseButton::Left);
             if c.train >= game.trains.len() || paint_esc && is_key_pressed(KeyCode::Escape) {
                 close = true;
-            } else if click && r.contains(mouse) && !on_paused {
+            } else if click && over == Some(windows::PAINT) {
                 ui_click = true;
                 let skins = models.as_mut().and_then(|m| m.engine(&game.trains[c.train].engine, c.look)).map_or(1, |e| e.skins);
                 if let Some(h) = hits.iter().find(|h| h.0.contains(mouse)) {
                     close = c.press(h.1, &mut game, [skins, uitex.logos()]);
                 }
             }
-            hold::drag("Customize Train", r, mouse);
+            hold::drag(windows::PAINT, r, windows::hand(windows::PAINT, mouse));
             c.keys();
             if focus::has_wheel() {
                 c.away = (c.away - 50.0 * pace::wheel()).clamp(200.0, 500.0);
@@ -2386,14 +2423,17 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if is_key_pressed(KeyCode::Escape) && !painting {
                 reports.show(None);
             }
-            let hit = if is_mouse_button_pressed(MouseButton::Left) && !on_paint { reports.click(mouse) } else { None };
+            let hit = if is_mouse_button_pressed(MouseButton::Left) && !on_top { reports.click(mouse) } else { None };
             button |= hit.is_some();
             match hit.flatten() {
                 Some(Ask::Buy(c)) => _ = game.buy_share(c),
                 Some(Ask::Sell(c)) => _ = game.sell_share(c),
                 Some(Ask::Route(i)) => buy = Some(BuyDialog::for_train(&game, i)),
                 Some(Ask::Upgrade(i)) => buy = Some(BuyDialog { runs: true, ..BuyDialog::to_swap(&game, i) }),
-                Some(Ask::Customize(i)) => customize = Some(Customize { report: true, ..Customize::new(i, game.trains[i].look()) }),
+                Some(Ask::Customize(i)) => {
+                    customize = Some(Customize { report: true, ..Customize::new(i, game.trains[i].look()) });
+                    windows::raise(windows::PAINT);
+                }
                 Some(Ask::Scrap(i)) => {
                     message = refusal(game.sell_train(i));
                     (sel_train, lock_train) = (None, false);
@@ -2838,7 +2878,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             slide_of = subject;
         }
         let panel_hit = match subject {
-            Some(what) if is_mouse_button_pressed(MouseButton::Left) && on_map && !on_log => slide::hit(&game, what, slide_page, mouse),
+            Some(what) if is_mouse_button_pressed(MouseButton::Left) && on_map && !on_top => slide::hit(&game, what, slide_page, mouse),
             _ => None,
         };
         if let Some(Some(a)) = panel_hit {
@@ -2867,15 +2907,18 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     if customize.is_none() {
                         customize = Some(Customize { tool: tool != Tool::Look, ..Customize::new(i, game.trains[i].look()) });
                     }
+                    windows::raise(windows::PAINT);
                     Ok(String::new())
                 }
                 (Act::Rename, Some(i)) => {
                     // one at a time: open already, its name goes to this train
                     match &mut naming {
-                        Some(n) => n.train = game.trains[i].id,
+                        Some(n) => {
+                            n.train = game.trains[i].id;
+                            windows::raise(windows::NAMING);
+                        }
                         None => {
                             naming = Some(naming::Naming::new(game.trains[i].id, game.train_name(i)));
-                            cities_top = false;
                         }
                     }
                     Ok(String::new())
@@ -2985,11 +3028,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         // a message in the log or in the column under the bar: a click opens what it is about, or
         // chooses it and takes the view there; the right button sends it out of the column
-        let [struck, sent] = [MouseButton::Left, MouseButton::Right]
-            .map(|b| is_mouse_button_pressed(b) && on_map && !on_paint && !on_name && !on_cities && !on_paused);
-        let log_hit = if !(struck || sent) || on_log && log_keys {
+        let [struck, sent] = [MouseButton::Left, MouseButton::Right].map(|b| is_mouse_button_pressed(b) && on_map);
+        let log_hit = if !(struck || sent) || log_keys || !matches!(over, None | Some(windows::LOG)) {
             None
-        } else if on_log {
+        } else if on_top {
             log.click(&game, mouse, struck)
         } else {
             alert_rows.iter().find(|r| r.0.contains(mouse)).map(|r| r.1).filter(|&k| k < game.news.len())
@@ -3033,9 +3075,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
         }
         // the railroad plates, the exchange and the auction window
-        let top_hit = (is_mouse_button_pressed(MouseButton::Left) && free_keys && !on_log && buy.is_none())
-            .then(|| top_buttons.iter().find(|b| b.0.contains(mouse)).map(|b| b.1))
-            .flatten();
+        let top_hit =
+            (is_mouse_button_pressed(MouseButton::Left) && free_keys && matches!(over, None | Some(windows::AUCTION)) && buy.is_none())
+                .then(|| top_buttons.iter().find(|b| b.0.contains(mouse)).map(|b| b.1))
+                .flatten();
         // the auction's own buttons are silent; its icon is one of the alerts
         button |= log_hit.is_some()
             || matches!(top_hit, Some(TopButton::Plate(_) | TopButton::Buy(_) | TopButton::Sell(_) | TopButton::AuctionSmall(false)));
@@ -3076,7 +3119,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             held_from[0] = Some(mouse);
         }
         let on_window = !on_map
-            || on_log
+            || on_top
             || on_alert
             || hud.covers(mouse)
             || list.rect(&game).contains(mouse)
@@ -3098,9 +3141,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // before the place it stands at
         let near_train = models.as_mut().filter(|_| on_ground && !hud.covers(mouse)).and_then(|m| m.train_under(&game, ro, rd));
         // each as its producer
-        let places = models
-            .as_ref()
-            .filter(|_| orbit && !on_paint && near_train.is_none() && !hud.covers(mouse) && !list.rect(&game).contains(mouse));
+        let places =
+            models.as_ref().filter(|_| orbit && !on_top && near_train.is_none() && !hud.covers(mouse) && !list.rect(&game).contains(mouse));
         let works = places.and_then(|m| m.works.under_ray(&game.world, ro, rd)).map(|(i, far)| (game.world.cities.len() + i, far));
         let city = places.and_then(|m| m.city_under(ro, rd));
         pointed = works.or(city).map(|p| p.0).map(|p| pointed.filter(|q| q.0 == p).unwrap_or((p, get_time())));
@@ -3775,9 +3817,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         // ---------- 2D overlay ----------
         set_default_camera();
-        // what the painting window covers does not see the mouse
+        // what the windows cover does not see the mouse
         let pointer = mouse;
-        let mouse = if on_paint { vec2(-1.0, -1.0) } else { mouse };
+        let mouse = if on_top { vec2(-1.0, -1.0) } else { mouse };
         perf::mark("effects");
         // the place under the mouse, and the one chosen: a panel is open for it
         let focus = pointed.map(|p| p.0);
@@ -3905,12 +3947,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         } else if !screen && opts.alerts[options::AUCTIONS] && auction_away.is_some_and(|t| t != left) {
             (auction_small, auction_away) = (false, None);
         }
-        if screen {
-            // neither the window nor its icon
-        } else if auction_small {
+        auction_open = !screen && !auction_small && game.auction.is_some();
+        // (with a screen open neither the window nor its icon)
+        if !screen && auction_small {
             tradeui::draw_auction_icon(&game, &mut uitex, mouse, alert_y, &mut top_buttons);
-        } else {
-            tradeui::draw_auction(&game, &mut uitex, mouse, &mut auction_face, &mut top_buttons);
         }
         // (a click may have changed what is selected)
         let slide_now = sel_train
@@ -3972,9 +4012,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 );
             }
         }
-        if log.open && buy.is_none() && !covered {
-            log.draw(&game, &mut uitex, if on_name || on_cities { vec2(-1.0, -1.0) } else { mouse });
-        }
         if let Some(d) = &buy {
             tips::none();
             let ground = route_map.as_ref().map(|t| &t.texture);
@@ -3986,26 +4023,32 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         } else if let Some(what) = slide_now.filter(|_| !covered) {
             slide::draw(&game, what, slide_page, lock_train, &mut uitex, &opts, mouse);
         }
-        if on_name || on_cities {
-            tips::none();
-        }
-        for cities in [!cities_first, cities_first] {
-            if buy.is_some() || covered {
-                break;
-            }
-            let hand = |on: bool| if on { mouse } else { vec2(-1.0, -1.0) };
-            if cities {
-                if let Some(c) = city_list.as_mut() {
-                    c.draw(&mut uitex, hand(!on_name));
-                }
-            } else if let Some(n) = &mut naming {
-                n.draw(&mut uitex, hand(!on_cities));
-            }
-        }
         let mouse = pointer;
+        for r in alert_rows.iter().map(|r| r.0).chain(top_buttons.iter().map(|b| b.0)) {
+            monkey::spot(r);
+        }
+        // the windows over the game, from the one at the back to the one in front
+        let map_shown = buy.is_none() && !covered;
+        for name in windows::all() {
+            let hand = windows::hand(name, mouse);
+            match name {
+                windows::LOG if map_shown && log.open => log.draw(&game, &mut uitex, hand),
+                windows::AUCTION if map_shown && auction_open => {
+                    tradeui::draw_auction(&game, &mut uitex, hand, &mut auction_face, &mut top_buttons);
+                }
+                windows::CITIES if map_shown => city_list.iter_mut().for_each(|c| c.draw(&mut uitex, hand)),
+                windows::NAMING if map_shown => naming.iter_mut().for_each(|n| n.draw(&mut uitex, hand)),
+                windows::PAUSED if paused && map_shown && !game_menu => toolui::paused(),
+                windows::PAINT if painting => {
+                    if let Some(c) = customize.as_ref().filter(|c| c.train < game.trains.len()) {
+                        draw_customize(&game, c, hand, &mut uitex, models.as_mut());
+                    }
+                }
+                _ => {}
+            }
+        }
         // nothing under the windows below can be reached
-        if on_paint
-            || game.pending_takeover.is_some()
+        if game.pending_takeover.is_some()
             || game.goals.over
             || era_open.is_some()
             || feature.is_some()
@@ -4014,9 +4057,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             || keys_help
         {
             tips::none();
-        }
-        if let Some(c) = customize.as_ref().filter(|c| painting && c.train < game.trains.len()) {
-            draw_customize(&game, c, mouse, &mut uitex, models.as_mut());
         }
         if let Some(c) = game.pending_takeover {
             // IF_BUYOUT_SCRAP / IF_BUYOUT_MERGER (text from the original)
@@ -4028,7 +4068,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if let Some(k) = era_open {
             draw_era_intro(&game.world.eras[k], mouse);
         }
-        if (paused || away) && !game_menu && !game.goals.over && buy.is_none() {
+        // (over a report, or while the game is not in front, it is not among them)
+        if (paused && covered || away && !paused) && !game_menu && !game.goals.over && buy.is_none() {
             toolui::paused();
         }
         if let Some(e) = feature.filter(|&e| e < game.world.engines.len()) {
@@ -4040,9 +4081,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             draw_game_menu(game.level().train_table, mouse);
         } else if keys_help {
             draw_keys();
-        }
-        for r in alert_rows.iter().map(|r| r.0).chain(top_buttons.iter().map(|b| b.0)) {
-            monkey::spot(r);
         }
         if leave.is_some() && monkey::stays() {
             leave = None;
@@ -5909,8 +5947,8 @@ fn grade_word(pitch: f32, with_way: bool) -> String {
 fn end_buttons() -> (Rect, Rect) {
     let wide = |s: &str| ui::said(s, 14.0, ui::Face::Bold).ceil() + 18.0;
     let (right, y) = (screen_width() - 104.0, screen_height() - 53.0);
-    let cont = Rect::new(right - wide("Keep Playing"), y, wide("Keep Playing"), 26.0);
-    (cont, Rect::new(cont.x - wide("Exit") - 4.0, y, wide("Exit"), 26.0))
+    let cont = Rect::new(right - wide("Keep Playing"), y, wide("Keep Playing"), controls::HIGH);
+    (cont, Rect::new(cont.x - wide("Exit") - 4.0, y, wide("Exit"), controls::HIGH))
 }
 
 /// Column of Int_Alert_Icons.tga for a ticker line (RailroadTheme_Custom.thm, styles
@@ -6032,6 +6070,7 @@ fn draw_feature(game: &Game, e: usize, time: f32, models: Option<&mut Models>, t
 }
 
 /// The in-game menu: buttons and their tooltips.
+const MENU: &str = "Main Menu";
 const GAME_MENU: [(&str, &str); 8] = [
     ("Resume Game", "Continue the game you are currently playing."),
     ("Options", "The options screen allows you to change settings in the game."),
@@ -6046,15 +6085,25 @@ const GAME_MENU: [(&str, &str); 8] = [
 const LOSE: &str = "You will lose all progress in your current game.";
 
 /// Every control, in two columns, over the stopped game. This window is ours, in English only.
-fn draw_keys() {
-    use ui::Face::Bold;
+const KEYS_TITLE: &str = if keys::MAC { "Keys (macOS)" } else { "Keys" };
+
+/// Where the list of keys stands, its lines from the first with the names of its groups on, and how
+/// high each is.
+fn keys_at() -> (Rect, Vec<[String; 2]>, usize, f32) {
     let lines: Vec<[String; 2]> = keys::list(keys::MAC).into_iter().map(|l| [keys::now(l), l.1.into()]).collect();
     let split = lines.iter().position(|l| l[1] == "Game").unwrap_or(lines.len() / 2);
-    let columns = [&lines[..split], &lines[split..]];
-    let rows = columns.iter().map(|c| c.len()).max().unwrap_or(0) as f32;
+    let rows = split.max(lines.len() - split) as f32;
     let row = (screen_height() - 90.0).min(rows * 24.0) / rows;
+    let r = ui::centred(1180.0f32.min(screen_width() - 10.0), rows * row + 82.0);
+    (hold::moved(KEYS_TITLE, r), lines, split, row)
+}
+
+fn draw_keys() {
+    use ui::Face::Bold;
+    let (r, lines, split, row) = keys_at();
+    let columns = [&lines[..split], &lines[split..]];
     let mut size = (row * 0.75).min(17.0);
-    let (w, h) = (1180.0f32.min(screen_width() - 10.0), rows * row + 82.0);
+    let Rect { x, y, w, h } = r;
     // room for the longest keys and the longest words of a column
     let room = |column: &[[String; 2]], size: f32| {
         let most =
@@ -6065,10 +6114,8 @@ fn draw_keys() {
         size -= 1.0;
     }
     let first = room(columns[0], size);
-    let (x, y) = ((screen_width() - w) * 0.5, (screen_height() - h) * 0.5);
     draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0, 0.0, 0.0, 0.35));
-    ui::panel(x, y, w, h);
-    ui::caps_label(if keys::MAC { "KEYS (MACOS)" } else { "KEYS" }, x + w * 0.5, y + 28.0, 22.0, GOLD);
+    ui::window_over(r, KEYS_TITLE, 248);
     for (i, column) in columns.iter().enumerate() {
         let left = x + 16.0 + i as f32 * (w * 0.5).max(first.0 + first.1);
         let words = left + room(column, size).0;
@@ -6083,24 +6130,25 @@ fn draw_keys() {
         }
     }
     let close = keys::help_footer(keys::bound(KeyCode::Slash, true));
-    ui::text(&close, x + 16.0, y + h - 8.0, 14.0, LIGHTGRAY);
+    ui::text(&close, x + 16.0, y + h - 14.0, 14.0, LIGHTGRAY);
 }
 
 /// The menu's window, as big as its buttons ask.
 fn game_menu_frame() -> Rect {
-    ui::centred(
+    let r = ui::centred(
         GAME_MENU.iter().map(|m| ui::push_width(m.0) + 40.0).fold(180.0, f32::max).ceil(),
         28.5 + 32.0 * (GAME_MENU.len() + 1) as f32 - 0.5,
-    )
+    );
+    hold::moved(MENU, r)
 }
 
 fn game_menu_rect(i: usize) -> Rect {
     let r = game_menu_frame();
-    Rect::new(r.x + 23.0, r.y + 47.0 + i as f32 * 32.0, r.w - 46.0, 18.0)
+    controls::tall(Rect::new(r.x + 23.0, r.y + 47.0 + i as f32 * 32.0, r.w - 46.0, 18.0))
 }
 
 fn draw_game_menu(train_table: bool, mouse: Vec2) {
-    ui::window(game_menu_frame(), "Main Menu");
+    ui::window(game_menu_frame(), MENU);
     for (i, &(title, desc)) in GAME_MENU.iter().enumerate() {
         let (r, on) = (game_menu_rect(i), i != 5 || !train_table);
         ui::button_if(r, title, on, mouse);
@@ -6197,7 +6245,7 @@ fn era_intro_rects() -> (Rect, Rect) {
     // 600×300 of 1024×768; on a screen smaller than any of the original's as on its least
     let share = |of: f32, all: f32, least: f32| (of * all).floor().max(least.min(all - 20.0));
     let r = hold::moved(ERA, ui::centred(share(600.0 / 1024.0, screen_width(), 468.0), share(300.0 / 768.0, screen_height(), 234.0)));
-    (r, Rect::new(r.x + r.w - 73.0, r.y + r.h - 33.0, 58.0, 18.0))
+    (r, controls::foot(ui::inside(r), ["OK"])[0])
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -6328,14 +6376,14 @@ fn custom_label(hit: CustomHit) -> &'static str {
 /// are the original's, their placement ours (its sizers were not evaluated).
 fn customize_rects() -> (Rect, [(Rect, CustomHit); 10]) {
     let r = hold::moved(
-        "Customize Train",
+        windows::PAINT,
         Rect::new(((screen_width() - 612.0) * 0.5).floor(), ((screen_height() - 554.0) * 0.5).floor(), 612.0, 554.0),
     );
     let b = |x: f32, y: f32, w: f32, h: f32| Rect::new(r.x + x, r.y + y, w, h);
     // wider on both sides where a language needs more
     let button = |x: f32, y: f32, w: f32, hit: CustomHit| {
         let more = ((ui::said(custom_label(hit), 14.0, ui::Face::Bold) + 8.0 - w) * 0.5).ceil().max(0.0);
-        (b(x - more, y, w + more * 2.0, 18.0), hit)
+        (controls::tall(b(x - more, y, w + more * 2.0, 18.0)), hit)
     };
     (
         r,
@@ -6344,12 +6392,12 @@ fn customize_rects() -> (Rect, [(Rect, CustomHit); 10]) {
             button(396.0, 256.0, 160.0, CustomHit::SkinNext),
             button(20.0, 440.0, 98.0, CustomHit::LogoPrev),
             button(198.0, 440.0, 98.0, CustomHit::LogoNext),
-            (b(26.0, 474.0, 264.0, 18.0), CustomHit::LogoAll),
+            (controls::tall(b(26.0, 474.0, 264.0, 18.0)), CustomHit::LogoAll),
             (b(322.0, 309.0, 232.0, 118.0), CustomHit::Hue),
             (b(566.0, 309.0, 20.0, 118.0), CustomHit::Value),
-            (b(322.0, 474.0, 264.0, 18.0), CustomHit::ColorAll),
-            (b(18.0, 518.0, 280.0, 18.0), CustomHit::Cancel),
-            (b(314.0, 518.0, 280.0, 18.0), CustomHit::Apply),
+            (controls::tall(b(322.0, 474.0, 264.0, 18.0)), CustomHit::ColorAll),
+            (controls::tall(b(18.0, 518.0, 280.0, 18.0)), CustomHit::Cancel),
+            (controls::tall(b(314.0, 518.0, 280.0, 18.0)), CustomHit::Apply),
         ],
     )
 }
@@ -6430,25 +6478,25 @@ fn draw_customize(game: &Game, c: &Customize, mouse: Vec2, tex: &mut ui::UiTex, 
     focus::shy();
 }
 
-/// The question after a buyout: a 400×200 field in a window whose corner stands at
-/// 312/1024 and 100/768 of the screen, Liquidate at the left under the text, Merge at the right.
+/// The window that asks what becomes of a railroad that was bought (ours: the original's has no title):
+/// a 400×200 field in a window whose corner stands at 312/1024 and 100/768 of the screen.
+const BUYOUT: &str = "Railroad Buyout";
+
 fn buyout_rects(game: &Game, bought: usize) -> (Rect, String, Rect, Rect) {
     let r = Rect::new((screen_width() * 312.0 / 1024.0).floor(), (screen_height() * 100.0 / 768.0).floor(), 448.0, 248.0);
+    let r = hold::moved(BUYOUT, r);
     let text = format!(
         "You have gained control of {}'s railroad.  Would you like to liquidate the railroad and receive {}, or merge this railroad into your existing operation?",
         game.players[bought].name,
         money(game.liquidation_value(bought))
     );
-    let rows = reports::wrap(&text, 396.0, reports::S, ui::Face::Bold).len() as f32;
-    let y = r.y + 49.0 + rows * 18.0;
-    let wide = |s: &str, least: f32| (ui::said(s, 14.0, ui::Face::Bold) + 12.0).max(least);
-    let merge = wide("Merge", 52.0);
-    (r, text, Rect::new(r.x + 14.0, y, wide("Liquidate", 78.0), 18.0), Rect::new(r.x + 408.0 - merge, y, merge, 18.0))
+    let [scrap, merge] = controls::foot(ui::inside(r), ["Liquidate", "Merge"]);
+    (r, text, scrap, merge)
 }
 
 fn draw_buyout(game: &Game, bought: usize, mouse: Vec2) {
     let (r, text, scrap, merge) = buyout_rects(game, bought);
-    ui::window(r, "");
+    ui::window(r, BUYOUT);
     ui::message(&text, r.x + 13.0, r.y + 49.0, 396.0);
     ui::button(scrap, "Liquidate", mouse);
     ui::button(merge, "Merge", mouse);
@@ -6466,15 +6514,15 @@ enum RouteAsk {
 /// on the screen, its words at the top.
 fn route_ask_rects() -> (Rect, Rect, Rect) {
     let r = hold::moved("Transfer Train", ui::centred(384.0, 256.0));
-    let y = r.y + r.h - 33.0;
-    (r, Rect::new(r.x + r.w - 137.0, y, 58.0, 18.0), Rect::new(r.x + r.w - 73.0, y, 58.0, 18.0))
+    let [yes, no] = controls::foot(ui::inside(r), ["Yes", "No"]);
+    (r, yes, no)
 }
 
 fn draw_route_ask(ask: &RouteAsk, mouse: Vec2) {
     let (r, yes, no) = route_ask_rects();
     let (title, body) = match ask {
         RouteAsk::Unsold(goods) => (
-            "",
+            "Edit Route",
             format!(
                 "The following goods are being picked up on your route but are not being delivered: {goods}\n\nThis route may lose money. Are you sure you want to create this route?"
             ),

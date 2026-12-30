@@ -167,6 +167,10 @@ pub fn packs(install: &Path) -> Option<PathBuf> {
     cased(install, PACKS).filter(|p| p.is_absolute() && p.is_dir())
 }
 
+fn scripted(root: &Path) -> bool {
+    root.join("Lua/mod.json").is_file() || root.join("Lua/ui.json").is_file()
+}
+
 /// The folders a mod is known by.
 const PARTS: [&str; 4] = ["Assets", "CustomAssets", "Resource", LISTS];
 
@@ -184,7 +188,7 @@ fn holding(top: &Path, parts: &[&str], depth: u32, out: &mut Vec<PathBuf>) {
     let is = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| parts.iter().any(|x| n.eq_ignore_ascii_case(x)));
     if depth < DEPTH && crate::maps::is_map(top) && !(inside.iter().any(is) && crate::maps::several(top)) {
         // a player's map changes only its own game (but a mod may bring several, unpacked too)
-    } else if inside.iter().any(is) || top.join("Lua/mod.json").is_file() {
+    } else if inside.iter().any(is) || scripted(top) {
         out.push(top.to_path_buf());
         if depth == DEPTH {
             // unpacked straight into the folder with mods: the other folders there are mods all the same
@@ -231,7 +235,7 @@ impl Mod {
         let text = said("about.txt").unwrap_or_default();
         let (title, about) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
         let title = if title.is_empty() { id.clone() } else { title.trim().to_string() };
-        let scripted = root.join("Lua/mod.json").is_file();
+        let scripted = scripted(&root);
         Self {
             title: if scripted { format!("[Lua] {title}") } else { title },
             scripted,

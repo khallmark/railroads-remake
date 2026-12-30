@@ -3,7 +3,7 @@
 
 use crate::focus::{self, Kind};
 use crate::hold::{Bar, Part};
-use crate::{hold, is_mouse_button_down, is_mouse_button_pressed, pace, tips};
+use crate::{controls, hold, is_mouse_button_down, pace, tips};
 use macroquad::prelude::*;
 use smr_game::assets::Assets;
 use smr_game::files::Folder;
@@ -474,9 +474,10 @@ pub use smr_game::tga::decode as decode_tga;
 #[derive(Default)]
 struct Kit {
     frame: Option<Texture2D>,
-    /// The font files by [`Face`], and the fonts made of them so far, one for each size.
+    /// The font files by [`Face`], and the fonts made of them so far, one for each size
+    /// and [`density`].
     files: [Option<Vec<u8>>; 8],
-    fonts: HashMap<(Face, u16), Option<Font>>,
+    fonts: HashMap<(Face, u16, u16), Option<Font>>,
     /// The slide-out panel beside the main panel (mainingame/Int_Main_Slide.tga, 273×183).
     /// Title bar, border and push buttons of the theme's windows.
     title: Option<Texture2D>,
@@ -486,11 +487,23 @@ struct Kit {
 
 thread_local! {
     static KIT: std::cell::RefCell<Kit> = std::cell::RefCell::default();
-    static STAINS: std::cell::RefCell<Stains> = std::cell::RefCell::default();
+    static STAINS: std::cell::RefCell<HashMap<u16, Stains>> = std::cell::RefCell::default();
+}
+
+/// How many of the screen's pixels stand side by side in one of the original's. Letters and their
+/// shadows are fitted to the screen's (ours): the original knew no dense screens.
+fn density() -> u16 {
+    whole(screen_dpi_scale())
+}
+
+/// Letters cannot be fitted to a part of a pixel: such a screen keeps the original's.
+fn whole(scale: f32) -> u16 {
+    if scale.fract() == 0.0 { scale.clamp(1.0, 4.0) as u16 } else { 1 }
 }
 
 /// The font of `face` with its letters fitted to `size`; the charts' letters are only scaled.
 fn font(face: Face, size: f32) -> Option<Font> {
+    let dense = density();
     KIT.with(|k| {
         let Kit { files, fonts, .. } = &mut *k.borrow_mut();
         let file = files[face as usize].as_ref().or(files[Face::Bold as usize].as_ref())?;
@@ -502,10 +515,10 @@ fn font(face: Face, size: f32) -> Option<Font> {
             fonts.clear();
         }
         let make = || {
-            let fitted = if size == 0 { None } else { smr_game::letters::fitted(file, size) };
+            let fitted = if size == 0 { None } else { smr_game::letters::fitted(file, size * dense) };
             load_ttf_font_from_bytes(fitted.as_ref().unwrap_or(file)).ok()
         };
-        fonts.entry((face, size)).or_insert_with(make).clone()
+        fonts.entry((face, size, dense)).or_insert_with(make).clone()
     })
 }
 
@@ -579,11 +592,16 @@ pub fn dropped(s: &str, x: f32, y: f32, size: f32, face: Face, color: Color, sha
 pub fn soft(s: &str, x: f32, y: f32, face: Face, color: Color, shade: Color) {
     let s = &*tr(s);
     STAINS.with(|k| {
+        let dense = density();
         let (mut k, mut x) = (k.borrow_mut(), x.floor());
+        let k = k.entry(dense).or_default();
         for c in s.chars() {
-            let (from, at, step) = k.letter(face, c);
+            let (from, at, step) = k.letter(face, c, dense);
             if let Some(t) = k.sheet.as_ref().filter(|_| from.w > 0.0) {
-                draw_texture_ex(t, x + at.x, y.floor() + at.y, shade, DrawTextureParams { source: Some(from), ..Default::default() });
+                let size = from.size() / f32::from(dense);
+                let at = at / f32::from(dense);
+                let how = DrawTextureParams { source: Some(from), dest_size: Some(size), ..Default::default() };
+                draw_texture_ex(t, x + at.x, y.floor() + at.y, shade, how);
             }
             x += step;
         }
@@ -591,7 +609,8 @@ pub fn soft(s: &str, x: f32, y: f32, face: Face, color: Color, shade: Color) {
     say(s, x, y, 14.0, face, color);
 }
 
-/// The stains (`smr_game::letters::shadow`) of the letters written so far, on one picture.
+/// The stains (`smr_game::letters::shadow`) of the letters written so far at one density, on one
+/// picture.
 #[derive(Default)]
 struct Stains {
     sheet: Option<Texture2D>,
@@ -602,40 +621,43 @@ struct Stains {
 }
 
 impl Stains {
-    fn letter(&mut self, face: Face, c: char) -> (Rect, Vec2, f32) {
-        // a stain takes 18 px at most
-        const CELL: usize = 20;
+    fn letter(&mut self, face: Face, c: char, dense: u16) -> (Rect, Vec2, f32) {
         const ROW: usize = 25;
+        // a stain takes 18 px at most
+        let cell_size = 20 * usize::from(dense);
         if let Some(l) = self.letters.get(&(face, c)) {
             return *l;
         }
         if self.letters.len() == ROW * ROW {
             self.letters.clear();
         }
-        let sheet = self
-            .sheet
-            .get_or_insert_with(|| Texture2D::from_rgba8((CELL * ROW) as u16, (CELL * ROW) as u16, &[0; CELL * ROW * CELL * ROW * 4]));
+        let sheet = self.sheet.get_or_insert_with(|| {
+            Texture2D::from_rgba8((cell_size * ROW) as u16, (cell_size * ROW) as u16, &vec![0; (cell_size * ROW).pow(2) * 4])
+        });
         let file = self.fitted.entry(face).or_insert_with(|| {
             KIT.with(|k| {
                 let files = &k.borrow().files;
-                smr_game::letters::fitted(files[face as usize].as_ref().or(files[Face::Bold as usize].as_ref())?, 14)
+                smr_game::letters::fitted(files[face as usize].as_ref().or(files[Face::Bold as usize].as_ref())?, 14 * dense)
             })
         });
         let step = said(c.encode_utf8(&mut [0; 4]), 14.0, face);
         let mut made = (Rect::default(), Vec2::ZERO, step);
         if let Some(s) = file.as_ref().and_then(|f| smr_game::letters::shadow(f, c)) {
             let (cell, high) = (self.letters.len(), s.alpha.len() / s.width);
-            let (x, y) = (cell % ROW * CELL, cell / ROW * CELL);
-            let mut picture = Image::gen_image_color(CELL as u16, CELL as u16, Color::new(1.0, 1.0, 1.0, 0.0));
+            let (x, y) = (cell % ROW * cell_size, cell / ROW * cell_size);
+            let mut picture = Image::gen_image_color(cell_size as u16, cell_size as u16, Color::new(1.0, 1.0, 1.0, 0.0));
             for (i, a) in s.alpha.iter().enumerate() {
                 let (i, j) = (i % s.width, i / s.width);
-                if i < CELL && j < CELL {
-                    picture.bytes[(j * CELL + i) * 4 + 3] = *a;
+                if i < cell_size && j < cell_size {
+                    picture.bytes[(j * cell_size + i) * 4 + 3] = *a;
                 }
             }
-            sheet.update_part(&picture, x as i32, y as i32, CELL as i32, CELL as i32);
-            made =
-                (Rect::new(x as f32, y as f32, s.width.min(CELL) as f32, high.min(CELL) as f32), vec2(s.left as f32, -s.top as f32), step);
+            sheet.update_part(&picture, x as i32, y as i32, cell_size as i32, cell_size as i32);
+            made = (
+                Rect::new(x as f32, y as f32, s.width.min(cell_size) as f32, high.min(cell_size) as f32),
+                vec2(s.left as f32, -s.top as f32),
+                step,
+            );
         }
         self.letters.insert((face, c), made);
         made
@@ -756,20 +778,9 @@ pub fn caps(s: &str, x: f32, y: f32, size: f32, color: Color) {
     say(s, x, y, size, Face::City, color);
 }
 
-/// Width of a [`caps_label`].
+/// Width of what [`caps`] writes.
 pub fn caps_width(s: &str, size: f32) -> f32 {
     said(s, size, Face::City)
-}
-
-/// Map label in Copperplate (city names, "supplies" lines), centred on `x`, with a dark
-/// outline like the original's.
-pub fn caps_label(s: &str, x: f32, y: f32, size: f32, color: Color) {
-    let x = x - caps_width(s, size) * 0.5;
-    let outline = Color::new(0.0, 0.0, 0.0, 0.75);
-    for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (1.0, 1.0)] {
-        say(s, x + dx, y + dy, size, Face::City, outline);
-    }
-    say(s, x, y, size, Face::City, color);
 }
 
 /// A framed panel.
@@ -921,7 +932,7 @@ pub fn window(r: Rect, title: &str) {
 /// The same with a ground that lets as much shine through as `cover` of 255 leaves: one with much
 /// small text is hard to read over other text (ours).
 pub fn window_over(r: Rect, title: &str, cover: u8) {
-    crate::hold::window(r);
+    crate::hold::window(r, title);
     focus::window(r, title);
     const TITLE: f32 = 29.0;
     draw_rectangle(r.x + 5.0, r.y + 20.0, r.w - 10.0, r.h - 24.0, Color::from_rgba(50, 49, 46, cover));
@@ -938,29 +949,9 @@ pub fn window_over(r: Rect, title: &str, cover: u8) {
         }
     });
     let x = middle(title, 14.0, Face::Bold, r.x, r.w);
-    let ink = if active(r, title) { 26 } else { 90 };
+    // the one in front has the darker title
+    let ink = if hold::front(title) { 26 } else { 90 };
     dropped(title, x, (r.y + 20.0).round(), 14.0, Face::Bold, Color::from_rgba(ink, ink, ink, 255), WHITE);
-}
-
-/// Is the window `title` the one clicked in last? The game opens its windows without the keyboard, so their titles are grey until then.
-fn active(r: Rect, title: &str) -> bool {
-    thread_local! {
-        /// The windows seen lately: title, when last, and whether the last click fell into it.
-        static SEEN: std::cell::RefCell<Vec<(String, f64, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    let now = get_time();
-    SEEN.with_borrow_mut(|seen| {
-        seen.retain(|s| now - s.1 < 0.5);
-        if let Some(s) = seen.iter_mut().find(|s| s.0 == title) {
-            s.1 = now;
-            if is_mouse_button_pressed(MouseButton::Left) {
-                s.2 = r.contains(Vec2::from(mouse_position()));
-            }
-            return s.2;
-        }
-        seen.push((title.to_string(), now, false));
-        false
-    })
 }
 
 /// The room in a window seen at `r` (`RailroadTheme_Window.thm`): under the title bar, 15 px in from
@@ -1014,7 +1005,7 @@ pub fn push_width(label: &str) -> f32 {
 /// A push button of that label whose right edge stands at `right`.
 pub fn push_before(right: f32, y: f32, label: &str) -> Rect {
     let w = push_width(label).ceil() - 6.0;
-    Rect::new(right - w, y, w, 18.0)
+    controls::tall(Rect::new(right - w, y, w, 18.0))
 }
 
 /// A window with a message or a question and buttons, as large as they need.
@@ -1048,7 +1039,7 @@ impl Popup {
         let buttons = labels
             .iter()
             .map(|l| {
-                let b = Rect::new(x + 3.0, y, push_width(l) - 6.0, 18.0);
+                let b = controls::tall(Rect::new(x + 3.0, y, push_width(l) - 6.0, 18.0));
                 x += push_width(l) + gap;
                 b
             })
@@ -1540,5 +1531,15 @@ pub fn slider(tex: &mut UiTex, r: Rect, track: Rect, v: f32, mouse: Vec2) {
         };
         let x = (track.x + track.w * v - w * 0.5).round();
         draw_texture_ex(&t, x, y - 13.0, WHITE, DrawTextureParams { source: Some(Rect::new(0.0, row * h, w, h)), ..Default::default() });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_are_fitted_to_whole_pixels_only() {
+        assert_eq!([1.0, 1.25, 1.5, 2.0, 3.0, 0.5].map(whole), [1, 1, 1, 2, 3, 1]);
     }
 }

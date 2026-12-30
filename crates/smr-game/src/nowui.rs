@@ -22,9 +22,9 @@ pub struct Now {
     who: usize,
     city: usize,
     industry: usize,
-    said: String,
+    pub(super) said: String,
     /// Ticks still to skip, and all of them.
-    skip: (u32, u32),
+    pub(super) skip: (u32, u32),
 }
 
 impl Now {
@@ -36,7 +36,7 @@ impl Now {
         let busy = self.skip.0 > 0;
         let cities = g.world.cities.len();
         let row = |k: usize| p.y + 4.0 + k as f32 * LINE;
-        let at = |x: f32, k: usize, w: f32| Rect::new(p.x + x, row(k) + 3.0, w, 19.0);
+        let at = |x: f32, k: usize, w: f32| Rect::new(p.x + x, row(k), w, ui::COMBO);
         let label = |s: &str, k: usize| ui::bright(s, p.x + 6.0, row(k) + 18.0);
         let text = |s: &str, x: f32, k: usize| ui::soft(s, p.x + x, row(k) + 18.0, Face::Normal, WHITE, ui::SHADE);
         let hit = |r: Rect, name: &str, live: bool, about: &'static str| {
@@ -180,7 +180,7 @@ impl Now {
     }
 
     /// Skips on for a frame.
-    fn go_on(&mut self, g: &mut Game) {
+    pub(super) fn go_on(&mut self, g: &mut Game) {
         let began = std::time::Instant::now();
         while self.skip.0 > 0 && began.elapsed().as_secs_f64() < WORK {
             let steps = self.skip.0.min(4);

@@ -75,6 +75,9 @@ impl Scripts {
         }
         for folder in crate::files::mods(install).into_iter().filter(|m| enabled.contains(&m.id) && m.scripted) {
             let dir = folder.root.join("Lua");
+            if !dir.join("mod.json").is_file() {
+                continue;
+            }
             scripts.add(&dir).with_context(|| format!("Lua mod {}", folder.id))?;
         }
         Ok(scripts)
@@ -82,9 +85,7 @@ impl Scripts {
 
     fn add(&mut self, dir: &Path) -> Result<()> {
         ensure!(dir.symlink_metadata()?.is_dir(), "Invalid Lua folder");
-        let m: Manifest = serde_json::from_str(&read(&dir.join("mod.json"))?)?;
-        ensure!(m.api == API, "Unsupported Lua API {}", m.api);
-        ensure!((1..=64).contains(&m.id.len()) && m.id.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)), "Invalid mod ID");
+        let m = Manifest::load(dir, "mod.json")?;
         ensure!(!self.mods.contains_key(&m.id), "Duplicate Lua mod ID {}", m.id);
         ensure!(self.mods.len() < 16, "Too many Lua mods");
         let code = read(&dir.join("main.lua"))?;
@@ -122,17 +123,32 @@ fn record(value: mlua::Value, depth: usize, left: &mut usize) -> Result<Value> {
     })
 }
 
+pub mod interface;
+impl Manifest {
+    fn load(dir: &Path, name: &str) -> Result<Self> {
+        let m: Manifest = serde_json::from_str(&read(&dir.join(name))?)?;
+        ensure!(m.api == API, "Unsupported Lua API {}", m.api);
+        ensure!((1..=64).contains(&m.id.len()) && m.id.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)), "Invalid mod ID");
+        Ok(m)
+    }
+}
+
+fn environment() -> Result<(Lua, mlua::Table)> {
+    let lua = Lua::new_with(StdLib::NONE, Default::default())?;
+    lua.set_memory_limit(8 * 1024 * 1024)?;
+    lua.set_hook(HookTriggers::new().every_nth_instruction(1_000_000), |_, _| {
+        Err::<VmState, _>(mlua::Error::runtime("Lua instruction limit exceeded"))
+    })?;
+    let env = lua.create_table()?;
+    for key in ["assert", "error", "ipairs", "type"] {
+        env.set(key, lua.globals().get::<mlua::Value>(key)?)?;
+    }
+    Ok((lua, env))
+}
+
 impl Script {
     fn evaluate(&self, id: &str, world: &World, context: &Value) -> Result<Decision> {
-        let lua = Lua::new_with(StdLib::NONE, Default::default())?;
-        lua.set_memory_limit(8 * 1024 * 1024)?;
-        lua.set_hook(HookTriggers::new().every_nth_instruction(1_000_000), |_, _| {
-            Err::<VmState, _>(mlua::Error::runtime("Lua instruction limit exceeded"))
-        })?;
-        let env = lua.create_table()?;
-        for key in ["assert", "error", "ipairs", "type"] {
-            env.set(key, lua.globals().get::<mlua::Value>(key)?)?;
-        }
+        let (lua, env) = environment()?;
         env.set("game", lua.to_value(context)?)?;
         env.set("config", lua.to_value(&self.config)?)?;
         env.set("state", lua.to_value(&self.state)?)?;

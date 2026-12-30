@@ -2,6 +2,7 @@
 //! world, the trains and the rivals go by. Open before a game, and in one, where it has a page more
 //! for what is to happen right now (`nowui.rs`).
 
+use crate::controls::{self, FAINT, HIGH};
 use crate::droplist::Boxes;
 use crate::enginesui::{Filter, List};
 use crate::field::{self, Sel};
@@ -14,12 +15,12 @@ use smr_game::rules::{self, Kind, Row, Rules};
 use smr_game::world::{self, Difficulty};
 use std::path::{Path, PathBuf};
 
+mod window;
+
 const TITLE: &str = "Game Rules";
 /// Rules that have no name.
 const OWN: &str = "Custom";
 const TAB_H: f32 = 27.0;
-/// Ink of what only explains.
-const FAINT: Color = Color::new(0.8, 0.8, 0.78, 1.0);
 const LINE: f32 = 36.0;
 
 /// Where the rules are kept that the player gave a name.
@@ -33,9 +34,12 @@ type Known = (String, Rules, bool);
 /// Those that come with the game, then the player's own.
 fn known() -> Vec<Known> {
     let ready = rules::ready().into_iter().map(|(n, r)| (n.to_string(), r, false));
+    ready.chain(saved()).collect()
+}
+
+fn saved() -> Vec<Known> {
     let dir = folder();
-    let own = rules::saved(&dir).into_iter().filter_map(|n| Some((n.clone(), Rules::read(&rules::file(&dir, &n)).ok()?, true)));
-    ready.chain(own).collect()
+    rules::saved(&dir).into_iter().filter_map(|n| Some((n.clone(), Rules::read(&rules::file(&dir, &n)).ok()?, true))).collect()
 }
 
 /// What these rules are called.
@@ -163,7 +167,7 @@ impl Frame<'_> {
             Kind::Check(_) => return,
         };
         // one box is as wide as the two of another row
-        let wide = if at.len() > 1 { 150.0 } else { 316.0 };
+        let wide = if at.len() > 1 { 150.0 } else { 316.0_f32.min(r.right() - x) };
         for (side, at) in at.into_iter().enumerate() {
             let b = Rect::new(x + side as f32 * 166.0, r.y, wide, ui::COMBO);
             boxes.one(self.tex, b, rows.clone(), at, true, self.mouse);
@@ -181,6 +185,26 @@ pub async fn choose(
     start: (usize, &Rules),
     mut game: Option<&mut Game>,
 ) -> Option<(usize, Rules)> {
+    let enabled = crate::options::Options::load().lua_enabled;
+    match smr_game::interface::discover(install, &enabled) {
+        Ok(windows) if !windows.is_empty() => {
+            let pick = window::pick(&windows).await;
+            if let Some(w) = windows.get(pick) {
+                match window::show(w, tex, install, metric, levels, start, game.as_deref_mut()).await {
+                    Ok(result) => return result,
+                    Err(e) => {
+                        if crate::ask("Interface error", &format!("{}: {e:#}", w.id), &["Use native editor", "Cancel"], true).await != 0 {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            crate::ask("Interface error", &format!("{e:#}"), &["Use native editor"], true).await;
+        }
+        _ => (),
+    }
     let engines = world::engines(install).unwrap_or_default();
     let _plain = smr_game::lang::plain();
     let mut draft = Draft::new(levels, start, game.is_some());
@@ -242,7 +266,7 @@ pub async fn choose(
                 let on = total - engines.iter().filter(|e| rules.off[side].contains(&e.name)).count();
                 ui::bright(&format!("{who} {on} of {total}"), at, y + 14.0);
                 at += ui::said(&format!("{who} {total} of {total}"), 14.0, Face::Bold) + 10.0;
-                let [tick, clear] = [Rect::new(at, y, 104.0, 19.0), Rect::new(at + 110.0, y, 104.0, 19.0)];
+                let [tick, clear] = [0.0, 110.0].map(|x| Rect::new(at + x, y - 3.0, 104.0, HIGH));
                 if frame.button(tick, "Select All", seen > 0, "Select all engines listed above.") {
                     for id in list.ids_in_sight() {
                         rules.off[side].remove(id);
@@ -255,7 +279,7 @@ pub async fn choose(
             }
             let [every, years] = &rules::ENGINES;
             frame.rule(&mut list.boxes, every, Rect::new(p.x, y + 26.0, 290.0, 26.0), p.x + 290.0, rules);
-            frame.rule(&mut list.boxes, years, Rect::new(p.x + 330.0, y + 26.0, 440.0, 26.0), p.x + 450.0, rules);
+            frame.rule(&mut list.boxes, years, Rect::new(p.x + 330.0, y + 26.0, 440.0_f32.min(p.w - 330.0), 26.0), p.x + 450.0, rules);
         } else if let Some((_, rows)) = rules::PAGES.get(tab - 1) {
             let x = p.x + 215.0;
             // whose number stands where
@@ -287,16 +311,20 @@ pub async fn choose(
         tips::over(b, idle, level.map_or(tips::NOTHING, tips::difficulty));
         frame.slots.push(Slot::Level);
         ui::bright("Rules", c.x + 222.0, c.y + 18.0);
-        used.one(frame.tex, Rect::new(c.x + 270.0, c.y + 1.0, 200.0, ui::COMBO), rows, at.unwrap_or(all.len()), true, mouse);
+        // on a small screen the buttons beside it need their room
+        let wide = (c.w - 286.0 - 4.0 * 97.0).clamp(100.0, 200.0);
+        let step = ((c.w - 286.0 - wide) / 4.0).min(97.0);
+        used.one(frame.tex, Rect::new(c.x + 270.0, c.y + 1.0, wide, ui::COMBO), rows, at.unwrap_or(all.len()), true, mouse);
         frame.slots.push(Slot::Known);
         let own = at.filter(|&k| all[k].2);
-        let button = |k: usize| Rect::new(c.x + 486.0 + k as f32 * 97.0, c.y + 4.0, 91.0, 19.0);
+        let button = |k: usize| Rect::new(c.x + 286.0 + wide + k as f32 * step, c.y + 1.0, step - 6.0, HIGH);
         let keep = frame.button(button(0), "Save As...", true, "Save these rules to use them in other games.");
         let delete = frame.button(button(1), "Delete", own.is_some(), "Delete these saved rules.");
         let reset = frame.button(button(2), "Reset", at != Some(0), "Go back to the standard rules.");
         let surprise = frame.button(button(3), "Surprise Me", true, "Pick a few random rules. Click again for new ones.");
         // what is left to say, and the way out
-        let low = c.y + c.h - 21.0;
+        let [ok, cancel] = controls::foot(c, ["OK", "Cancel"]);
+        let low = ok.y;
         let left = [0, 1].map(|side| engines.iter().any(|e| !rules.off[side].contains(&e.name)));
         let enough = left == [true; 2];
         let note = if enough {
@@ -305,8 +333,7 @@ pub async fn choose(
         } else {
             "Select at least one engine for you and one for the rivals.".to_string()
         };
-        ui::soft(&note, c.x + 6.0, low + 14.0, Face::Bold, if enough { WHITE } else { ui::CHOSEN }, ui::SHADE);
-        let [ok, cancel] = [125.0, 61.0].map(|x| Rect::new(c.x + c.w - x, low, 58.0, 19.0));
+        ui::soft(&note, c.x + 6.0, low + 17.0, Face::Bold, if enough { WHITE } else { ui::CHOSEN }, ui::SHADE);
         ui::button_if(ok, "OK", enough, idle);
         ui::button(cancel, "Cancel", idle);
         let (done, gone) = (enough && frame.clicked(ok), frame.clicked(cancel));
@@ -401,7 +428,7 @@ async fn name(tex: &mut UiTex, start: &str, all: &[Known]) -> Option<String> {
             ""
         };
         ui::soft(note, c.x + 6.0, c.y + 58.0, Face::Normal, WHITE, ui::SHADE);
-        let [ok, cancel] = [125.0, 61.0].map(|x| Rect::new(c.x + c.w - x, c.y + c.h - 21.0, 58.0, 19.0));
+        let [ok, cancel] = controls::foot(c, ["OK", "Cancel"]);
         let live = !name.is_empty() && !taken;
         ui::button_if(ok, "OK", live, mouse);
         ui::button(cancel, "Cancel", mouse);

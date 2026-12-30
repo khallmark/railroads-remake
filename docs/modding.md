@@ -20,7 +20,7 @@ MyMod/
 | `CustomAssets` | Models, textures and sounds. They are used instead of the files in `Assets` of the original game. Keep the same subfolders as in `Assets` |
 | `Resource` | The same for the `Resource` folder of the original game |
 | `Lists` | New or changed entries for the lists of the game, such as `RRT_Trains.xml` |
-| `Lua` | Optional gameplay script and manifest, disabled by default |
+| `Lua` | Optional [interface](lua-windows.md) or [gameplay](#lua-gameplay-prototype) script and manifest, disabled by default |
 | `UserMaps` | Custom maps that come with the mod |
 
 ## Lists

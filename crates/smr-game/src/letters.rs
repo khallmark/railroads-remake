@@ -839,6 +839,7 @@ fn fit(shape: &Shape, face: &Face, wide: i32) -> (Vec<[i32; 2]>, i32) {
 
 /// The font with every letter fitted to `size` pixels: one unit is 1/64 of a pixel, and a letter
 /// takes the pixel more that the original's interface leaves after each.
+/// On a dense screen `size` is in its own pixels, so that gap is narrower there (ours).
 pub fn fitted(font: &[u8], size: u16) -> Option<Vec<u8>> {
     let mut head = table(font, b"head")?.get(..54)?.to_vec();
     let mut hhea = table(font, b"hhea")?.get(..36)?.to_vec();

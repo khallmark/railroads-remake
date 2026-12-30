@@ -4,6 +4,7 @@
 //! Alerts, Keyboard and Mods. Stored as JSON next to the saves; the original keeps them under the keys
 //! AutosaveEnabled, MasterVolume, …
 
+use crate::controls;
 use crate::droplist::{self, DropList};
 use crate::field::{self, Sel};
 use crate::pace::get_time;
@@ -663,7 +664,7 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
 
 const GROUPS_KEYS: [&str; 5] = ["All", "Camera", "Building", "Trains", "Game"];
 const KEY_ROWS: usize = 11;
-const ROW_HEIGHT: f32 = 27.0;
+const ROW_HEIGHT: f32 = 29.0;
 
 fn actions(group: usize) -> Vec<usize> {
     keys::COMMANDS
@@ -696,15 +697,23 @@ fn actions(group: usize) -> Vec<usize> {
         .collect()
 }
 
-fn layout_rect(left: bool) -> Rect {
+/// The two layouts side by side, and the groups of keys.
+fn layouts() -> Rect {
     let p = page();
-    Rect::new(p.x + 95.0 + if left { 140.0 } else { 0.0 }, p.y + 12.0, 132.0, 20.0)
+    Rect::new(p.x + 95.0, p.y + 10.0, 278.0, controls::HIGH)
+}
+
+fn groups() -> Rect {
+    let p = page();
+    Rect::new(p.x + 20.0, p.y + 43.0, p.w - 32.0, controls::HIGH)
+}
+
+fn layout_rect(left: bool) -> Rect {
+    controls::segment(layouts(), 2, left.into())
 }
 
 fn group_rect(i: usize) -> Rect {
-    let p = page();
-    let w = (p.w - 32.0) / GROUPS_KEYS.len() as f32;
-    Rect::new(p.x + 20.0 + w * i as f32, p.y + 43.0, w - 8.0, 20.0)
+    controls::segment(groups(), GROUPS_KEYS.len(), i)
 }
 
 fn key_row(row: usize) -> Rect {
@@ -713,7 +722,7 @@ fn key_row(row: usize) -> Rect {
 }
 
 fn edit_buttons(r: Rect) -> [Rect; 2] {
-    [Rect::new(r.right() - 147.0, r.y + 5.0, 64.0, 17.0), Rect::new(r.right() - 76.0, r.y + 5.0, 74.0, 17.0)]
+    [(147.0, 64.0), (76.0, 74.0)].map(|(x, w)| Rect::new(r.right() - x, r.y + 2.0, w, controls::HIGH))
 }
 
 fn change_key(state: &mut State, new: Chord) {
@@ -777,7 +786,12 @@ fn edit_keys(state: &mut State, mouse: Vec2, click: bool, escape: bool) -> bool 
 /// has and which is chosen.
 fn boxes(o: &Options) -> Vec<Option<(Rect, usize, usize)>> {
     let one = |(i, row): (usize, &Row)| {
-        if let Row::Choice(_, _, all, which, _) = row { Some((place(i).1, all(o).len(), which(o))) } else { None }
+        if let Row::Choice(_, _, all, which, _) = row {
+            let (r, all) = (place(i).1, all(o));
+            (!controls::few(&all, r.w)).then(|| (r, all.len(), which(o)))
+        } else {
+            None
+        }
     };
     rows().iter().enumerate().map(one).collect()
 }
@@ -798,23 +812,18 @@ fn mods_bar() -> Rect {
 /// The button that opens their folder: under them, or up where they would be.
 fn folder_rect() -> Rect {
     let r = mod_rect(if mods().is_empty() { 0 } else { MODS_SEEN });
-    Rect::new(r.x, r.y + 60.0, ui::push_width(OPEN_FOLDER).ceil() - 6.0, 18.0)
+    Rect::new(r.x, r.y + 60.0, ui::push_width(OPEN_FOLDER).ceil() - 6.0, controls::HIGH)
 }
 
-fn slider_track(r: Rect) -> Rect {
-    Rect::new(r.x + 9.0, r.y, r.w - 18.0, r.h)
-}
-
-/// Bottom buttons: Reset All, OK, Cancel, each at the start of a third of the window.
+/// Bottom buttons: Reset All at the left, OK and Cancel where all windows have them.
 fn button_rect(k: usize) -> Rect {
     let c = ui::inside(frame());
-    let mut wide = BUTTONS.map(ui::push_width);
-    if UI.get().tab == KEYBOARD {
-        wide[0] = ui::push_width("Reset Keys");
+    let [ok, cancel] = controls::foot(c, ["OK", "Cancel"]);
+    match k {
+        0 => Rect::new(c.x + 3.0, ok.y, ui::push_width(BUTTONS[0]).max(ui::push_width("Reset Keys")).ceil() - 6.0, ok.h),
+        1 => ok,
+        _ => cancel,
     }
-    let more = (c.w - wide.iter().sum::<f32>()) / 3.0;
-    let x = c.x + wide[..k].iter().map(|w| w + more).sum::<f32>();
-    Rect::new(x.round() + 3.0, c.y + c.h - 21.0, wide[k] - 6.0, 18.0)
 }
 
 const BUTTONS: [&str; 3] = ["Reset All", "OK", "Cancel"];
@@ -926,7 +935,8 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
     for (i, row) in rows().iter().enumerate() {
         if let Row::Slider(_, _, f) = row {
             let r = place(i).1;
-            *f(opts) = hold::slide(r, slider_track(r), *f(opts), mouse);
+            let (bar, way) = controls::slider_parts(r);
+            *f(opts) = hold::slide(bar, way, *f(opts), mouse);
         }
     }
     if !click {
@@ -973,13 +983,21 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
             Err(i) => switches.insert(i, m.id.clone()),
         }
     }
-    if let Some((_, row)) = rows().iter().enumerate().find(|(i, _)| place(*i).1.contains(mouse)) {
+    if let Some((i, row)) = rows().iter().enumerate().find(|(i, _)| place(*i).1.contains(mouse)) {
         match row {
             Row::Check(_, _, f) => {
                 let v = f(opts);
                 *v = !*v;
             }
-            Row::Slider(..) | Row::Text(..) | Row::Choice(..) => {}
+            Row::Choice(_, _, all, which, take) => {
+                let (r, all, now) = (place(i).1, all(opts), which(opts));
+                if controls::few(&all, r.w)
+                    && let Some(k) = (0..all.len()).find(|&k| k != now && controls::segment(r, all.len(), k).contains(mouse))
+                {
+                    take(opts, k);
+                }
+            }
+            Row::Slider(..) | Row::Text(..) => {}
         }
     }
     Outcome::Stay
@@ -1026,13 +1044,10 @@ fn draw_keyboard(tex: &mut ui::UiTex, mouse: Vec2) {
     let mut state = UI.get();
     let left = keys::left_hand();
     label("Layout", vec2(page().x + 23.0, page().y + 16.0));
-    ui::toggle(layout_rect(false), "Original (Default)", !left, mouse);
-    ui::toggle(layout_rect(true), "Left-Handed", left, mouse);
+    controls::segments(layouts(), &["Original (Default)", "Left-Handed"], left.into(), true, mouse);
     let hint = if left { "WASD move, Q/E turn, R/F tilt, Z/X zoom" } else { "Arrow keys move, Shift+X/Z zoom" };
     label(hint, vec2(page().x + 380.0, page().y + 16.0));
-    for (i, name) in GROUPS_KEYS.iter().enumerate() {
-        ui::toggle(group_rect(i), name, state.group == i, mouse);
-    }
+    controls::segments(groups(), &GROUPS_KEYS, state.group, true, mouse);
     let rows = actions(state.group);
     let first = key_row(0);
     let area = Rect::new(first.x, first.y, first.w, ROW_HEIGHT * KEY_ROWS as f32);
@@ -1109,7 +1124,8 @@ fn draw_mods(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
         UI.set(State { top, ..ui });
     }
     let r = folder_rect();
-    label(&format!("Put your mods and maps in this folder: {}", folder_told()), vec2(r.x, r.y - 64.0));
+    let told = format!("Put your mods and maps in this folder: {}", folder_told());
+    label(&ui::dotted(&told, page().right() - r.x - 8.0, 14.0, ui::Face::Bold), vec2(r.x, r.y - 64.0));
     label("Maps (.7z) and mods with an installer (.exe) can stay as they are. Unpack other mods first.", vec2(r.x, r.y - 46.0));
     label("To play a map, click Player Maps in Scenario Setup.", vec2(r.x, r.y - 28.0));
     ui::button(r, OPEN_FOLDER, mouse);
@@ -1127,7 +1143,7 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
     for (k, (name, _)) in SECTIONS.iter().enumerate() {
         ui::tab(tex, tab_rect(k), name, k == ui.tab, mouse);
     }
-    let mut o = opts.clone();
+    let (mut o, mut normal) = (opts.clone(), Options::default());
     if SECTIONS[ui.tab].0 == "Graphics" {
         let (card, driver) = screen::card();
         let at = vec2(page().x + 158.0, page().y + 108.0);
@@ -1145,14 +1161,22 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
         }
         match row {
             Row::Check(_, _, get) => ui::check(tex, r, t, *get(&mut o), mouse),
-            Row::Slider(_, _, get) => ui::slider(tex, r, slider_track(r), *get(&mut o), mouse),
+            Row::Slider(_, _, get) => {
+                let v = *get(&mut o);
+                controls::slider(tex, r, v, Some(*get(&mut normal)), &controls::percent(v), true, mouse);
+            }
             Row::Text(_, _, get) => {
                 let mut ui = UI.get();
                 field::draw(tex, r, get(&mut o), &mut ui.sel, ui.typing == Some(i));
                 UI.set(ui);
             }
             Row::Choice(_, _, all, which, _) => {
-                ui::combo(tex, r, all(&o).get(which(&o)).map_or("", String::as_str), combo_state(i, r, mouse));
+                let (all, at) = (all(&o), which(&o));
+                if controls::few(&all, r.w) {
+                    controls::segments(r, &all, at, true, if ui.list.is_down() { Vec2::NEG_ONE } else { mouse });
+                    continue;
+                }
+                ui::combo(tex, r, all.get(at).map_or("", String::as_str), combo_state(i, r, mouse));
             }
         }
     }

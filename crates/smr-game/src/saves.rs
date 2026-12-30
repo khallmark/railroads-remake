@@ -346,7 +346,7 @@ fn places(r: Rect, split: f32) -> Places {
     let wide = |s: &str| ui::said(s, 14.0, Face::Bold) + 2.0;
     let (one, two) = (wide(LABELS[0]), wide(LABELS[1]).max(wide(LABELS[2])));
     let (left, right, bottom) = (c.x + 8.0, c.x + c.w - 8.0, c.y + c.h);
-    let button = right - ui::push_width("Ok").max(ui::push_width("Cancel")).ceil();
+    let button = right - ui::push_width("OK").max(ui::push_width("Cancel")).ceil();
     let line = |x: f32, y: f32, to: f32, h: f32| Rect::new(x, y, (to - x).max(0.0), h);
     let (top, high) = (c.y + 48.0, (c.h - 48.0 - 87.0).max(0.0));
     let tree = ((c.w - DIVIDER) * split).round();
@@ -358,7 +358,7 @@ fn places(r: Rect, split: f32) -> Places {
         files: Rect::new(c.x + tree + DIVIDER, top, c.w - tree - DIVIDER, high),
         name: line(left + two + 8.0, bottom - 79.0, button - 8.0, field::HEIGHT),
         kind: Rect::new(kind.x + 3.0, kind.y + 3.0, kind.w - 6.0, ui::COMBO),
-        buttons: [line(button + 3.0, bottom - 76.0, right - 3.0, 26.0), line(button + 3.0, bottom - 36.0, right - 3.0, 25.0)],
+        buttons: [line(button + 3.0, bottom - 76.0, right - 3.0, ui::COMBO), line(button + 3.0, bottom - 36.0, right - 3.0, ui::COMBO)],
     }
 }
 
@@ -835,7 +835,7 @@ pub async fn choose(save: bool, tex: &mut UiTex, mut film: Option<&mut reel::Ree
         }
         ui::combo(tex, p.kind, &format!("Saved Games (*.{EXT})"), ui::Combo::Off);
         let ready = ready(&c.folder, &c.name);
-        ui::button_if(p.buttons[0], "Ok", ready, mouse);
+        ui::button_if(p.buttons[0], "OK", ready, mouse);
         ui::button(p.buttons[1], "Cancel", mouse);
         let hit = |k: usize| is_mouse_button_pressed(MouseButton::Left) && p.buttons[k].contains(mouse);
         let path = file(&c.folder, &c.name);
@@ -843,9 +843,9 @@ pub async fn choose(save: bool, tex: &mut UiTex, mut film: Option<&mut reel::Ree
             let there = path.exists();
             let done = if save && there {
                 let q = format!("The file '{}' already exists.\nPress Ok to proceed, overwriting the file.", name_of(&path));
-                crate::ask("Overwrite Warning", &q, &["Ok", "Cancel"], true).await == 0
+                crate::ask("Overwrite Warning", &q, &["OK", "Cancel"], true).await == 0
             } else if !save && !there {
-                crate::ask("File Warning", "The specified file does not exist.\nPlease select a valid file name.", &["Ok"], true).await;
+                crate::ask("File Warning", "The specified file does not exist.\nPlease select a valid file name.", &["OK"], true).await;
                 false
             } else {
                 true

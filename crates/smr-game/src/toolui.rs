@@ -137,7 +137,7 @@ pub fn depot_price(what: &Result<(&str, i64), String>, mouse: Vec2) {
     }
 }
 
-pub const PAUSED: &str = "Game Paused";
+pub const PAUSED: &str = crate::windows::PAUSED;
 
 /// The little window of a stopped game (1.1: its keys named, lower than in 1.0): its
 /// place and its text. It is of the same make as the questions, so it can be moved.

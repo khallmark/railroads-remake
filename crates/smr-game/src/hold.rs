@@ -71,15 +71,27 @@ thread_local! {
     /// The last frame's and this one's.
     static DRAWN: RefCell<[Vec<Drawn>; 2]> = const { RefCell::new([Vec::new(), Vec::new()]) };
     static MOVED: RefCell<Vec<Moved>> = const { RefCell::new(Vec::new()) };
+    /// The title of the window drawn last, in the last frame and in this one.
+    static FRONT: RefCell<[String; 2]> = const { RefCell::new([String::new(), String::new()]) };
 }
+
+/// These open in their usual place each time: another question is of another size.
+const FORGOTTEN: [&str; 2] = ["Question", crate::ERA];
+/// So much of a window stays on the screen, with its title, wherever it is moved to.
+const REACH: Vec2 = vec2(96.0, 28.0);
 
 /// Has the mouse caught something?
 pub fn on() -> bool {
     HELD.get().is_some() || SLID.get().is_some() || WINDOW.get().is_some()
 }
 
-/// The next frame begins. A window that was not there in the last one opens in its usual place, but
-/// the one of saved games as it was left.
+/// The window that is on its way with the mouse.
+pub fn carried() -> Option<&'static str> {
+    WINDOW.get().map(|w| w.name)
+}
+
+/// The next frame begins. A window opens where it was left (ours: the original forgets it), but
+/// questions in their usual place.
 pub fn next() {
     if !is_mouse_button_down(MouseButton::Left) {
         HELD.set(None);
@@ -90,8 +102,9 @@ pub fn next() {
         std::mem::swap(last, now);
         now.clear();
     });
+    FRONT.with_borrow_mut(|[last, now]| *last = std::mem::take(now));
     MOVED.with_borrow_mut(|all| {
-        all.retain(|m| m.3 || m.0 == crate::saves::TITLE);
+        all.retain(|m| m.3 || !FORGOTTEN.contains(&m.0));
         all.iter_mut().for_each(|m| m.3 = false);
     });
 }
@@ -106,9 +119,15 @@ pub fn control(r: Rect) {
     DRAWN.with_borrow_mut(|d| d[1].push(Drawn::Control(r)));
 }
 
-/// A window is drawn in `r`, over all that was drawn there before.
-pub fn window(r: Rect) {
+/// The window `title` is drawn in `r`, over all that was drawn there before.
+pub fn window(r: Rect, title: &str) {
     DRAWN.with_borrow_mut(|d| d[1].push(Drawn::Window(r)));
+    FRONT.with_borrow_mut(|f| f[1] = title.into());
+}
+
+/// Does the window `title` stand before all others?
+pub fn front(title: &str) -> bool {
+    FRONT.with_borrow(|f| f[0] == title)
 }
 
 /// Is an empty place of a window at `m`?
@@ -131,7 +150,13 @@ fn by(name: &str) -> By {
 pub fn moved(name: &'static str, r: Rect) -> Rect {
     MOVED.with_borrow_mut(|all| all.iter_mut().filter(|m| m.0 == name).for_each(|m| m.3 = true));
     let by = by(name);
-    Rect::new(r.x + by.at.x, r.y + by.at.y, r.w + by.size.x, r.h + by.size.y)
+    if by.at == Vec2::ZERO && by.size == Vec2::ZERO { r } else { placed(r, by, screen()) }
+}
+
+/// `r` where it was moved to, on a screen of size `room`: it may be smaller now than when it was.
+fn placed(r: Rect, by: By, room: Vec2) -> Rect {
+    let r = Rect::new(r.x + by.at.x, r.y + by.at.y, r.w + by.size.x, r.h + by.size.y);
+    r.offset(back_in(r, room))
 }
 
 /// The edge or corner of the window in `r` that is under `m` (`ForceSizableMargin`, `DragCorner`).
@@ -163,6 +188,13 @@ fn pulled(r: Rect, was: By, edge: Vec2, d: Vec2) -> By {
     By { at: was.at - more * edge.min(Vec2::ZERO).abs(), size: was.size + more }
 }
 
+/// The way back for a window at `r` that has left a screen of size `room` too far to be caught again.
+fn back_in(r: Rect, room: Vec2) -> Vec2 {
+    let to = |at: f32, least: f32, most: f32| at.min(most).max(least) - at;
+    let x = REACH.x.min(r.w);
+    vec2(to(r.x, x - r.w, room.x - x), to(r.y, 0.0, room.y - REACH.y))
+}
+
 /// Moves the window `name`, now in `r`, while it is held by its title, its frame or an empty place
 /// in it.
 pub fn drag(name: &'static str, r: Rect, m: Vec2) {
@@ -172,7 +204,10 @@ pub fn drag(name: &'static str, r: Rect, m: Vec2) {
             WINDOW.set(Some(Window { back, ..w }));
             // (`m` may be kept from it by a window over this one)
             let m = Vec2::from(mouse_position());
-            let by = if back { w.was } else { pulled(w.r, w.was, w.edge, (m - w.from).round()) };
+            let mut by = if back { w.was } else { pulled(w.r, w.was, w.edge, (m - w.from).round()) };
+            if w.edge == Vec2::ZERO && !back {
+                by.at += back_in(w.r.offset(by.at - w.was.at), screen());
+            }
             MOVED.with_borrow_mut(|all| {
                 all.retain(|x| x.0 != name);
                 all.push((name, by, screen(), true));
@@ -218,14 +253,10 @@ impl Kept {
 
 impl Drop for Kept {
     fn drop(&mut self) {
-        let mut all = std::mem::take(&mut self.0);
-        // (the one of saved games is hidden, not gone)
-        let hidden = MOVED.with_borrow_mut(|m| m.iter().position(|m| m.0 == crate::saves::TITLE).map(|k| m.swap_remove(k)));
-        if let Some(h) = hidden {
-            all.retain(|m| m.0 != h.0);
-            all.push(h);
-        }
-        MOVED.set(all);
+        MOVED.with_borrow_mut(|now| {
+            // (what was moved since stays where it is)
+            now.extend(std::mem::take(&mut self.0).into_iter().filter(|m| !now.iter().any(|n| n.0 == m.0)).collect::<Vec<_>>());
+        });
     }
 }
 
@@ -444,6 +475,25 @@ mod tests {
         let drawn = [Drawn::Control(below), Drawn::Window(r(20.0, 20.0, 200.0, 100.0)), Drawn::Control(r(100.0, 90.0, 60.0, 18.0))];
         assert!(empty(&drawn, vec2(30.0, 30.0)), "a button under the window is not in the way");
         assert!(!empty(&drawn, vec2(110.0, 95.0)) && !empty(&drawn, vec2(10.0, 10.0)) && !empty(&drawn, vec2(500.0, 10.0)));
+    }
+
+    #[test]
+    fn a_window_that_opens_smaller_than_it_was_left_is_still_in_reach() {
+        let (room, by) = (vec2(1100.0, 760.0), By { at: vec2(904.0, 0.0), size: Vec2::ZERO });
+        assert_eq!(placed(Rect::new(100.0, 40.0, 900.0, 680.0), by, room).x, 1004.0);
+        assert_eq!(placed(Rect::new(220.0, 200.0, 660.0, 360.0), by, room).x, 1004.0);
+    }
+
+    #[test]
+    fn a_window_cannot_be_lost_beyond_the_edges() {
+        let room = vec2(800.0, 600.0);
+        let at = |x: f32, y: f32| {
+            let r = Rect::new(x, y, 400.0, 300.0);
+            let r = r.offset(back_in(r, room));
+            (r.x, r.y)
+        };
+        assert_eq!(at(50.0, 40.0), (50.0, 40.0));
+        assert_eq!([at(-900.0, -50.0), at(790.0, 640.0)], [(-304.0, 0.0), (704.0, 572.0)]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Maps made by players in the new game screen (ours): the list of them, and the window that
 //! waits while one is unpacked.
 
+use crate::controls;
 use crate::field::{self, Sel};
 use crate::options::{NO_FOLDER, OPEN_FOLDER, open_folder};
 use crate::reports::clip;
@@ -13,9 +14,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// The name it is moved by.
+const UNPACKING: &str = "Unpacking";
+
 /// The window that says what is being unpacked, with a bar for how much of it is done.
 fn unpacking(title: &str, what: &str, done: f32) {
-    let r = ui::centred(384.0, 112.0);
+    let r = hold::moved(UNPACKING, ui::centred(384.0, 112.0));
+    hold::drag(UNPACKING, r, Vec2::from(mouse_position()));
     let c = ui::inside(r);
     ui::window(r, title);
     ui::bright(what, c.x + 4.0, c.y + 14.0);
@@ -169,9 +174,9 @@ pub async fn choose(tex: &mut UiTex, all: &mut Vec<maps::Found>, now: Option<usi
             }
         }
         clip(None);
-        let [ok, cancel] = [125.0, 61.0].map(|x| Rect::new(c.x + c.w - x, c.y + c.h - 21.0, 58.0, 19.0));
+        let [ok, cancel] = controls::foot(c, ["OK", "Cancel"]);
         let folder = Rect::new(c.x + 90.0, ok.y, ui::push_width(OPEN_FOLDER).ceil() - 6.0, ok.h);
-        ui::bright(&format!("{} of {}", rows.len(), all.len()), c.x + 4.0, ok.y + 14.0);
+        ui::bright(&format!("{} of {}", rows.len(), all.len()), c.x + 4.0, ok.y + 17.0);
         ui::button(folder, OPEN_FOLDER, mouse);
         ui::button_if(ok, "OK", chosen.is_some(), mouse);
         ui::button(cancel, "Cancel", mouse);
