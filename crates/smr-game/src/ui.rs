@@ -1466,6 +1466,31 @@ pub fn good_icon(good: &smr_game::world::Good, x: f32, y: f32, size: f32) -> boo
     })
 }
 
+#[test]
+#[ignore = "needs the Mac game"]
+fn holiday_goods_have_icons_and_car_sheets() {
+    let install = smr_game::world::install_dir();
+    if !smr_game::locate::mac_version(&install) {
+        return;
+    }
+    let world = smr_game::world::World::load_scenario(&install, "Santa").unwrap();
+    let assets = Assets::open(&install).unwrap();
+    let folder = Folder::new(&install, "Resource/Railroad/GoodIcons");
+    assert_eq!(world.goods.len(), 14);
+    for good in &world.goods {
+        let p = &good.pictures;
+        // the Mac version has the holiday icons among the other pictures only
+        assert!(assets.good_icon(&folder, &p.text).is_some(), "{}", p.text);
+        for name in [&p.large, &p.small, &p.tiny] {
+            assert!(picture(name, &assets.read(name).unwrap()).is_some(), "{name}");
+        }
+        for (sheet, [x, y, w, h]) in &p.cars {
+            let img = picture(sheet, &assets.read(sheet).unwrap()).unwrap();
+            assert!(*w > 0.0 && *h > 0.0 && x + w <= img.width as f32 && y + h <= img.height as f32, "{sheet} {x} {y} {w} {h}");
+        }
+    }
+}
+
 /// Lines of `s` as long as `fits` allows; `<BR/>` breaks one, and two spaces after a sentence stay two.
 /// Like the original, a word goes to the next line also when only the space after it
 /// has no room.

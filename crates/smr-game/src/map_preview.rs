@@ -9,6 +9,11 @@ use std::thread::JoinHandle;
 
 const SIDE: u16 = 512;
 
+/// The authored picture only describes the fixed scenario at its original size.
+pub fn artwork<T>(layout: Layout, thumb: Option<T>) -> Option<T> {
+    thumb.filter(|_| layout.size == 0 && !layout.land && !layout.cities && !layout.manhattan && !layout.regional)
+}
+
 struct Picture<T> {
     terrain: T,
     cities: Vec<(Vec2, String)>,
@@ -156,6 +161,20 @@ mod tests {
     }
 
     #[test]
+    fn only_the_unmodified_map_uses_its_artwork() {
+        let original = Layout::default();
+        assert_eq!(artwork(original, Some(1)), Some(1));
+        assert_eq!(artwork(original, None::<u8>), None);
+        for size in 0..smr_game::bigmap::SIZES {
+            let layout = Layout { size, ..original };
+            assert_eq!(artwork(layout, Some(1)), (size == 0).then_some(1));
+            assert_eq!(artwork(layout.with_enhanced_sites("US_East", true), Some(1)), None);
+            assert_eq!(artwork(Layout { land: true, ..layout }, Some(1)), None);
+            assert_eq!(artwork(Layout { cities: true, ..layout }, Some(1)), None);
+        }
+    }
+
+    #[test]
     fn hover_selects_the_nearest_marker_only_inside_the_preview() {
         let r = Rect::new(20., 40., 200., 100.);
         let cities = [(vec2(0., 0.5), "A".into()), (vec2(0.06, 0.5), "B".into())];
@@ -170,8 +189,8 @@ mod tests {
     fn preview_matches_launch_for_both_placements_at_every_size() {
         let install = smr_game::world::install_dir();
         for size in 0..smr_game::bigmap::SIZES {
-            for original in [true, false] {
-                let layout = Layout { size, seed: 2741, ..Layout::default() }.with_original_sites("US_East", original);
+            for enhanced in [false, true] {
+                let layout = Layout { size, seed: 2741, ..Layout::default() }.with_enhanced_sites("US_East", enhanced);
                 let preview = generate(&World::load_layout(&install, "US_East", layout).unwrap());
                 let launched = World::load_layout(&install, "US_East", layout).unwrap();
                 assert_eq!(preview.cities.len(), launched.cities.len());
@@ -180,7 +199,7 @@ mod tests {
                     let [x, y] = launched.to_grid(city.pos);
                     let grid = (launched.grid - 1) as f32;
                     let expected = (vec2(x, y) / grid - 0.15) / 0.7;
-                    assert!(p.distance(expected) < 0.00001, "{name}, {size}, {original}");
+                    assert!(p.distance(expected) < 0.00001, "{name}, {size}, {enhanced}");
                 }
             }
         }

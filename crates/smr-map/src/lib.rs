@@ -54,15 +54,22 @@ pub struct AtlasInspection {
     pub planes: Vec<PlaneInspection>,
 }
 
-/// Decode the observed top-origin, footer-free scenario atlas variant.
+const FOOTER: &[u8; 26] = b"\0\0\0\0\0\0\0\0TRUEVISION-XFILE.\0";
+
+/// Most scenario atlases start at the top. The Mac holiday map stores eight
+/// planes bottom-up with the same TGA footer as the five-plane stamps.
 pub fn decode_atlas(raw: &[u8]) -> Result<TerrainAtlas> {
+    if raw.get(17) == Some(&0) {
+        let atlas = decode_stacked_rgb(raw, 0, FOOTER)?;
+        ensure!(atlas.planes.len() == 8, "Bottom-origin atlas must contain eight planes");
+        return Ok(atlas);
+    }
     decode_stacked_rgb(raw, 0x20, &[])
 }
 
 /// Decode the observed bottom-origin, five-plane terrain stamp variant.
 /// Plane indexes refer to the canonical top-to-bottom image, not world axes.
 pub fn decode_stamp(raw: &[u8]) -> Result<TerrainAtlas> {
-    const FOOTER: &[u8; 26] = b"\0\0\0\0\0\0\0\0TRUEVISION-XFILE.\0";
     let stamp = decode_stacked_rgb(raw, 0, FOOTER)?;
     ensure!(raw[7] == 0, "Unsupported stamp colour-map depth");
     ensure!(stamp.planes.len() == 5, "Terrain stamp must contain five square planes");
@@ -140,5 +147,29 @@ impl TerrainAtlas {
             rgb_sha256: format!("{:x}", full_hash.finalize()),
             planes,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holiday_atlas_reads_bottom_up_and_requires_its_footer() {
+        let mut raw = vec![0; 18];
+        raw[2] = 2;
+        raw[12] = 1;
+        raw[14] = 8;
+        raw[16] = 24;
+        for row in (0..8).rev() {
+            raw.extend([0, 0, row]);
+        }
+        assert!(decode_atlas(&raw).is_err());
+        raw.extend_from_slice(FOOTER);
+        let atlas = decode_atlas(&raw).unwrap();
+        for (i, plane) in atlas.planes.iter().enumerate() {
+            assert_eq!(plane.pixels, [i as u8, 0, 0]);
+        }
+        assert!(decode_stamp(&raw).is_err());
     }
 }

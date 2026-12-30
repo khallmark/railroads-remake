@@ -221,11 +221,12 @@ pub fn lay_yard(world: &mut World, i: usize, taken: &mut [bool]) {
     }
 }
 
-/// Scenario industry types, in RRT_Industries.xml order or that of the original's table (`exact`).
+/// Scenario industry types, in RRT_Industries.xml order and then those only the scenario has, or in that of
+/// the original's table (`exact`).
 /// A field the scenario gives replaces the general one, its `<Production>` as a whole.
 pub fn load_types(install: &Path, scenario: &Path, exact: bool) -> Result<Vec<IndustryType>> {
-    let common = crate::lists::tree(install, "RRT_Industries.xml")?;
     let scen = read_xml(scenario)?;
+    let common = crate::lists::with_scenario(install, "RRT_Industries.xml", Some(&scen.tree))?;
     let wanted: Vec<String> = scen
         .tree
         .child("Industries")
@@ -303,7 +304,7 @@ pub fn load_types(install: &Path, scenario: &Path, exact: bool) -> Result<Vec<In
     if exact {
         // the table holds every type, those the scenario leaves out are taken off again; its order goes
         // by how many there are, and saved games know a type by its place
-        let table = crate::lists::without_mods(install, "RRT_Industries.xml")?;
+        let table = crate::lists::with_scenario_alone(install, "RRT_Industries.xml", Some(&scen.tree))?;
         let mut all = Vec::new();
         table.descendants("RRTIndustry", &mut all);
         let mut names: Vec<&str> = all.iter().filter_map(|t| t.value("szName")).collect();
@@ -448,15 +449,14 @@ fn place_fixed(world: &World, types: &[IndustryType], rng: &mut Lcg) -> Vec<Indu
     let mut out = Vec::new();
     // the scenario's places lie further apart on a larger map
     let k = world.spread();
+    let region = if world.layout.regional && world.layout.manhattan { crate::geography::region(&world.files.folder) } else { None };
     for (ti, t) in types.iter().enumerate() {
         for (at, turn, level, city) in &t.locations {
             let city = crate::world::city_tagged(&world.cities, city);
             let called = draw_name(rng, t);
             out.push(Industry {
                 ty: ti,
-                pos: if let Some(delta) =
-                    city.and_then(|id| crate::geography::region(&world.files.folder)?.factory_offset(&world.cities[id], k))
-                {
+                pos: if let Some(delta) = city.and_then(|id| region?.factory_offset(&world.cities[id], k)) {
                     [(at[0] + delta[0]) * k, (at[1] + delta[1]) * k]
                 } else {
                     at.map(|v| v * k)
@@ -883,7 +883,7 @@ mod tests {
             return;
         }
         // (by the rule of 1.0, which made it)
-        let layout = crate::landscape::Layout::original(0xA5C8_2CBC);
+        let layout = crate::landscape::Layout { seed: 0xA5C8_2CBC, apart: false, ..Default::default() };
         let world = World::load_layout(&install, "US_East", layout).unwrap();
         let want = [
             ("Furniture Plant", 0, [-3488.0, -3600.0]),
@@ -912,7 +912,7 @@ mod tests {
             return;
         }
         // (by the rule of 1.0, which made it)
-        let layout = crate::landscape::Layout::original(0x1B2C_3D4E);
+        let layout = crate::landscape::Layout { seed: 0x1B2C_3D4E, apart: false, ..Default::default() };
         let levels = |layout| {
             let world = World::load_layout(&install, "Multiplayer_01", layout).unwrap();
             world.industries.iter().filter(|i| i.city.is_none()).map(|i| i.level).collect::<Vec<_>>()

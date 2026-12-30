@@ -170,13 +170,14 @@ impl Stand {
 
     /// A car is being loaded or was emptied here.
     fn call(&mut self, game: &Game, car: &Handled, looks: &Looks) {
-        let is = |name: &str| game.world.goods.get(car.good).is_some_and(|g| g.name == name);
+        let Some(good) = game.world.goods.get(car.good) else { return };
+        let is = |name: &str| good.name == name;
         if !self.annex {
             if is("Mail") && car.loaded {
                 self.mail = (MAIL_LOAD, BEFORE);
-            } else if is("Passengers") && car.loaded {
+            } else if good.is_passenger() && car.loaded {
                 self.crowd.board(game.people(car.station).1, car.at.into());
-            } else if is("Passengers") {
+            } else if good.is_passenger() {
                 let room = game.net.stations[car.station].def.max_passengers as usize;
                 self.crowd.leave(looks, car.at.into(), &self.spots(room));
             }

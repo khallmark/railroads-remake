@@ -13,6 +13,7 @@ use crate::ui::{self, Face, Fill, UiTex};
 /// What a click on these windows (or a railroad plate) lands on.
 #[derive(Clone, Copy)]
 pub enum TopButton {
+    North,
     /// A railroad plate: shows or hides that railroad's shares under it.
     Plate(usize),
     Buy(usize),
@@ -37,7 +38,7 @@ fn shaded(s: &str, right: f32, base: f32, c: Color) {
 /// The railroads in the top right corner (a row): name, worth and a
 /// button that opens the "Stocks" part: ten shares in their holders' colours, Sell and Buy over
 /// their prices.
-pub fn draw_plates(game: &Game, tex: &mut UiTex, open: &[bool], mouse: Vec2, out: &mut Buttons) {
+pub fn draw_plates(game: &Game, tex: &mut UiTex, open: &[bool], mouse: Vec2, out: &mut Buttons) -> f32 {
     let live: Vec<usize> = (0..game.players.len()).filter(|&p| !game.players[p].out).collect();
     let shown = |p: usize| open.get(p) == Some(&true) && p < game.companies.len();
     // as wide as the longest name or worth with its button, or the two trade buttons
@@ -89,6 +90,7 @@ pub fn draw_plates(game: &Game, tex: &mut UiTex, open: &[bool], mouse: Vec2, out
     }
     rows.push((back, TopButton::Window));
     out.extend(rows);
+    back.x
 }
 
 fn stocks(game: &Game, p: usize, right: f32, y: f32, mouse: Vec2, out: &mut Buttons) {
@@ -274,4 +276,46 @@ pub fn draw_auction(game: &Game, tex: &mut UiTex, mouse: Vec2, last: &mut (i64, 
     mine.push((r, TopButton::Window));
     // it lies over the railroads' plates
     out.splice(0..0, mine);
+}
+
+/// The minimap has north (+Y) at the top. Bearings increase clockwise from there.
+fn bearing(yaw: f32) -> f32 {
+    (std::f32::consts::FRAC_PI_2 - yaw).rem_euclid(std::f32::consts::TAU)
+}
+
+pub fn compass(right: f32, yaw: f32, mouse: Vec2, out: &mut Buttons) {
+    let c = vec2((right - 48.0).floor(), 90.0);
+    let rect = Rect::new(c.x - 39.0, c.y - 39.0, 78.0, 78.0);
+    let brass = Color::from_rgba(213, 171, 95, 255);
+    let ivory = Color::from_rgba(255, 244, 207, 255);
+    draw_circle(c.x, c.y + 2.0, 40.0, Color::from_rgba(28, 16, 8, 175));
+    draw_circle(c.x, c.y, 39.0, if rect.contains(mouse) { ivory } else { brass });
+    draw_circle(c.x, c.y, 36.5, Color::from_rgba(28, 38, 40, 250));
+    for (i, label) in ["N", "E", "S", "W"].iter().enumerate() {
+        let angle = i as f32 * std::f32::consts::FRAC_PI_2;
+        let p = c + vec2(angle.sin(), -angle.cos()) * 28.0;
+        ui::typed(
+            label,
+            p.x - ui::typed_width(label, 13.0, Face::Bold) * 0.5,
+            p.y + 4.5,
+            13.0,
+            Face::Bold,
+            if i == 0 { GOLD } else { ivory },
+        );
+    }
+    let (x, y) = bearing(yaw).sin_cos();
+    let tip = vec2(x, -y) * 21.0;
+    let side = vec2(y, x) * 5.0;
+    draw_triangle(c - side, c + side, c - tip, brass);
+    draw_triangle(c - side, c + side, c + tip, Color::from_rgba(244, 75, 49, 255));
+    draw_circle(c.x, c.y, 3.0, ivory);
+    tips::over(rect, mouse, tips::says("Click to face north"));
+    out.push((rect, TopButton::North));
+}
+
+#[test]
+fn camera_bearings_follow_the_minimap() {
+    for (yaw, heading) in [(90.0_f32, 0.0), (0.0, 90.0), (-90.0, 180.0), (180.0, 270.0), (720.0, 90.0)] {
+        assert!((bearing(yaw.to_radians()).to_degrees() - heading).abs() < 0.001);
+    }
 }

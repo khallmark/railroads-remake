@@ -68,6 +68,20 @@ impl Company {
         (self.price * 10_000.0) as i64
     }
 
+    /// What it costs `buyer` to get all of it from here on: the free shares one by one, each
+    /// dearer than the one before, then everybody else's at once.
+    pub fn all_price(&self, buyer: usize) -> i64 {
+        let mut co = self.clone();
+        let mut sum = 0;
+        while co.free > 0 && co.held[buyer] < SHARES {
+            sum += co.buy_price(buyer);
+            co.price += co.step();
+            co.free -= 1;
+            co.held[buyer] += 1;
+        }
+        sum + if co.held[buyer] < SHARES { co.buyout_price(buyer) } else { 0 }
+    }
+
     /// By how much a purchase raises the price.
     fn step(&self) -> f32 {
         let a = 11.0 - self.free as f32;
@@ -396,9 +410,39 @@ impl Game {
         };
     }
 
+    /// Ours: a rival somebody can buy up soon, or who has a third of it by now, takes shares of its own off the market, one about every
+    /// month, until that is out of the other's reach. It costs the buyer more than the rival.
+    pub(crate) fn ai_guard_tick(&mut self) {
+        for p in 1..self.players.len() {
+            let pl = &self.players[p];
+            let looks = pl.ai && !pl.out && self.clever_for(p);
+            if !looks || self.rules.pace == 0.0 || !(self.ticks + 5 * p as u64).is_multiple_of(COOLDOWN as u64 + 1) {
+                continue;
+            }
+            let co = &self.companies[p];
+            let after_it = |h: usize| {
+                let [income, upkeep] = self.players[h].year();
+                let soon = self.players[h].cash + (income - upkeep).max(0);
+                h != p && !self.players[h].out && (co.held[h] >= 3 || co.held[h] == 2 && 2 * co.all_price(h) < 3 * soon)
+            };
+            // (with none free, its own share means paying all the others off)
+            if co.free > 0 && co.buy_price(p) + 75_000 <= pl.cash && (0..self.players.len()).any(after_it) {
+                let actor = std::mem::replace(&mut self.actor, p);
+                let _ = self.buy_share(p);
+                self.actor = actor;
+            }
+        }
+    }
+
     /// The part of its own railroad that rival `p` wants to hold.
     pub(crate) fn ai_own_stake(&self, p: usize) -> f32 {
         0.7 - self.robber(p) as f32 * 0.1
+    }
+
+    /// What railroad `c` earned in the last year for the price of a share.
+    fn yields(&self, c: usize) -> f32 {
+        let [income, upkeep] = self.players[c].year();
+        (income - upkeep) as f32 / self.companies[c].price.max(1.0)
     }
 
     /// A rival on the market, at the end of its turn (`ai_stock_review`): more than 240 − 40·Robber ticks after the last time, with
@@ -433,7 +477,14 @@ impl Game {
             Some(p)
         } else {
             let last = self.players[p].ai_state.stock_target.filter(|&c| self.rules.trading && !spared(self, c));
-            last.or_else(|| rivals.iter().copied().filter(|&c| !spared(self, c)).min_by_key(|&c| cost_of(self, c)))
+            let one = last.or_else(|| rivals.iter().copied().filter(|&c| !spared(self, c)).min_by_key(|&c| cost_of(self, c)));
+            // ours: where that is another rival, rather the one that earns most for its price
+            if self.clever_for(p) && one.is_some_and(|c| self.players[c].ai) {
+                let ai = rivals.iter().copied().filter(|&c| self.players[c].ai);
+                ai.max_by(|&a, &b| self.yields(a).total_cmp(&self.yields(b)))
+            } else {
+                one
+            }
         };
         let Some(c) = target else { return };
         let cost = cost_of(self, c);
@@ -458,6 +509,48 @@ impl Game {
 mod tests {
     use super::*;
     use crate::world::{World, install_dir};
+
+    #[test]
+    fn all_of_a_railroad_costs_what_its_shares_cost_one_by_one() {
+        let mut co = Company::new(1);
+        co.held[0] = 1;
+        co.free = 5;
+        let whole = co.all_price(0);
+        let mut paid = 0;
+        while co.free > 0 {
+            paid += co.buy_price(0);
+            co.price += co.step();
+            co.free -= 1;
+            co.held[0] += 1;
+        }
+        assert_eq!(whole, paid + co.buyout_price(0));
+        co.held[0] = SHARES;
+        assert_eq!(co.all_price(0), 0);
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_rival_keeps_its_shares_from_one_who_can_buy_it_up() {
+        for (cash, had, brain, more) in
+            [(20_000_000, 2, 0, true), (300_000, 2, 0, false), (300_000, 3, 0, true), (20_000_000, 3, crate::ai::BY_ORIGINAL, false)]
+        {
+            let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+            g.rules.old_ways = 0;
+            g.add_ai(1);
+            let _on = crate::ways::Smart::on();
+            g.players[1].brain = brain;
+            (g.players[0].cash, g.players[1].cash) = (cash, 3_000_000);
+            g.companies[1].held[0] = had;
+            g.companies[1].free = 6 - had;
+            let own = g.companies[1].held[1];
+            for t in 0..40 {
+                g.ticks = t;
+                g.companies[1].cooldown.fill(0);
+                g.ai_guard_tick();
+            }
+            assert_eq!(g.companies[1].held[1] > own, more, "{cash} {had} {brain}");
+        }
+    }
 
     #[test]
     #[ignore = "needs the original game"]
@@ -648,6 +741,7 @@ mod tests {
         g.add_ai(2);
         g.actor = 1;
         g.players[1].cash = 100_000_000;
+        g.players[1].brain = crate::ai::BY_ORIGINAL;
         g.demo("Wilmington", "Dover").unwrap();
         g.buy_train(0, 1, &[0]).unwrap();
         g.actor = 0;
@@ -668,5 +762,34 @@ mod tests {
         g.ai_stock_review(1);
         assert!(g.players[2].out, "AI 1 bought out remembered target 2 despite player 0 having free shares");
         assert_eq!(g.players[1].ai_state.stock_target, None);
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_rival_buys_shares_of_the_rival_that_earns_most_for_its_price() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        for (brain, human, wanted) in [(0, 50.0, 3), (crate::ai::BY_ORIGINAL, 50.0, 2), (0, 5.0, 0)] {
+            let _on = crate::ways::Smart::on();
+            let mut g = Game::new(World::load_us_east(&install).unwrap());
+            g.set_difficulty(3);
+            g.add_ai(3);
+            (g.actor, g.players[1].cash, g.players[1].brain) = (1, 10_000_000, brain);
+            g.demo("Wilmington", "Dover").unwrap();
+            g.buy_train(0, 1, &[0]).unwrap();
+            g.actor = 0;
+            (g.companies[1].held[1], g.companies[1].free) = (SHARES, 0);
+            // the second is the cheaper, the third brings more for its price, and of the player's
+            // railroad it buys as before: when that is the cheapest
+            for (c, price, income) in [(0, human, 900_000), (2, 20.0, 50_000), (3, 30.0, 200_000)] {
+                (g.companies[c].price, g.players[c].month) = (price, [income, 0]);
+            }
+            (g.players[1].ai_state.stock_review, g.ticks) = (0, 1);
+            g.ai_stock_review(1);
+            let got: Vec<usize> = (0..4).filter(|&c| c != 1 && g.companies[c].held[1] > 0).collect();
+            assert_eq!(got, [wanted]);
+        }
     }
 }

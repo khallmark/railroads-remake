@@ -37,6 +37,7 @@ struct Entry {
     folder: String,
     place: PathBuf,
     name: String,
+    thumb: Option<Texture2D>,
     eras: Vec<Era>,
     /// szSubtitle of the scenario.
     subtitle: String,
@@ -51,11 +52,16 @@ impl Entry {
         let files = world::ScenarioFiles::find(install, &folder).ok()?;
         let tree = world::read_xml(&files.xml).ok()?.tree;
         let name = tree.value("szMapName").filter(|n| !n.is_empty()).unwrap_or(&folder).to_string();
+        let thumb = files.thumbnail().and_then(|p| std::fs::read(p).ok()).and_then(|b| smr_game::dds::decode(&b).ok()).map(|img| {
+            let t = Texture2D::from_rgba8(img.width as u16, img.height as u16, &img.pixels);
+            t.set_filter(FilterMode::Linear);
+            t
+        });
         let eras = smr_game::goals::parse_eras(&tree, &[]);
         let text = |k: &str| tree.value(k).map(str::to_string).unwrap_or_default();
         let (subtitle, description) = (text("szSubtitle"), text("szDescription").trim().to_string());
         let currency = world::currency(&tree);
-        Some(Self { folder, place: install.to_path_buf(), name, eras, subtitle, description, currency })
+        Some(Self { folder, place: install.to_path_buf(), name, thumb, eras, subtitle, description, currency })
     }
 }
 
@@ -130,7 +136,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
     let mut routing = opts.last_routing.min(1);
     let mut rivals = opts.last_ai.min(smr_game::players::MAX_RIVALS);
     let mut size = (opts.last_size as usize).min(2);
-    let mut original_sites = opts.last_original_sites;
+    let mut enhanced_sites = opts.last_enhanced_sites;
     let mut random = [opts.last_land, opts.last_cities];
     let mut unlimited = false;
     let mut rules = opts.last_rules.clone().tidy();
@@ -233,9 +239,14 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
         reports::skin(tex, "featuretrain/topwindow.tga", frame_r, [51.0; 4], Fill::Tile, WHITE);
         let map = at(501.0, 16.0, 517.0, 515.0);
         let layout = Layout { seed, land: random[0], cities: random[1], size: size as u8, ..Layout::default() }
-            .with_original_sites(&e.folder, original_sites);
+            .with_enhanced_sites(&e.folder, enhanced_sites);
         let pointer = if down.is_down() { Vec2::NEG_ONE } else { mouse };
-        let ready = preview.draw(&e.place, &e.folder, layout, map, pointer);
+        let ready = if let Some(t) = crate::map_preview::artwork(layout, e.thumb.as_ref()) {
+            draw_texture_ex(t, map.x, map.y, WHITE, DrawTextureParams { dest_size: Some(vec2(map.w, map.h)), ..Default::default() });
+            true
+        } else {
+            preview.draw(&e.place, &e.folder, layout, map, pointer)
+        };
         // the controls bar
         let bar = at(0.0, 550.0, 1034.0, 121.0);
         for (x, w) in [(0.0, 238.0), (238.0, 467.0), (705.0, 329.0)] {
@@ -277,7 +288,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
         } else {
             vec!["Original city placement".to_string(), "Enhanced city placement".to_string()]
         };
-        let selected = usize::from(fixed && enhanced && !original_sites);
+        let selected = usize::from(fixed && enhanced && enhanced_sites);
         // Custom rules show both the rule set and the difficulty in the closed box.
         let level_width = if rules == Default::default() {
             levels.iter().map(|d| ui::said(&d.name, 14., Face::Bold) + 40.).fold(162., f32::max).min(511.0 - column)
@@ -393,7 +404,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
                 Combo::Routing => routing = i,
                 Combo::Ai => rivals = i,
                 Combo::Size => size = i,
-                Combo::Placement => original_sites = i == 0,
+                Combo::Placement => enhanced_sites = i == 1,
             }
             match combos[k].0 {
                 Combo::Start => last = end_for(&e.eras, first, last),
@@ -457,7 +468,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
                 (opts.last_difficulty, opts.last_routing, opts.last_ai) = (difficulty, routing, rivals);
                 (opts.last_land, opts.last_cities) = (random[0], random[1]);
                 opts.last_size = size as u8;
-                opts.last_original_sites = original_sites;
+                opts.last_enhanced_sites = enhanced_sites;
                 opts.save();
                 return Some(Setup {
                     folder: e.folder.clone(),
@@ -609,7 +620,7 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
         crate::screen::fill(opts.full_screen && !crate::monkey::on(), opts.window);
         let mouse = Vec2::from(mouse_position());
         let reel = film.get_or_insert_with(|| {
-            let film = Reel::new(smr_game::files::file(install, "Assets/Cinematics/RR_Menu.bik"), true, &opts);
+            let film = Reel::new(install, "RR_Menu", true, &opts);
             film.begin();
             film
         });

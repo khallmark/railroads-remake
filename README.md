@@ -43,6 +43,9 @@ The downloads are not signed, so Windows and macOS block them the first time. Th
 
 *The blue engine is from the SMRI mod.*
 
+The Mac Steam installation includes the opening films, animated menu and holiday map.
+Choose *A Tycoon's Tale* in Scenario Setup to play the holiday map.
+
 ## Mods
 
 Extended supports mods that add new engines, cars, goods and industries, or replace the models, textures and sounds of the game.
@@ -78,7 +81,6 @@ To create your own mod, see the [**modding guide**](docs/modding.md).
 - No multiplayer
 - No guided tutorial
 - English only
-- No holiday map and no films with the Mac version
 
 ## Copyright
 

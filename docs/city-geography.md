@@ -1,18 +1,24 @@
 # City geography in Extended
 
-In Scenario Setup, hover over a city marker to see its name. Changing the
-map size, placement or randomization rebuilds the preview with the same
-terrain, cities and seed the game will use. A marker shows a city's center.
+**Original city placement** is the default for new games. It keeps the scenario
+coordinates and normal generation of additional towns and industries. A new
+Tutorial always uses Original. Existing saves retain their placement flags.
 
-**Enhanced city placement** is the default. With both randomization boxes off,
-the eight geographic scenarios and the tutorial use fixed sites. The 1.5× map
-adds regional towns. The 2× map keeps those towns and adds the rest of the
-region's list. The seed can still change town size, orientation and industries.
+**Enhanced city placement** is optional. Select it in Scenario Setup or pass
+`--enhanced-city-placement` on the command line. Setup remembers the choice
+when starting a game. The old preference could mean either an explicit choice
+or an automatic default, so existing players must opt in once. The older
+`--original-city-placement` flag still selects Original and takes precedence.
 
-**Original city placement** uses the scenario coordinates and the regular
-extra-town generator. Use `--original-city-placement` to select it on the
-command line. Setup remembers the choice for new games. Randomized maps
-and scenarios without corrections keep their own placement rules.
+With both randomization boxes off, the eight geographic scenarios below offer
+corrected sites and regional towns. The 2× map keeps the 1.5× additions and
+adds the rest of the region's list. The seed can still change town size,
+orientation and industries.
+
+Scenario Setup shows the authored picture for a fixed 1× Original map.
+For larger maps, Enhanced placement, either randomization option or a missing
+picture, the preview uses the same layout and seed as the game. Hover over a
+marker in a generated preview to see the city's localized name.
 
 The original game maps compress distances, simplify rivers and omit some waterways.
 An atlas site is an approximation chosen for that map. The reference points were
@@ -35,12 +41,11 @@ and display names stay intact for scenario goals and localization.
 | France | 18 | 9 | 18 | Seine, Loire, Rhône and Atlantic coast |
 | Germany | 23 | 12 | 23 | Elbe, Rhine, Danube and Alpine approaches |
 | Southeastern Europe | 21 | 11 | 21 | Danube, Black Sea, Bosporus and Aegean |
-| Tutorial | 4 | 2 | 4 | Northeast sites with the tutorial's fixed factory offsets |
 
-The tutorial normally launches at 1×. The larger sizes are available to the loader.
+Older Enhanced Tutorial saves keep their corrected sites and factory offsets.
 Fictional maps keep their generator. Two shoreline sites move slightly inland on
 their original landmasses, Alexia on Island Hopping and Daneker on Fiery Axis.
-The unsupported Santa scenario and blank editor template are outside this list.
+The Santa scenario and blank editor template are outside this list.
 Player maps and randomized games bypass regional placement.
 Saves that predate the audit keep the generator
 they started with, including the earlier Manhattan-only correction when present.

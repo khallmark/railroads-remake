@@ -107,6 +107,21 @@ pub type Placement = Vec<((u8, usize), Vec<Instance>)>;
 /// (0..=3); `keep_out` lists (centre, half-diagonal) of the industries in the country, which
 /// nothing stands beside.
 pub fn place(world: &World, sets: &ClutterSets, density: u32, keep_out: &[([f32; 2], f32)]) -> Placement {
+    place_where(world, sets, density, keep_out, |_, _| true)
+}
+
+/// Thin only the models submitted to the renderer, leaving full-map placement intact.
+pub fn place_visible(world: &World, sets: &ClutterSets, density: u32, keep_out: &[([f32; 2], f32)]) -> Placement {
+    place_where(world, sets, density, keep_out, |centre, seed| Lcg(seed).next() < 32768.0 * world.scenery_visibility(centre).powi(3))
+}
+
+fn place_where(
+    world: &World,
+    sets: &ClutterSets,
+    density: u32,
+    keep_out: &[([f32; 2], f32)],
+    visible: impl Fn([f32; 2], u32) -> bool,
+) -> Placement {
     let step = match density {
         0 => return Vec::new(),
         1 => 4,
@@ -138,8 +153,7 @@ pub fn place(world: &World, sets: &ClutterSets, density: u32, keep_out: &[([f32;
                 continue;
             }
             let seed = table[row & 255].wrapping_mul(0x285B).wrapping_add(table[col & 255].wrapping_mul(0x24F7));
-            // Thin distant models deterministically as the terrain fades away.
-            if Lcg(seed).next() >= 32768.0 * world.scenery_visibility(centre).powi(3) {
+            if !visible(centre, seed) {
                 continue;
             }
             if let Some(tree) = tree {
@@ -204,6 +218,21 @@ fn instance(world: &World, m: &ClutterModel, col: usize, row: usize, seed: u32) 
 mod tests {
     use super::*;
     use crate::world::install_dir;
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn haze_leaves_playable_scenery_intact() {
+        let install = install_dir();
+        let w = World::load_us_east(&install).unwrap();
+        let sets = ClutterSets::load(&install).unwrap();
+        let full = place(&w, &sets, 3, &[]);
+        let drawn = place_visible(&w, &sets, 3, &[]);
+        let count = |groups: &Placement, half: f32| {
+            groups.iter().flat_map(|(_, v)| v).filter(|i| i.rows[0][3].abs().max(i.rows[1][3].abs()) <= half).count()
+        };
+        assert_eq!(count(&full, w.map_half()), count(&drawn, w.map_half()));
+        assert!(count(&drawn, f32::INFINITY) < count(&full, f32::INFINITY));
+    }
 
     #[test]
     #[ignore = "needs the original game"]

@@ -108,10 +108,10 @@ pub fn block(install: &Path, scenario_cities: Option<&Path>) -> f32 {
 }
 
 impl CityModels {
-    /// Global RRT_Cities.xml, restricted to the models the scenario lists.
+    /// Load the selected city models, including landmarks defined only in the scenario.
     pub fn load(install: &Path, scenario_cities: &Path) -> Result<Self> {
-        let common = crate::lists::tree(install, "RRT_Cities.xml")?;
         let scenario = read_xml(scenario_cities)?.tree;
+        let common = crate::lists::with_scenario(install, "RRT_Cities.xml", Some(&scenario))?;
         let spacing = block_in([&scenario, &common]) * CITY_SCALE;
         let mut wanted: Vec<String> = scenario
             .child("RRTModels")

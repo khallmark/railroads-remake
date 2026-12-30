@@ -505,6 +505,7 @@ impl Game {
         }
         self.ai_prices_tick();
         self.ai_auction_tick();
+        self.ai_guard_tick();
         if self.rules.pace > 0.0
             && let Some(p) = self.ai_gate()
         {
@@ -2341,6 +2342,7 @@ impl Game {
         if !self.rules.bidding || self.rules.pace == 0.0 {
             return;
         }
+        let mut busy = false;
         for p in 1..self.players.len() {
             if !self.players[p].ai || self.players[p].out || !self.trains.iter().any(|t| t.owner == p) {
                 continue;
@@ -2350,19 +2352,23 @@ impl Game {
                 continue;
             };
             let leader = a.led.then_some(a.leader);
+            // (ours: one of them a tick works out a patent, which takes a while)
+            if self.players[p].ai_state.bidding.is_none() && a.patent.is_some() && self.clever_for(p) && std::mem::replace(&mut busy, true)
+            {
+                continue;
+            }
             let mut b = match self.players[p].ai_state.bidding.take() {
                 Some(b) if b.leader != leader => Bidding { delay: self.bid_delay(p, a.ticks), leader, ..b },
                 Some(b) => b,
                 None => {
                     let draw = |g: &mut Self, n: u32| g.drawing(Draws::Rival(p), |g| g.rand_int(n)) as i64;
                     let value = match a.patent {
-                        Some(_) => (draw(self, 19) + 6) * 10_000,
-                        // ours: what it is worth, and what it brings in the next three to five years
-                        None if self.clever_for(p) => {
-                            let pr = &self.producers[self.world.cities.len() + a.industry];
-                            let yearly = pr.yearly(self.calendar.month) as i64;
-                            self.industry_value(a.industry) + yearly * (draw(self, 2) + 3)
+                        // ours: what it brings, give or take a tenth
+                        _ if self.clever_for(p) => {
+                            let near = 0.9 + 0.02 * draw(self, 11) as f32;
+                            (self.auction_worth(p, &a) * near) as i64 / 10_000 * 10_000
                         }
+                        Some(_) => (draw(self, 19) + 6) * 10_000,
                         None => (draw(self, 25) + 10) * 10_000,
                     };
                     // (a bid that is there already is news to it at its next turn)
@@ -2370,7 +2376,9 @@ impl Game {
                 }
             };
             let cash = self.players[p].cash;
-            let cap = b.value.min(if cash >= 150_000 { cash / 2 } else { 0 });
+            // (ours: more of it for works its own trains call at)
+            let part = if a.patent.is_none() && self.clever_for(p) && self.calls_at_industry(p, a.industry) { 0.7 } else { 0.5 };
+            let cap = b.value.min(if cash >= 150_000 { (cash as f32 * part) as i64 } else { 0 });
             let ready = leader != Some(p) && a.bid < b.value && b.delay < self.ticks.saturating_sub(a.since);
             let step = match leader {
                 None => (a.bid <= cap).then_some(10_000),
@@ -2390,39 +2398,52 @@ impl Game {
     /// With no auction running a rich rival starts one now and then (of 1.1), in the
     /// first 90, 70, 60 or 50 years: for the industry without an owner that has grown most, in a
     /// city with anybody's station. It asks the price of it like the player. Ours: for the one that
-    /// brings its owner most for its price.
+    /// brings its owner most for its price, as soon as there is the money for it, and more often.
     fn ai_offer_industry(&mut self, p: usize) {
-        let (cash, months, years) = match self.difficulty {
-            1 => (1_000_000, 360, 90),
-            2 => (1_000_000, 60, 70),
-            3 => (800_000, 24, 60),
-            4 => (400_000, 6, 50),
+        let early = self.clever_for(p);
+        if early && !(self.ticks + p as u64).is_multiple_of(8) {
+            return;
+        }
+        let (cash, months, years) = match (self.difficulty, early) {
+            (1, true) => (0, 120, u32::MAX),
+            (2, true) => (0, 24, u32::MAX),
+            (3, true) => (0, 12, u32::MAX),
+            (4 | 5, true) => (0, 6, u32::MAX),
+            (1, _) => (1_000_000, 360, 90),
+            (2, _) => (1_000_000, 60, 70),
+            (3, _) => (800_000, 24, 60),
+            (4, _) => (400_000, 6, 50),
             _ => return,
         };
         let since = self.calendar.year.saturating_sub(self.calendar.start);
         let now = self.calendar.month + 12 * since;
+        let has = self.players[p].cash - 75_000;
         let pl = &mut self.players[p];
         if since >= years || now < pl.ai_state.auctioned + months || pl.cash <= cash {
             return;
         }
-        pl.ai_state.auctioned = now;
+        if !early {
+            pl.ai_state.auctioned = now;
+        }
         let n = self.world.cities.len();
         let served: Vec<usize> = (0..self.net.stations.len()).filter_map(|s| self.station_city(s)).collect();
         let mut best: Option<(f32, usize)> = None;
         for i in 0..self.world.industries.len() {
             let pr = &self.producers[n + i];
             let there = self.world.industries[i].city.is_some_and(|c| served.contains(&c));
-            let good = if self.clever_for(p) {
+            let good = if early {
                 let back = pr.yearly(self.calendar.month) as f32 / self.industry_value(i).max(10_000) as f32;
                 if back > 0.1 { back } else { 0.0 }
             } else {
                 pr.growth
             };
-            if pr.in_city && pr.holder.is_none() && there && good > best.map_or(0.0, |b| b.0) {
+            let paid = !early || self.industry_value(i) <= has;
+            if pr.in_city && pr.holder.is_none() && there && good > best.map_or(0.0, |b| b.0) && paid {
                 best = Some((good, i));
             }
         }
         if let Some((_, i)) = best {
+            self.players[p].ai_state.auctioned = now;
             let actor = std::mem::replace(&mut self.actor, p);
             let _ = self.start_auction(i);
             self.actor = actor;
@@ -2521,6 +2542,39 @@ mod tests {
         g.auction_queue.clear();
         g.ai_offer_industry(1);
         assert!(g.auction_queue.is_empty(), "not again for five years");
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_rival_puts_up_works_that_pay_as_soon_as_it_has_the_money() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(1);
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        g.actor = 0;
+        g.set_difficulty(2);
+        g.rules.old_ways = 0;
+        let _on = crate::ways::Smart::on();
+        let n = g.world.cities.len();
+        let at = g.station_city(0).unwrap();
+        let i = (0..g.world.industries.len()).find(|&i| g.world.industries[i].city == Some(at) && g.producers[n + i].in_city).unwrap();
+        g.calendar.year = g.calendar.start + 3;
+        let value = g.industry_value(i);
+        let mut asks = |cash: i64, yearly: i64, brain: u32| {
+            g.auction_queue.clear();
+            (g.players[1].cash, g.players[1].brain, g.players[1].ai_state.auctioned) = (cash, brain, 0);
+            g.producers[n + i].share = [yearly, 0, 0];
+            (0..8).for_each(|t| {
+                g.ticks = t;
+                g.ai_offer_industry(1);
+            });
+            g.auction_queue.iter().map(|a| a.industry).collect::<Vec<_>>()
+        };
+        assert_eq!(asks(value + 80_000, value / 5, 0), [i]);
+        assert!(asks(value + 80_000, value / 50, 0).is_empty(), "it brings too little");
+        assert!(asks(value + 20_000, value / 5, 0).is_empty(), "nothing would be left");
+        assert!(asks(value + 80_000, value / 5, super::BY_ORIGINAL).is_empty(), "the original's waits for a million");
     }
 
     /// A rival knows a run by its length when it first looked at it, wherever the two

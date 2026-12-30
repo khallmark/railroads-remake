@@ -253,7 +253,7 @@ pub struct World {
     /// Year of the oldest engine of the game, whatever the map: prices and
     /// production count their years from it.
     pub first_year: u32,
-    /// Scenario goods (RRT_Goods.xml): Passengers 0, Mail 1, then freight.
+    /// Scenario goods in RRT_Goods.xml order.
     pub goods: Vec<Good>,
     /// Scenario car types, one per good they carry.
     pub car_types: Vec<CarType>,
@@ -328,24 +328,31 @@ pub struct Pictures {
     pub large: String,
     pub small: String,
     pub tiny: String,
-    /// Its car from the side, full (`BitmapCar`) and empty (`BitmapCarEmpty`): the sheet and the
-    /// place in it, 32×16.
-    pub cars: [(String, [f32; 2]); 2],
+    /// Its car from the side, full (`BitmapCar`) and empty (`BitmapCarEmpty`): the sheet, and the
+    /// place in it with its size.
+    pub cars: [(String, [f32; 4]); 2],
 }
 
 impl Pictures {
     fn parse(good: &smr_data::XmlElement) -> Self {
         let bare = |s: Option<&str>| s.unwrap_or("").rsplit(['/', '\\']).next().unwrap_or("").to_string();
         let of = |tag: &str| bare(good.child(tag).and_then(|b| b.value("szFile")));
-        let place =
-            |tag: &str| ["uiX", "uiY"].map(|k| good.child(tag).and_then(|b| b.value(k)).and_then(|v| v.trim().parse().ok()).unwrap_or(0.0));
-        Self {
-            text: bare(good.value("szGTMLIcon")),
-            large: of("BitmapLarge"),
-            small: of("BitmapSmall"),
-            tiny: of("BitmapTiny"),
-            cars: ["BitmapCar", "BitmapCarEmpty"].map(|t| (of(t), place(t))),
-        }
+        // what is not said of the empty car is as with the full one
+        let mut place = [0.0, 0.0, 32.0, 16.0];
+        let cars = ["BitmapCar", "BitmapCarEmpty"].map(|tag| {
+            for (v, k) in place.iter_mut().zip(["uiX", "uiY", "uiWidth", "uiHeight"]) {
+                *v = good.child(tag).and_then(|b| b.value(k)).and_then(|s| s.trim().parse().ok()).unwrap_or(*v);
+            }
+            (of(tag), place)
+        });
+        Self { text: bare(good.value("szGTMLIcon")), large: of("BitmapLarge"), small: of("BitmapSmall"), tiny: of("BitmapTiny"), cars }
+    }
+}
+
+impl Good {
+    /// The passenger car carries Elves on the holiday map.
+    pub fn is_passenger(&self) -> bool {
+        self.class == 1
     }
 }
 
@@ -368,8 +375,8 @@ fn run_length(n: &smr_data::XmlElement) -> f32 {
 }
 
 fn load_car_types(install: &Path, scenario: &Path, goods: &[Good]) -> Result<Vec<CarType>> {
-    let common = tree(install, "RRT_TrainCars.xml")?;
     let theirs = if scenario.exists() { Some(read_xml(scenario)?) } else { None };
+    let common = crate::lists::with_scenario(install, "RRT_TrainCars.xml", theirs.as_ref().map(|s| &s.tree))?;
     let mut wanted = Vec::new();
     if let Some(s) = &theirs {
         s.tree.descendants("TrainCar", &mut wanted);
@@ -441,7 +448,8 @@ fn load_ages(install: &Path, scenario: Option<&Path>) -> Vec<Age> {
     years.tree.named("Era").filter_map(age).collect()
 }
 
-/// Scenario goods: Passengers and Mail (some players' maps do without one of them) and those of the
+/// Scenario goods: Passengers and Mail (some players' maps do without one of them, and the holiday
+/// map has Elves in the passenger car) and those of the
 /// scenario's list, all of the common list without one, in the order of RRT_Goods.xml
 /// (the scenario's file only picks).
 fn load_goods(install: &Path, scenario_goods: Option<&Path>) -> Result<Vec<Good>> {
@@ -581,7 +589,7 @@ impl World {
         let water = channel(4, 0);
         let heights = smr_map::filter_heights_single(grid, grid, &source, &blend, VERTICAL_SCALE)?;
 
-        let names = Names::load(install, files.names.as_deref());
+        let names = Names::load(install, Some(&files));
         let cities_file = files.cities.as_ref().ok_or_else(|| anyhow::anyhow!("{folder}: no cities"))?;
         let cities_xml = read_xml(cities_file)?;
         let city_types = crate::cities::types(install, cities_file)?;
@@ -628,7 +636,7 @@ impl World {
                 first_level: level,
                 pos,
                 landmark: node.value("szLandmark").filter(|s| !s.is_empty()).map(str::to_string),
-                start: node.value("bIsStartLocation").is_some_and(|v| v.trim() == "true" || v.trim() == "1"),
+                start: node.value("bIsStartLocation").is_some_and(|v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1"),
                 // the original's rotation matrix turns clockwise
                 turn: -node.number::<f32>("Rotation").ok().flatten().unwrap_or(0.0).to_radians(),
                 songs: node
@@ -1110,13 +1118,16 @@ fn closed(raw: &[u8]) -> Option<Vec<u8>> {
 pub struct Names(std::collections::HashMap<String, String>);
 
 impl Names {
-    /// The game's own, those of the mods over them, and those of a player's map (`theirs`).
-    pub fn load(install: &Path, theirs: Option<&Path>) -> Self {
+    /// The game's own, those beside its scenario (the holiday map has some), those of the mods over
+    /// them, and those of a player's map.
+    pub fn load(install: &Path, scenario: Option<&ScenarioFiles>) -> Self {
         const COMMON: &str = "Names_ENU.xml";
         let mut all = Self::default();
         // (installers of mods leave a list with their names among the other lists)
         let common = ["Localization", "XML"].map(|dir| file(install, &format!("Assets/{dir}/{COMMON}")));
-        let lists = common.into_iter().chain(crate::files::lists(install, COMMON)).chain(theirs.map(Path::to_path_buf));
+        let beside = scenario.filter(|_| crate::files::map(install).is_none()).map(|s| scenario_folder(install, &s.folder).join(COMMON));
+        let theirs = scenario.and_then(|s| s.names.clone());
+        let lists = common.into_iter().chain(beside).chain(crate::files::lists(install, COMMON)).chain(theirs);
         lists.filter_map(|p| read_xml(&p).ok()).for_each(|x| all.add(&x.tree));
         all
     }
@@ -1170,7 +1181,7 @@ mod tests {
             return;
         }
         let all = scenarios(&install);
-        assert_eq!(all.len(), 16, "{all:?}");
+        assert_eq!(all.iter().filter(|s| s.0 != "Santa").count(), 16, "{all:?}");
         for (folder, name) in &all {
             let w = World::load_scenario(&install, folder).unwrap_or_else(|e| panic!("{folder}: {e:#}"));
             let g = crate::game::Game::new(w);
@@ -1186,6 +1197,41 @@ mod tests {
             );
             assert!(!g.world.cities.is_empty() && !g.world.engines.is_empty() && !g.world.goods.is_empty(), "{folder}");
         }
+    }
+
+    #[test]
+    #[ignore = "needs the Mac game"]
+    fn holiday_scenario_uses_its_own_lists() {
+        let install = install_dir();
+        if !crate::locate::mac_version(&install) {
+            return;
+        }
+        assert!(scenarios(&install).iter().any(|(id, name)| id == "Santa" && name == "A Tycoon's Tale"));
+        let w = World::load_scenario(&install, "Santa").unwrap();
+        let workshop = w.cities.iter().position(|c| c.name == "Santa's Workshop").unwrap();
+        assert_eq!(w.cities[workshop].level, 3);
+        let producers = crate::producers::producers(&w);
+        for name in ["Wooden Horses", "Dolls"] {
+            let good = w.goods.iter().position(|g| g.name == name).unwrap();
+            assert!(producers[workshop].accepts(good), "{name}");
+        }
+        assert_eq!(w.cities.iter().filter(|c| c.start).count(), 7);
+        assert!(!w.cities[workshop].start);
+        assert!(w.goods.iter().any(|g| g.name == "Toy Soldiers"));
+        assert!(w.goods.iter().any(|g| g.name == "Elves" && g.is_passenger()));
+        assert!(w.goods.iter().any(|g| g.name == "Mail" && !g.is_passenger()));
+        let cars = |name: &str| &w.goods.iter().find(|g| g.name == name).unwrap().pictures.cars;
+        for i in 0..2 {
+            assert_eq!(cars("Cookies")[i].1, cars("Coal")[i].1);
+            assert_ne!(cars("Cookies")[i].0, cars("Coal")[i].0);
+        }
+        assert!(w.industry_types.iter().any(|i| i.kfm.eq_ignore_ascii_case("CookieFactory.kfm")));
+        assert!(w.engines[..w.own_engines].iter().any(|e| e.title.contains("Holiday Special")));
+        assert!(w.events.iter().any(|e| e.title == "ELF_WOOD_INCREASE" && !e.effects.is_empty()));
+        assert!((0..w.goods.len()).all(|i| w.car_types.iter().any(|c| c.good == i)));
+        let cities = ScenarioFiles::find(&install, "Santa").unwrap().cities.unwrap();
+        let models = crate::cities::CityModels::load(&install, &cities).unwrap();
+        assert!(models.models.iter().any(|m| m.nif.eq_ignore_ascii_case("SantaTree.nif")));
     }
 
     #[test]
@@ -1253,6 +1299,8 @@ mod tests {
         }
         for folder in ["France", "UK", "Germany", "US_East"] {
             let w = World::load_scenario(&install, folder).unwrap();
+            assert!(w.goods.iter().any(|g| g.name == "Passengers" && g.is_passenger()));
+            assert!(w.goods.iter().any(|g| g.name == "Mail" && !g.is_passenger()));
             for (n, class) in [("Mail", 0), ("Passengers", 1), ("Food", 2), ("Wool", 2), ("Grain", 3), ("Nitrates", 3), ("Coal", 4)] {
                 assert!(w.goods.iter().find(|g| g.name == n).is_none_or(|g| g.class == class), "{folder}: {n}");
             }
@@ -1592,7 +1640,7 @@ impl ScenarioFiles {
 
 /// The Mac version has its folders in small letters; saved games and the menu know them like this.
 fn as_known(folder: String) -> String {
-    const KNOWN: [&str; 8] = ["France", "Germany", "Tutorial", "UK", "US_East", "US_Midwest", "US_Northwest", "US_Southwest"];
+    const KNOWN: [&str; 9] = ["France", "Germany", "Santa", "Tutorial", "UK", "US_East", "US_Midwest", "US_Northwest", "US_Southwest"];
     let several = (1..=8).map(|n| format!("Multiplayer_{n:02}"));
     KNOWN.iter().map(|k| k.to_string()).chain(several).find(|k| k.eq_ignore_ascii_case(&folder)).unwrap_or(folder)
 }
@@ -1605,8 +1653,6 @@ pub fn scenarios(install: &Path) -> Vec<(String, String)> {
         .list()
         .into_iter()
         .filter_map(|p| Some(p.file_name()?.to_str()?.to_string()))
-        // the holiday map, which only the Mac version brings, is not supported yet
-        .filter(|f| !f.eq_ignore_ascii_case("Santa"))
         .filter_map(|f| {
             let name = read_xml(&scenario_file(install, &f).ok()?).ok()?.tree.value("szMapName")?.to_string();
             Some((as_known(f), name))

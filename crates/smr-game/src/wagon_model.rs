@@ -69,6 +69,13 @@ fn panes(kind: Kind, half: f32) -> Vec<Pane> {
     panes
 }
 
+/// Vents on the roof stand this far apart, one in the middle and `vents` on each side of it.
+const VENTS: f32 = 38.;
+
+fn vents(half: f32) -> f32 {
+    ((half - 15.) / VENTS).floor()
+}
+
 fn uv(x: f32, y: f32) -> [f32; 2] {
     [x / WIDTH as f32, y / HEIGHT as f32]
 }
@@ -183,9 +190,9 @@ impl Mesh {
     }
 
     fn vents(&mut self, half: f32) {
-        let last = ((half - 15.) / 38.).floor() as i32;
+        let last = vents(half) as i32;
         for i in -last..=last {
-            let x = i as f32 * 38.;
+            let x = i as f32 * VENTS;
             self.block(vec3(x, 0., 47.5), vec3(16., 11., 1.4), TRIM);
             self.block(vec3(x, 0., 48.7), vec3(13., 8., 1.), IRON);
             if i.abs() == last {
@@ -299,7 +306,7 @@ fn paint_side(kind: Kind, half: f32, panes: &[Pane], x: f32, z: f32) -> (Rgb, bo
     (base, false)
 }
 
-fn paint_roof(x: f32, y: f32) -> Rgb {
+fn paint_roof(half: f32, x: f32, y: f32) -> Rgb {
     let y = y.abs();
     let seam = (x + 9.5).rem_euclid(19.);
     let joint = if seam < 0.55 {
@@ -316,7 +323,8 @@ fn paint_roof(x: f32, y: f32) -> Rgb {
     if (y - 5.5).abs() < 0.5 || (y - 15.5).abs() < 0.5 {
         shade -= 34.;
     }
-    let vent = (x + 19.).rem_euclid(38.) - 19.;
+    // soot around each vent
+    let vent = x - (x / VENTS).round().clamp(-vents(half), vents(half)) * VENTS;
     shade -= 37. * (1. - (vent / 13.).powi(2) - (y / 8.).powi(2)).max(0.);
     tone([153, 162, 168], shade)
 }
@@ -358,7 +366,7 @@ fn paint(kind: Kind, half: f32, panes: &[Pane]) -> (Vec<u8>, Vec<u8>) {
                 stripe = marked;
                 rgb
             } else if row < 280 {
-                paint_roof(x, (v - 216.) / 3.)
+                paint_roof(half, x, (v - 216.) / 3.)
             } else if col < 160 {
                 paint_end((u - 80.) / 3., (448. - v) / 3.)
             } else if u < RUBBER + 20. {
@@ -399,4 +407,19 @@ pub fn build(kind: Kind, length: f32) -> Wagon {
     windows.end_glass(half);
     let (colour, mask) = paint(kind, half, &panes);
     Wagon { body, windows, colour, mask }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soot_is_only_around_the_vents_that_are_there() {
+        let (short, long) = (45., 65.);
+        assert_eq!((vents(short), vents(long)), (0., 1.));
+        let light = |half, x| i32::from(paint_roof(half, x, 3.)[0]);
+        assert!(light(short, 38.) > light(short, 0.) + 20, "no vent near the end of a short car");
+        assert!(light(long, 38.) < light(short, 38.) - 20, "one there on a long car");
+        assert_eq!(light(short, 0.), light(long, 0.));
+    }
 }

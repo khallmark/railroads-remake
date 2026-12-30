@@ -3,7 +3,7 @@
 set -u
 bad=0
 
-files=$(git ls-files | grep -iE '\.(exe|dll|pdb|dmp|nif|kfm|kf|tga|dds|bik|fpk|wav|mp3|ogg|ttf|otf|fon|zip|7z|rar|SMRailroadsSavedGame|SMRailroadsMap)$')
+files=$(git ls-files | grep -iE '\.(exe|dll|pdb|dmp|nif|kfm|kf|tga|dds|bik|webm|fpk|wav|mp3|ogg|ttf|otf|fon|zip|7z|rar|SMRailroadsSavedGame|SMRailroadsMap)$')
 [ -z "$files" ] || { echo "Files that do not belong here:"; echo "$files"; bad=1; }
 
 large=$(git ls-files -z | xargs -0 -r du -k 2>/dev/null | awk '$1 > 600 { print }')

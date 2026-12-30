@@ -469,6 +469,66 @@ impl Trade {
     }
 }
 
+/// What a dollar a year is worth now for so many years, when money has to bring `RETURN`.
+fn years_worth(years: f32) -> f32 {
+    (1.0 - (1.0 + RETURN).powf(-years)) / RETURN
+}
+
+impl Game {
+    /// Whether a train of railroad `p` calls where industry `i` stands.
+    pub(crate) fn calls_at_industry(&self, p: usize, i: usize) -> bool {
+        let at = self.world.industries[i].city.unwrap_or(self.world.cities.len() + i);
+        self.trains.iter().any(|t| t.owner == p && t.stops.iter().any(|&s| self.place_of(s) == at))
+    }
+
+    /// The most rival `p` should give in auction `a`: what the thing brings it over the years, less
+    /// the more others bid, for the winner is mostly the one that thought too well of it.
+    pub(crate) fn auction_worth(&mut self, p: usize, a: &crate::game::Auction) -> f32 {
+        let end = self.goals.end_year;
+        let left = if end > self.calendar.year { (end - self.calendar.year) as f32 } else { f32::MAX };
+        let (own, doubt) = match a.patent {
+            Some(k) => (self.patent_gain(p, k) * years_worth(left.min(crate::events::PATENT_MONTHS as f32 / 12.0)), 0.1),
+            None => {
+                let yearly = self.producers[self.world.cities.len() + a.industry].yearly(self.calendar.month) as f32;
+                (self.industry_value(a.industry) as f32 + yearly * years_worth(left.min(10.0)), 0.25)
+            }
+        };
+        let bidders = (0..self.players.len())
+            .filter(|&q| !self.players[q].out && (!self.players[q].ai || self.trains.iter().any(|t| t.owner == q)))
+            .count()
+            .max(1) as f32;
+        own * (1.0 - doubt * (bidders - 1.0) / (bidders + 1.0))
+    }
+
+    /// What patent `k` would bring rival `p` in a year: by the forecast for its trains with it and
+    /// without, and by what it lays in a year.
+    fn patent_gain(&mut self, p: usize, k: usize) -> f32 {
+        use crate::events::{BRIDGE_COST, Held, TRACK_COST, TUNNEL_COST};
+        let patent = &self.world.patents[k];
+        if [TRACK_COST, BRIDGE_COST, TUNNEL_COST].contains(&patent.kind) {
+            let kind = patent.kind;
+            let raw = |x: &crate::network::Piece| -> f32 {
+                let of = |k| x.spans.iter().filter(|s| s.kind == k).map(|s| s.cost as f32).sum::<f32>();
+                match kind {
+                    TRACK_COST => x.curve.length * 30.0,
+                    BRIDGE_COST => of(crate::structures::Kind::Bridge),
+                    _ => of(crate::structures::Kind::Tunnel),
+                }
+            };
+            let laid: f32 = self.net.pieces.iter().filter(|x| x.owner == p).map(raw).sum();
+            return laid / (self.ticks as f32 / YEAR).max(3.0) * (1.0 - patent.modifier).max(0.0);
+        }
+        let earns =
+            |g: &Self| -> f32 { g.trade(p, None).runners.iter().map(|r| r.outlook.income + r.outlook.beside - r.outlook.upkeep).sum() };
+        let without = earns(self);
+        self.events.held.push(Held { patent: k, owner: p, left: 1 });
+        let with = earns(self);
+        self.events.held.pop();
+        // (it goes on growing while it has the patent)
+        1.5 * (with - without).max(0.0)
+    }
+}
+
 impl Game {
     /// What railroad `p` goes by for its forecasts, as if train `without` were not there.
     pub(crate) fn trade(&self, p: usize, without: Option<usize>) -> Trade {
@@ -522,6 +582,18 @@ impl Game {
         let months = (2 * YEAR as u32 / self.calendar.turns).clamp(1, 59);
         let (took, _) = self.trains[i].stats.last_months(self.calendar.slot(), months as usize);
         took as f32 / (months * self.calendar.turns) as f32 * YEAR
+    }
+
+    /// What train `i` took in the last year, when that is less than a quarter of what it did before:
+    /// it is stuck, or there is nothing left to carry.
+    fn sank(&self, i: usize) -> Option<f32> {
+        if self.settled(i) < TRIAL {
+            return None;
+        }
+        let year = (YEAR as usize / self.calendar.turns as usize).clamp(1, 20);
+        let took = |months: usize| self.trains[i].stats.last_months(self.calendar.slot(), months).0;
+        let (last, before) = (took(year), (took(3 * year) - took(year)) / 2);
+        (before > 10_000 && 4 * last < before).then_some(last as f32)
     }
 
     /// What the places make and take, and who calls there.
@@ -978,6 +1050,12 @@ impl Taste {
             && self.earns.is_none_or(|e| self.wait(price) > PATIENCE && (self.cash >= 0.0 || e < 5_000.0 && self.cash > -1_000_000.0))
     }
 
+    /// The same for a plan: a player can owe for trains alone, so a rival owes for track and
+    /// stations only while it has nothing that earns.
+    fn owes_for(&self, x: &Plan) -> bool {
+        (matches!(x.step, Step::Train(..)) || self.earns.is_none_or(|e| e < 5_000.0)) && self.borrows(x.price)
+    }
+
     /// What it would spend of its own on something of this price, before it has a train; the rest
     /// it borrows.
     fn own(&self, price: f32) -> f32 {
@@ -1256,7 +1334,7 @@ impl Game {
             plans.extend(self.best_two_lines(p, t, &mine, &engines, taste));
         }
         let plan = plans.into_iter().max_by(|a, b| taste.likes(a).total_cmp(&taste.likes(b)));
-        Choice { borrows: plan.as_ref().is_some_and(|x| taste.borrows(x.price)), plan, found, scan }
+        Choice { borrows: plan.as_ref().is_some_and(|x| taste.owes_for(x)), plan, found, scan }
     }
 
     /// Where no line pays by itself, as from a village, which has nothing to trade: the first of two,
@@ -1543,7 +1621,11 @@ impl Game {
         }
         s.fleet_after = self.ticks + ((2 * YEAR as u64 / trains.len() as u64).clamp(4, 48) as f32 / self.rules.pace.max(0.1)) as u64;
         s.fleet = (s.fleet + 1) % trains.len();
-        let i = trains[s.fleet];
+        let next = trains[s.fleet];
+        // every other time one that has nothing to do any more goes first
+        let first = self.ticks / 64 % 2 == 0;
+        let sunk = trains.iter().filter(|_| first).find_map(|&i| self.sank(i).map(|took| (i, took)));
+        let i = sunk.map_or(next, |x| x.0);
         if self.settled(i) < TRIAL {
             return;
         }
@@ -1561,7 +1643,8 @@ impl Game {
         let spent = WEAR * t.buy * old.cost as f32;
         // its own round, however full the track is, and what it really took there counts as much as
         // what it should
-        let (n, took) = (round.len(), self.took(i));
+        // (of the last year alone, once that is next to nothing)
+        let (n, took) = (round.len(), sunk.map_or_else(|| self.took(i), |x| x.1));
         let stops = self.halts(&tr.stops, Some(&t.lines));
         let legs = self.legs_there(&t, &tr.stops);
         let mut off = 0.0;
@@ -1582,7 +1665,7 @@ impl Game {
             let to: Vec<usize> = o.round.iter().map(|&k| mine[k]).collect();
             (o.gain + spent - aged - RETURN * self.transfer_cost(i, &to) as f32, to)
         });
-        let more = 0.1 * keep.abs() + 5_000.0;
+        let more = 0.03 * keep.abs() + 2_000.0;
         let best = change.as_ref().map_or(f32::NEG_INFINITY, |c| c.0).max(other.as_ref().map_or(f32::NEG_INFINITY, |c| c.0));
         if best.max(keep) < RETURN * 0.5 * back && trains.len() > 1 {
             let _ = self.sell_train(i);
@@ -1796,6 +1879,54 @@ mod tests {
         assert!(price[0] > price[1] && price[1] > price[2], "{price:?}");
         let g = &g.world.goods[good];
         assert!(price[2] >= t.price[good] * g.min_price / g.max_price * 0.9, "{price:?}");
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_train_that_stopped_earning_is_seen_to_first() {
+        let Some((_on, mut g)) = rival() else { return };
+        let o = offer(&g).unwrap();
+        (0..3).for_each(|_| g.ai_buy(1, o.engine, &o.round).unwrap());
+        let year = (YEAR / g.calendar.turns as f32) as usize;
+        let slot = g.calendar.slot();
+        for t in &mut g.trains {
+            t.counter = 6 * YEAR as u32;
+            t.stats.revenue = [5_000; 60].to_vec().try_into().unwrap();
+        }
+        assert!((0..3).all(|i| g.sank(i).is_none()));
+        (1..=year).for_each(|k| g.trains[2].stats.revenue[(slot + 60 - k) % 60] = 100);
+        assert_eq!(g.sank(2), Some(100.0 * year as f32));
+        // the turn is another's, and yet that one is sold or sent elsewhere
+        (g.players[1].ai_state.fleet, g.players[1].ai_state.fleet_after, g.ticks) = (0, 0, 128);
+        let (id, stops) = (g.trains[2].id, g.trains[2].stops.clone());
+        g.ai_fleet_well(1);
+        assert!(g.trains.iter().find(|t| t.id == id).is_none_or(|t| t.stops != stops || t.reviewed > 0));
+        // a new round has its time to show what it is worth
+        g.trains[0].reviewed = g.calendar.months(g.trains[0].counter);
+        (1..=year).for_each(|k| g.trains[0].stats.revenue[(slot + 60 - k) % 60] = 100);
+        assert!(g.sank(0).is_none());
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_patent_is_worth_what_it_brings() {
+        let Some((_on, mut g)) = rival() else { return };
+        let kind = |g: &Game, kind: u8| g.world.patents.iter().position(|x| x.kind == kind).unwrap();
+        let ask =
+            |k: usize| crate::game::Auction { industry: 0, bid: 50_000, leader: 0, ticks: 120, patent: Some(k), led: false, since: 0 };
+        let keep = kind(&g, crate::events::MAINTENANCE);
+        assert_eq!(g.auction_worth(1, &ask(keep)), 0.0, "nothing without a train");
+        let o = offer(&g).unwrap();
+        g.ai_buy(1, o.engine, &o.round).unwrap();
+        let one = g.auction_worth(1, &ask(keep));
+        g.ai_buy(1, o.engine, &o.round).unwrap();
+        let two = g.auction_worth(1, &ask(keep));
+        assert!(one > 0.0 && two > 1.5 * one, "{one} {two}");
+        assert!(g.events.held.is_empty());
+        let track = kind(&g, crate::events::TRACK_COST);
+        assert!(g.auction_worth(1, &ask(track)) > 0.0);
+        g.goals.end_year = g.calendar.year + 2;
+        assert!(g.auction_worth(1, &ask(keep)) < 0.4 * two, "for two years only");
     }
 
     #[test]
@@ -2036,6 +2167,10 @@ mod tests {
         assert!(!of(-1_100_000.0, Some(-5_000.0)).borrows(400_000.0));
         // nor has one without any
         assert!(of(100_000.0, None).borrows(400_000.0) && !of(500_000.0, None).borrows(400_000.0));
+        // track waits for the money once something earns, a train does not
+        let owes = |earns, step| of(100_000.0, earns).owes_for(&Plan { step, gain: 1.0, price: 400_000.0 });
+        assert!(!owes(Some(30_000.0), Step::Upgrade(0)) && owes(Some(30_000.0), Step::Train(vec![0, 1], 0)));
+        assert!(owes(Some(1_000.0), Step::Upgrade(0)) && owes(None, Step::Upgrade(0)));
     }
 
     #[test]
@@ -2128,9 +2263,11 @@ mod tests {
             g.rng = seed * 7_919;
             g.players[1].ai_state.bidding = None;
             g.ai_tick();
-            bids.insert((g.players[1].ai_state.bidding.as_ref().expect("it takes part").value - value) / yearly);
+            bids.insert(g.players[1].ai_state.bidding.as_ref().expect("it takes part").value);
         }
-        assert_eq!(bids.into_iter().collect::<Vec<_>>(), [3, 4, 5]);
+        // the book price and ten years, never quite the same and never much more than it is worth
+        let worth = value as f32 + yearly as f32 * years_worth(10.0);
+        assert!(bids.len() > 3 && bids.iter().all(|&b| (0.75..1.05).contains(&(b as f32 / worth))), "{bids:?} for {worth}");
     }
 
     #[test]

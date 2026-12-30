@@ -23,5 +23,13 @@ smr-sim = { path = "../smr-sim" }
 quad-snd = "0.2.8"
 nanomp3 = { version = "0.2", default-features = false, features = ["std"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# the films of the Mac version. Exact versions: read a new one before it comes in
+matroska-demuxer = "=0.8.3"
+sk-vpx-sys = "=0.16.0"
+oxideav-core = "=0.3.0"
+oxideav-vp8 = "=0.2.13"
+lewton = { version = "=0.10.2", default-features = false }
+
 [dev-dependencies]
 lzma-rust2 = { version = "0.19", default-features = false, features = ["std", "encoder"] }

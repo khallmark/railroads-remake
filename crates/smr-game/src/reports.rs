@@ -1621,14 +1621,14 @@ pub fn car(game: &Game, tex: &mut UiTex, good: usize, x: f32, y: f32) {
 /// The same in a place of its own; an empty car has its own picture (`BitmapCarEmpty`).
 pub fn car_in(game: &Game, tex: &mut UiTex, good: usize, empty: bool, to: Rect) {
     let Some(g) = game.world.goods.get(good) else { return };
-    let (file, [x, y]) = &g.pictures.cars[usize::from(empty)];
+    let (file, [x, y, w, h]) = &g.pictures.cars[usize::from(empty)];
     if let Some(t) = tex.get(file) {
         draw_texture_ex(
             &t,
             to.x,
             to.y,
             WHITE,
-            DrawTextureParams { source: Some(Rect::new(*x, *y, 32.0, 16.0)), dest_size: Some(vec2(to.w, to.h)), ..Default::default() },
+            DrawTextureParams { source: Some(Rect::new(*x, *y, *w, *h)), dest_size: Some(vec2(to.w, to.h)), ..Default::default() },
         );
     }
 }

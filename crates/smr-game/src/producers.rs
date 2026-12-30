@@ -350,7 +350,7 @@ mod tests {
         }
         let start = |map: &str, seed| {
             // (industries where the rule of 1.0 put them, which made these games)
-            let layout = crate::landscape::Layout::original(seed);
+            let layout = crate::landscape::Layout { seed, apart: false, ..Default::default() };
             crate::game::Game::new(World::load_layout(&install, map, layout).unwrap())
         };
         let mut east = start("US_East", 0x29E1_300E);

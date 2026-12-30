@@ -239,7 +239,7 @@ impl TrainSounds {
         if !ears.held {
             // "All aboard!": once, as the first car of people is loaded, whoever's train it is
             //
-            for h in game.handled.iter().filter(|h| h.loaded && game.world.goods.get(h.good).is_some_and(|g| g.name == "Passengers")) {
+            for h in game.handled.iter().filter(|h| h.loaded && game.world.goods.get(h.good).is_some_and(|g| g.is_passenger())) {
                 let (Some(t), Some(heard)) = (game.trains.get(h.train), self.trains.get_mut(h.train)) else { continue };
                 if !std::mem::replace(&mut heard.called, true) {
                     let at = Vec3::from(t.pose(&game.net, (t.shown - t.engine.front).max(0.0)).0);

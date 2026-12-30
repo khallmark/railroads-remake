@@ -178,22 +178,27 @@ mod tests {
 
     #[test]
     fn city_placement_only_changes_fixed_scenario_sites() {
-        let current = Layout::default();
-        let original = current.with_original_sites("US_East", true);
-        assert_eq!(original, Layout { manhattan: false, regional: false, ..current });
-        assert_eq!(current.with_original_sites("US_East", false), current);
-        assert_eq!(current.with_original_sites("Santa", true), current);
-        for layout in [Layout { cities: true, ..current }, Layout { land: true, ..current }] {
-            assert_eq!(layout.with_original_sites("US_East", true), layout);
+        let original = Layout::default();
+        assert!(!original.manhattan && !original.regional);
+        let enhanced = original.with_enhanced_sites("US_East", true);
+        assert_eq!(enhanced, Layout { manhattan: true, regional: true, ..original });
+        assert_eq!(enhanced.with_enhanced_sites("US_East", false), original);
+        for folder in ["Tutorial", "tutorial", "Santa", "My Map"] {
+            assert_eq!(original.with_enhanced_sites(folder, true), original);
         }
-        assert_eq!(serde_json::from_value::<Layout>(serde_json::to_value(original).unwrap()).unwrap(), original);
+        for layout in [Layout { cities: true, ..original }, Layout { land: true, ..original }] {
+            assert_eq!(layout.with_enhanced_sites("US_East", true), layout);
+        }
+        for layout in [original, Layout { manhattan: true, ..original }, enhanced] {
+            assert_eq!(serde_json::from_value::<Layout>(serde_json::to_value(layout).unwrap()).unwrap(), layout);
+        }
     }
 
     #[test]
     fn saves_before_manhattan_keep_the_original_site() {
         let old: Layout = serde_json::from_str(r#"{"seed":1830,"land":false,"cities":false,"size":2}"#).unwrap();
         assert!(!old.manhattan && !Layout::old().manhattan);
-        assert!(serde_json::from_str::<Layout>(&serde_json::to_string(&Layout::default()).unwrap()).unwrap().manhattan);
+        assert!(!old.regional && !Layout::old().regional);
     }
 
     #[test]
@@ -203,8 +208,8 @@ mod tests {
         let ny = |w: &World| w.cities.iter().find(|c| c.tag == "TAG_US_NORTHEAST_NAME_NEW_YORK").unwrap().pos;
         for size in 0..SIZES {
             let layout = Layout { size, ..Layout::default() };
-            let w = World::load_layout(&install, "US_East", layout.with_original_sites("US_East", false)).unwrap();
-            let original = World::load_layout(&install, "US_East", layout.with_original_sites("US_East", true)).unwrap();
+            let w = World::load_layout(&install, "US_East", layout.with_enhanced_sites("US_East", true)).unwrap();
+            let original = World::load_layout(&install, "US_East", layout).unwrap();
             let [x, y] = original.to_grid(ny(&original));
             assert!((x - 419.2 * original.spread()).abs() < 0.001);
             assert!((y - 216.0 * original.spread()).abs() < 0.001);

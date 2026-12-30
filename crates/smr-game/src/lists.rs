@@ -3,6 +3,10 @@
 //! rest stays, and things only it knows are added. Which of them are in play is up to those who
 //! read the list. What the mods in use add is laid in before, in the same way. A list of the common
 //! name in a map stands for the common one and those of the mods.
+//!
+//! So the later one counts: the game, the mods, the map. The game's own maps go by the same order
+//! where they define things ([`with_scenario`]): on the holiday map its lists count over the mods.
+//! Only its names (`Names_ENU.xml`, a copy of all the game's) come before those of the mods.
 
 use crate::files::{self, file, map};
 use crate::world::{ScenarioFiles, read_xml};
@@ -33,6 +37,36 @@ pub fn tree(install: &Path, common: &str) -> Result<XmlElement> {
 /// The same without the mods, for what must not change when one comes or goes.
 pub fn without_mods(install: &Path, common: &str) -> Result<XmlElement> {
     joined(install, common, false)
+}
+
+/// The common list with the mods and what the scenario of one of the game's maps says over them: the
+/// holiday map defines wagons, industries, buildings and events. A name alone only picks a thing.
+pub fn with_scenario(install: &Path, common: &str, scenario: Option<&XmlElement>) -> Result<XmlElement> {
+    under(tree(install, common)?, install, common, scenario)
+}
+
+/// The same without the mods.
+pub fn with_scenario_alone(install: &Path, common: &str, scenario: Option<&XmlElement>) -> Result<XmlElement> {
+    under(without_mods(install, common)?, install, common, scenario)
+}
+
+fn under(mut all: XmlElement, install: &Path, common: &str, scenario: Option<&XmlElement>) -> Result<XmlElement> {
+    // (that of a player's map is in it already)
+    if let Some(own) = scenario.filter(|_| map(install).is_none())
+        && let Some((_, _, things, name)) = LISTS.iter().find(|l| l.0 == common)
+    {
+        let mut own = own.clone();
+        forget_picks(&mut own, things, name);
+        lay(&mut all, &own, things, name);
+    }
+    Ok(all)
+}
+
+/// Leaves out the things of which only the name is said.
+fn forget_picks(e: &mut XmlElement, things: &[&str], name: &str) {
+    let says = |c: &XmlElement| c.children.iter().any(|f| f.name != name && !(f.text.trim().is_empty() && f.children.is_empty()));
+    e.children.retain(|c| !things.contains(&c.name.as_str()) || says(c));
+    e.children.iter_mut().for_each(|c| forget_picks(c, things, name));
 }
 
 /// The list that a player's map brings in the place of a common one.
@@ -180,5 +214,18 @@ mod tests {
             goods.named("Good").map(|g| (g.value("szName").unwrap(), g.value("Min"))).collect::<Vec<_>>(),
             [("Oil", None), ("ore", Some("7")), ("Salt", Some("1"))]
         );
+    }
+
+    #[test]
+    fn a_map_of_the_game_counts_over_the_mods() {
+        let no_map = Path::new("no player's map");
+        let modded = || xml("<L><Event><szTitle>Snow</szTitle><fProbability>1</fProbability><szImage>mod.dds</szImage></Event></L>");
+        let own = xml(
+            "<L><Event><szTitle>Elves</szTitle><fProbability>3</fProbability></Event><Event><szTitle>Snow</szTitle><fProbability>2</fProbability></Event><Event><szTitle>Unknown</szTitle></Event></L>",
+        );
+        let all = under(modded(), no_map, "RRT_Events.xml", Some(&own)).unwrap();
+        let said: Vec<_> = all.named("Event").map(|e| ["szTitle", "fProbability", "szImage"].map(|k| e.value(k))).collect();
+        assert_eq!(said, [[Some("Snow"), Some("2"), Some("mod.dds")], [Some("Elves"), Some("3"), None]]);
+        assert_eq!(under(modded(), no_map, "RRT_Events.xml", None).unwrap(), modded());
     }
 }

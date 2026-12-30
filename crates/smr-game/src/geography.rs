@@ -410,12 +410,32 @@ mod tests {
 
     #[test]
     fn older_layouts_keep_their_generator() {
-        let mut v = serde_json::to_value(Layout::default()).unwrap();
+        let mut v = serde_json::to_value(Layout::default().with_enhanced_sites("US_East", true)).unwrap();
         assert!(serde_json::from_value::<Layout>(v.clone()).unwrap().regional);
         v.as_object_mut().unwrap().remove("regional");
         let previous: Layout = serde_json::from_value(v).unwrap();
         assert!(!previous.regional && previous.manhattan);
         assert!(!Layout::old().regional);
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn default_sites_match_the_authored_coordinates() {
+        let install = world::install_dir();
+        for (folder, _) in world::scenarios(&install) {
+            let w = World::load_layout(&install, &folder, Layout::default()).unwrap();
+            let xml = world::read_xml(w.files.cities.as_ref().unwrap()).unwrap();
+            let mut checked = 0;
+            for node in xml.tree.named("City") {
+                let tag = node.value("szName").unwrap();
+                let xy = ["StartX", "StartY"].map(|axis| node.number::<i32>(axis).unwrap().unwrap());
+                let pos = smr_map::city_world_xy_single(xy, SPACING).unwrap();
+                let id = world::city_tagged(&w.cities, tag).unwrap();
+                assert_eq!(w.cities[id].pos, pos, "{folder} {tag}");
+                checked += 1;
+            }
+            assert_eq!(checked, w.cities.len(), "{folder}");
+        }
     }
 
     #[test]
@@ -430,7 +450,14 @@ mod tests {
             regions += usize::from(regional);
             let mut fixed = Vec::new();
             for size in 0..bigmap::SIZES {
-                let w = World::load_layout(&install, &folder, Layout { size, seed: 1830 + u32::from(size), ..Layout::default() }).unwrap();
+                // Include the enhanced Tutorial from earlier saves, even though new tutorials are always original.
+                let base = Layout { size, seed: 1830 + u32::from(size), ..Layout::default() };
+                let layout = if folder == "Tutorial" {
+                    Layout { regional: true, manhattan: true, ..base }
+                } else {
+                    base.with_enhanced_sites(&folder, true)
+                };
+                let w = World::load_layout(&install, &folder, layout).unwrap();
                 let k = w.spread();
                 let edge = w.grid_to_world([0., 0.])[1];
                 assert_eq!(w.scenery_visibility([w.map_half(), -w.map_half()]), 1.);
