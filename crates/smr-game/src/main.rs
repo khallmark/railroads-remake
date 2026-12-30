@@ -94,6 +94,11 @@ fn asked_size() -> Option<(u32, u32)> {
     Some((w.parse().ok()?, h.parse().ok()?))
 }
 
+/// A Mac app has its own icon. Setting the small one of the window would replace it in the Dock.
+fn in_app_bundle() -> bool {
+    cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|exe| exe.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS")))
+}
+
 #[cfg(target_vendor = "apple")]
 mod metal_smoke;
 
@@ -132,7 +137,7 @@ fn conf() -> macroquad::conf::Conf {
             hidden: cli.headless,
             sample_count: if smr_game::native_metal() { 1 } else { opts.samples.max(1) },
             window_resizable: !cli.headless,
-            icon: (!cli.headless).then_some(macroquad::miniquad::conf::Icon {
+            icon: (!cli.headless && !in_app_bundle()).then_some(macroquad::miniquad::conf::Icon {
                 small: *include_bytes!("../icon/16.rgba"),
                 medium: *include_bytes!("../icon/32.rgba"),
                 big: *include_bytes!("../icon/64.rgba"),

@@ -1,0 +1,44 @@
+{
+  "fill" : {
+    "linear-gradient" : [
+      "srgb:0.20392,0.29020,0.33333,1.00000",
+      "srgb:0.05098,0.07843,0.09412,1.00000"
+    ],
+    "orientation" : { "start" : { "x" : 0.5, "y" : 0 }, "stop" : { "x" : 0.5, "y" : 1 } }
+  },
+  "groups" : [
+    {
+      "layers" : [
+        { "glass" : false, "image-name" : "glow.svg", "name" : "Glow", "blend-mode" : "plus-lighter" },
+        { "glass" : true, "image-name" : "lamp.svg", "name" : "Headlamp" }
+      ],
+      "shadow" : { "kind" : "neutral", "opacity" : 0.5 },
+      "translucency" : { "enabled" : false, "value" : 0.5 }
+    },
+    {
+      "layers" : [
+        { "glass" : true, "image-name" : "brass.svg", "name" : "Brass" },
+        { "glass" : false, "image-name" : "windows.svg", "name" : "Windows" }
+      ],
+      "shadow" : { "kind" : "neutral", "opacity" : 0.5 },
+      "translucency" : { "enabled" : false, "value" : 0.5 }
+    },
+    {
+      "layers" : [
+        { "glass" : true, "image-name" : "prow.svg", "name" : "Prow" },
+        { "glass" : true, "image-name" : "flanks.svg", "name" : "Flanks" }
+      ],
+      "shadow" : { "kind" : "neutral", "opacity" : 0.7 },
+      "translucency" : { "enabled" : false, "value" : 0.5 }
+    },
+    {
+      "layers" : [
+        { "glass" : false, "image-name" : "track.svg", "name" : "Track" },
+        { "glass" : false, "image-name" : "rays.svg", "name" : "Rays" }
+      ],
+      "shadow" : { "kind" : "none", "opacity" : 0.5 },
+      "translucency" : { "enabled" : false, "value" : 0.5 }
+    }
+  ],
+  "supported-platforms" : { "squares" : "shared" }
+}

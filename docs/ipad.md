@@ -76,6 +76,9 @@ xcodegen generate --spec packaging/ipad/project.yml
 open packaging/ipad/Railroads.xcodeproj
 ```
 
+The Mac and iPad apps share `packaging/apple/AppIcon.icon`. Open it in Icon Composer to edit it.
+Compiling it needs Xcode 26 or newer.
+
 Xcode links Metal and MetalKit from the SDK. The game compiles its embedded
 Metal Shading Language sources on the device. The optional launch argument
 `--metal-smoke` exercises a textured train and touch input without a scenario.

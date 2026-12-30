@@ -5,7 +5,7 @@ set -eu
 here=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=packaging/edition.sh
 . "$here/packaging/edition.sh"
-allowed="^(README\.txt|LICENSE|THIRD-PARTY-NOTICES\.txt|$name\.exe|$name\.app/(Contents/(Info\.plist|MacOS/($name)?|Resources/(LICENSE|THIRD-PARTY-NOTICES\.txt|AppIcon\.icns)?|_CodeSignature/(CodeResources)?)?)?)\$"
+allowed="^(README\.txt|LICENSE|THIRD-PARTY-NOTICES\.txt|$name\.exe|$name\.app/(Contents/(Info\.plist|MacOS/($name)?|Resources/(LICENSE|THIRD-PARTY-NOTICES\.txt|AppIcon\.icns|Assets\.car)?|_CodeSignature/(CodeResources)?)?)?)\$"
 all=$(mktemp)
 trap 'rm -f "$all"' EXIT
 for archive in "$@"; do
