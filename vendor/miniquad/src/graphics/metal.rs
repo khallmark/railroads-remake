@@ -753,6 +753,8 @@ impl RenderingBackend for MetalContext {
                     (buffer, msg_send_![buffer, blitCommandEncoder])
                 });
                 msg_send_![blit, generateMipmapsForTexture:image];
+                #[cfg(target_os = "ios")]
+                msg_send_![blit, optimizeContentsForGPUAccess:image];
                 return;
             }
             self.finish_pending(false);
@@ -762,6 +764,9 @@ impl RenderingBackend for MetalContext {
             let command_buffer = self.command_buffer.unwrap();
             let encoder = msg_send_![command_buffer, blitCommandEncoder];
             msg_send_![encoder, generateMipmapsForTexture:image];
+            // These static images are read many times after their CPU upload.
+            #[cfg(target_os = "ios")]
+            msg_send_![encoder, optimizeContentsForGPUAccess:image];
             msg_send_![encoder, endEncoding];
         }
     }

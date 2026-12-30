@@ -54,10 +54,9 @@ A new texture uploaded during this pass gets its mipmaps in a separate
 blit command buffer submitted ahead of the frame on the same queue.
 
 **Optics** offers independent FXAA and up to 16× anisotropic filtering on
-mipmapped scene textures. The terrain and model shaders use a bilinear
-level-zero fetch only when the longest axis of the texture footprint is
-shorter than a texel across the entire pixel quad. A surface that shrinks
-along even one axis keeps the selected sampler and mip filtering.
+mipmapped scene textures. Skip unused seasonal textures, opaque shadow
+material reads and normal maps for fully submerged terrain quads.
+All remaining material reads keep the selected sampler and mip filtering.
 
 For one launch, use `--driver metal`, `--driver opengl` or `--driver angle`.
 
