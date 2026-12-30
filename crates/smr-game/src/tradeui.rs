@@ -160,6 +160,12 @@ pub fn draw_auction_icon(game: &Game, tex: &mut UiTex, mouse: Vec2, y: f32, out:
     out.push((r, TopButton::AuctionSmall(false)));
 }
 
+/// Where the auction's window stands: at the right edge until it is moved.
+pub fn auction_at() -> Rect {
+    let r = Rect::new(screen_width() - 316.0, (screen_height() - 520.0).clamp(0.0, 475.0), 310.0, 514.0);
+    crate::hold::moved(crate::windows::AUCTION, r)
+}
+
 /// The auction window at the right edge: the lot's picture, over it for
 /// three seconds whoever has just bid and the clock, then the lot, the bid and the buttons.
 /// `last` = the bid seen before and when its face goes.
@@ -175,12 +181,12 @@ pub fn draw_auction(game: &Game, tex: &mut UiTex, mouse: Vec2, last: &mut (i64, 
             ("Industry Auction", game.producers[game.world.cities.len() + a.industry].name.clone(), "", &kind.auction)
         }
     };
-    let r = Rect::new(screen_width() - 316.0, (screen_height() - 520.0).clamp(0.0, 475.0), 316.0, 520.0);
-    reports::skin(tex, "auction/Auc_WinMain.tga", r, [51.0, 66.0, 51.0, 66.0], Fill::Tile, WHITE);
-    ui::dropped(title, r.x + 22.0, r.y + 40.0, 22.0, Face::Normal, WHITE, ui::SHADE);
-    if r.contains(mouse) {
-        tips::none();
-    }
+    let r = auction_at();
+    ui::window(r, title);
+    // the game has the keys until something in it is clicked
+    crate::focus::shy();
+    // the rest was laid out in a frame 3 px wider all around
+    let r = Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0);
     let small = Rect::new(r.x + 267.0, r.y + 23.0, 24.0, 18.0);
     ui::button_if(small, "-", true, mouse);
     tips::over(small, mouse, tips::MINIMIZE);

@@ -7,7 +7,7 @@ use macroquad::prelude::{KeyCode, MouseButton, Rect, Vec2};
 
 /// Letters a name can have.
 const MOST: usize = 42;
-const TITLE: &str = "Name Train";
+const TITLE: &str = crate::windows::NAMING;
 const BUTTONS: [&str; 2] = ["OK", "Cancel"];
 
 pub struct Naming {
@@ -47,10 +47,10 @@ impl Naming {
     }
 
     /// What this frame's typing, click or key says; None: it stays. Without `hand` the mouse is
-    /// on another window over this one.
-    pub fn answer(&mut self, mouse: Vec2, hand: bool) -> Option<Answer> {
+    /// on another window over this one; it has the `keys` when it is in front.
+    pub fn answer(&mut self, mouse: Vec2, hand: bool, keys: bool) -> Option<Answer> {
         let (r, line, [ok, cancel]) = self.places();
-        let on = focus::on(line);
+        let on = keys && focus::on(line);
         if on {
             field::typed(&mut self.text, &mut self.sel, MOST);
         }
@@ -59,10 +59,10 @@ impl Naming {
             field::picked(line, &mut self.text, &mut self.sel, on, MOST);
         }
         let click = hand && is_mouse_button_pressed(MouseButton::Left);
-        if is_key_pressed(KeyCode::Escape) || click && cancel.contains(mouse) {
+        if keys && is_key_pressed(KeyCode::Escape) || click && cancel.contains(mouse) {
             return Some(Answer::Cancel);
         }
-        (enter_pressed() || click && ok.contains(mouse)).then(|| self.agreed())
+        (keys && enter_pressed() || click && ok.contains(mouse)).then(|| self.agreed())
     }
 
     /// OK: a name of spaces changes nothing.

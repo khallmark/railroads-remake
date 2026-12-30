@@ -4,7 +4,7 @@
 use crate::droplist::DropList;
 use crate::focus;
 use crate::ui::{self, Face, UiTex};
-use crate::{reports, tips, toolui};
+use crate::{hold, reports, tips, toolui, windows};
 use macroquad::prelude::*;
 use smr_game::game::Game;
 
@@ -37,7 +37,7 @@ pub struct Log {
 }
 
 fn frame() -> Rect {
-    Rect::new(((screen_width() - 650.0) * 0.5).floor() + 3.0, 101.0, 644.0, 445.0)
+    hold::moved(windows::LOG, Rect::new(((screen_width() - 650.0) * 0.5).floor() + 3.0, 101.0, 644.0, 445.0))
 }
 
 /// The list, the box of its filter and Close, one under the other.
@@ -123,6 +123,9 @@ impl Log {
 
     /// This frame's click and keys for the filter; true: they were its list's.
     pub fn choose(&mut self, m: Vec2) -> bool {
+        if self.open {
+            hold::drag(windows::LOG, frame(), m);
+        }
         let was_down = self.list.holds(places().1, FILTERS.len(), m);
         self.list.focus = focus::on(places().1);
         if self.open
@@ -148,7 +151,9 @@ impl Log {
         if self.covers(m) {
             tips::none();
         }
-        ui::window(frame(), "Game Alert Log");
+        ui::window(frame(), windows::LOG);
+        // a press on a row is for the row, and does not move the window
+        hold::control(places().0);
         let (list, filter, close) = places();
         let (most, before) = self.rolled();
         let (at, f) = ui::rolling(tex, list, high(&self.rows), false, before, if self.list.is_down() { Vec2::NEG_ONE } else { m });

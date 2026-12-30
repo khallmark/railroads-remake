@@ -3,7 +3,7 @@
 
 use crate::focus::{self, Kind};
 use crate::hold::{Bar, Part};
-use crate::{hold, is_mouse_button_down, is_mouse_button_pressed, pace, tips};
+use crate::{hold, is_mouse_button_down, pace, tips};
 use macroquad::prelude::*;
 use smr_game::assets::Assets;
 use smr_game::files::Folder;
@@ -943,7 +943,7 @@ pub fn window(r: Rect, title: &str) {
 /// The same with a ground that lets as much shine through as `cover` of 255 leaves: one with much
 /// small text is hard to read over other text (ours).
 pub fn window_over(r: Rect, title: &str, cover: u8) {
-    crate::hold::window(r);
+    crate::hold::window(r, title);
     focus::window(r, title);
     const TITLE: f32 = 29.0;
     draw_rectangle(r.x + 5.0, r.y + 20.0, r.w - 10.0, r.h - 24.0, Color::from_rgba(50, 49, 46, cover));
@@ -960,29 +960,9 @@ pub fn window_over(r: Rect, title: &str, cover: u8) {
         }
     });
     let x = middle(title, 14.0, Face::Bold, r.x, r.w);
-    let ink = if active(r, title) { 26 } else { 90 };
+    // the one in front has the darker title
+    let ink = if hold::front(title) { 26 } else { 90 };
     dropped(title, x, (r.y + 20.0).round(), 14.0, Face::Bold, Color::from_rgba(ink, ink, ink, 255), WHITE);
-}
-
-/// Is the window `title` the one clicked in last? The game opens its windows without the keyboard, so their titles are grey until then.
-fn active(r: Rect, title: &str) -> bool {
-    thread_local! {
-        /// The windows seen lately: title, when last, and whether the last click fell into it.
-        static SEEN: std::cell::RefCell<Vec<(String, f64, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    let now = get_time();
-    SEEN.with_borrow_mut(|seen| {
-        seen.retain(|s| now - s.1 < 0.5);
-        if let Some(s) = seen.iter_mut().find(|s| s.0 == title) {
-            s.1 = now;
-            if is_mouse_button_pressed(MouseButton::Left) {
-                s.2 = r.contains(Vec2::from(mouse_position()));
-            }
-            return s.2;
-        }
-        seen.push((title.to_string(), now, false));
-        false
-    })
 }
 
 /// The room in a window seen at `r` (`RailroadTheme_Window.thm`): under the title bar, 15 px in from

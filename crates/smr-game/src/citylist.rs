@@ -6,7 +6,7 @@ use crate::ui::{self, Face, UiTex};
 use crate::{focus, hold, is_key_pressed, is_mouse_button_pressed};
 use macroquad::prelude::*;
 
-const TITLE: &str = "Jump to city.";
+const TITLE: &str = crate::windows::CITIES;
 const BUTTONS: [&str; 2] = ["OK", "Cancel"];
 
 pub struct CityList {
@@ -50,12 +50,12 @@ impl CityList {
         self.list.is_down()
     }
 
-    /// What this frame's click or key says; None: it stays. The `other` list may have the keys.
-    pub fn answer(&mut self, mouse: Vec2, other: &DropList) -> Option<Answer> {
+    /// What this frame's click or key says; None: it stays. It has the `keys` when it is in front.
+    pub fn answer(&mut self, mouse: Vec2, keys: bool) -> Option<Answer> {
         let (r, list, [ok, cancel]) = self.places();
         hold::drag(TITLE, r, mouse);
         let was_down = self.list.holds(list, self.names.len(), mouse);
-        self.list.focus = !other.focus && focus::on(list);
+        self.list.focus = keys && focus::on(list);
         if let Some(k) = self.list.update(list, self.names.len(), self.chosen, mouse) {
             self.chosen = k;
         }
@@ -63,7 +63,6 @@ impl CityList {
             return None;
         }
         let click = is_mouse_button_pressed(MouseButton::Left);
-        let keys = !other.is_down();
         if keys && is_key_pressed(KeyCode::Escape) || click && cancel.contains(mouse) {
             return Some(Answer::Cancel);
         }

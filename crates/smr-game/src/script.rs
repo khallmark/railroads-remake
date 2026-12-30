@@ -1,6 +1,6 @@
 //! `--script FILE`: the player's hand for checks, through the menus, the windows and every game of
 //! the run. The file has a line for each thing to do in turn: `wait SECONDS`, `frames N`, `game`
-//! (until one goes on), `move X Y`, `click X Y`, `double X Y`, `down X Y`, `up X Y`, `key K` (as
+//! (until one goes on), `move X Y`, `click X Y`, `double X Y`, `down X Y`, `drag X Y` (still down), `up X Y`, `key K` (as
 //! in `--keys`; also `Enter`, `Escape`, the arrows, `Delete`), `type TEXT` (in place of what the line had), `wheel N`, `shot FILE.png`, `quit`.
 //! On the map: `go DISTANCE NAME` (the camera over a city or an industry), `at X Y NAME` (that far
 //! from it; `@` in place of X Y is there from then on), `dot N` (the same for the N-th station on the
@@ -168,6 +168,8 @@ impl Script {
             "game" => {}
             "move" | "up" => hand(1, rest),
             "down" => hand(3, rest),
+            // on its way with the button held
+            "drag" => hand(2, rest),
             "click" => then(&[format!("move {rest}"), "frames 2".into(), format!("down {rest}"), format!("up {rest}"), "frames 2".into()]),
             "double" => then(&[
                 format!("move {rest}"),
