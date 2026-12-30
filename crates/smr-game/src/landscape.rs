@@ -44,6 +44,20 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// New games can use the scenario coordinates or the geographic corrections.
+    /// Keep the two historical save flags independent when loading existing games.
+    pub fn has_enhanced_sites(folder: &str) -> bool {
+        crate::geography::region(folder).is_some()
+    }
+
+    pub fn with_original_sites(mut self, folder: &str, original: bool) -> Self {
+        if original && !self.land && !self.cities && Self::has_enhanced_sites(folder) {
+            self.regional = false;
+            self.manhattan = false;
+        }
+        self
+    }
+
     /// Reference fixtures recorded with the original 1.0 game.
     #[cfg(test)]
     pub(crate) fn original(seed: u32) -> Self {
