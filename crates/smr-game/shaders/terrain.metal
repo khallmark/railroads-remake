@@ -23,6 +23,8 @@ fragment float4 fragmentShader(Surface f [[stage_in]], constant float *u [[buffe
     float2 bumps=0;
     float4 pair=0;
     bool havePair=false;
+    // The submerged ground uses its geometric normal.
+    bool dry=quad_any(p.z>585.6);
 #endif
     float total=0;
     // Keep texture indices static. Adjacent layers share a packed normal
@@ -39,15 +41,17 @@ fragment float4 fragmentShader(Surface f [[stage_in]], constant float *u [[buffe
         if (!quad_any(blend!=0)) continue;
         float mode=u[45+i];
         float2 uv=(mode<0.5 ? float2(p.x,-p.y) : mode<1.5 ? p.xz : p.yz)*u[38];
-        float4 layer=tex[i].sample(smp[0],uv);
+        float4 layer=surfaceSample(tex[i],smp[0],uv);
         float a=layer.a*layer.a;
         float weight=blend*a*a;
         sum+=(layer.rgb*layer.rgb)*weight;
         total+=weight;
 #ifdef BUMPS
-        if (!havePair || mode!=u[44+i]) pair=tex[6+i/2].sample(smp[0],uv);
-        havePair=true;
-        bumps+=(i%2==0 ? pair.xy : pair.zw)*weight;
+        if (dry) {
+            if (!havePair || mode!=u[44+i]) pair=surfaceSample(tex[6+i/2],smp[0],uv);
+            havePair=true;
+            bumps+=(i%2==0 ? pair.xy : pair.zw)*weight;
+        }
 #endif
     }
     float3 n=normalize(f.normal);

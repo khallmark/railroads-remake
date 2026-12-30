@@ -47,8 +47,18 @@ motion blur, fog and volumetric lighting. Metal renders into a full-size
 color and depth target when any of these effects are active. The lens runs
 before weather and UI. Metal defaults to one sample per pixel. Optional
 hardware MSAA resolves world color and depth before the lens runs, with
-sample counts queried from the device. **Optics** offers independent FXAA
-and up to 16× anisotropic filtering on mipmapped scene textures.
+sample counts queried from the device. The multisampled world starts with
+a color and depth clear. Keep all its draws in one encoder, since only the
+resolved images persist. On Apple GPUs the samples stay in tile memory.
+A new texture uploaded during this pass gets its mipmaps in a separate
+blit command buffer submitted ahead of the frame on the same queue.
+
+**Optics** offers independent FXAA and up to 16× anisotropic filtering on
+mipmapped scene textures. The terrain and model shaders use a bilinear
+level-zero fetch only when the longest axis of the texture footprint is
+shorter than a texel across the entire pixel quad. A surface that shrinks
+along even one axis keeps the selected sampler and mip filtering.
+
 For one launch, use `--driver metal`, `--driver opengl` or `--driver angle`.
 
 To include ANGLE, set `SMR_ANGLE_XCFRAMEWORKS` to the directory containing

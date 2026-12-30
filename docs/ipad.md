@@ -60,8 +60,9 @@ first route still have small controls and keyboard-oriented interactions.
 In **Options → Graphics**, the default **Native Metal** path avoids translation
 and supports FXAA, focus and motion blur, fog and volumetric lighting.
 **Anti-Aliasing** offers the MSAA levels supported by the Metal device.
-It starts off. MSAA smooths geometry before the effects run and adds GPU
-memory and bandwidth costs, especially at full Retina resolution.
+It starts off. MSAA smooths geometry before the effects run. Metal keeps
+the extra samples in tile memory and saves the resolved color and depth.
+Higher sample counts still cost GPU time, especially at full Retina.
 **Options → Optics → Anisotropic Filtering** sharpens angled ground and
 model textures up to 16×. FXAA is a separate switch on the same tab.
 
@@ -161,6 +162,11 @@ show a moving game before counting a run.
   write `Library/Caches/frames-<pid>-<index>.json` from index zero.
 * Launch with `--driver metal --load <save> --pan 2,0 --pan-reverse 1800`.
   The camera reverses every 1,800 frames. Omit both pan arguments for play.
+* For a filtering sweep, keep the resolution, camera, save and effects
+  fixed. Try 1×, 2×, 4×, 8× and 16× filtering with MSAA off, then at 2×
+  and 4× MSAA. Interleave the combinations to spread the effect of heat.
+  Compare one full 3,600-frame round trip per combination. Check the
+  startup log for the requested sample count and pixel dimensions.
 * Join the batches in numeric order before computing intervals. Include
   boundary intervals. Compare like parts of the route at similar thermal
   states. GPU timestamps and CPU spans can overlap and do not measure watts.

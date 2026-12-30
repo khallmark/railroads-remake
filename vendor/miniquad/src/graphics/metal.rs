@@ -284,6 +284,8 @@ pub struct MetalContext {
     // A logical pass may finish before the tile contents need to be stored.
     target: Option<RenderPass>,
     pending_encoder: Option<ObjcId>,
+    // Command buffer and blit encoder for late CPU texture uploads.
+    pending_mips: Option<(ObjcId, ObjcId)>,
     // Macroquad clears the window before any offscreen cameras. A later
     // opaque pass usually replaces that clear without ever reading it.
     window_clear: Option<(f32, f32, f32, f32)>,
@@ -332,6 +334,10 @@ fn window_action(clear: Option<(f32, f32, f32, f32)>, action: PassAction) -> Pas
     }
 }
 
+fn full_clear(action: &PassAction) -> bool {
+    matches!(action, PassAction::Clear { color: Some(_), depth: Some(_), .. })
+}
+
 fn continues_pass(old: Option<RenderPass>, new: Option<RenderPass>, action: &PassAction) -> bool {
     old == new && matches!(action, PassAction::Nothing)
 }
@@ -358,6 +364,14 @@ mod pass_tests {
     }
 
     #[test]
+    fn transient_samples_cannot_load_prior_contents() {
+        assert!(full_clear(&PassAction::clear_color(0., 0., 0., 1.)));
+        assert!(!full_clear(&PassAction::Nothing));
+        assert!(!full_clear(&PassAction::Clear { color: None, depth: Some(1.), stencil: None }));
+        assert!(!full_clear(&PassAction::Clear { color: Some((0., 0., 0., 1.)), depth: None, stencil: None }));
+    }
+
+    #[test]
     fn only_adjacent_loads_of_the_same_target_can_share_tiles() {
         let atlas = Some(RenderPass(0));
         assert!(continues_pass(None, None, &PassAction::Nothing));
@@ -377,18 +391,24 @@ impl MetalContext {
         }
     }
 
+    fn transient_msaa(&self) -> bool {
+        self.target.is_some_and(|pass| self.passes[pass.0].samples > 1)
+    }
+
     fn finish_pending(&mut self, discard_depth: bool) {
+        if let Some((buffer, blit)) = self.pending_mips.take() {
+            unsafe {
+                msg_send_![blit, endEncoding];
+                msg_send_![buffer, commit];
+            }
+        }
         if let Some(encoder) = self.pending_encoder.take() {
-            // A camera change can resume the same target. Preserve depth
-            // unless its last user explicitly releases it or we present.
-            let store = if discard_depth {
-                MTLStoreAction::DontCare
-            } else if self.target.is_some_and(|p| self.passes[p.0].samples > 1) {
-                MTLStoreAction::StoreAndMultisampleResolve
-            } else {
-                MTLStoreAction::Store
-            };
-            unsafe { msg_send_![encoder, setDepthStoreAction:store] };
+            // The lens resolves depth on tile. Other targets may resume
+            // after a camera change, unless their last user releases depth.
+            if !self.transient_msaa() {
+                let store = if discard_depth { MTLStoreAction::DontCare } else { MTLStoreAction::Store };
+                unsafe { msg_send_![encoder, setDepthStoreAction:store] };
+            }
             unsafe { msg_send_![encoder, endEncoding] };
         }
     }
@@ -472,6 +492,7 @@ impl MetalContext {
                 render_encoder: None,
                 target: None,
                 pending_encoder: None,
+                pending_mips: None,
                 window_clear: None,
                 view,
                 device,
@@ -643,7 +664,7 @@ impl RenderingBackend for MetalContext {
             return false;
         }
         // Keep the public attachments single-sampled for the lens. Install
-        // both private attachments together or keep the original pass intact.
+        // both transient attachments together or keep the original pass intact.
         unsafe {
             let allocate = |source: TextureId| -> ObjcId {
                 let texture = self.textures.get(source);
@@ -653,7 +674,14 @@ impl RenderingBackend for MetalContext {
                     height:texture.params.height as u64 mipmapped:NO];
                 msg_send_![desc, setTextureType:MTLTextureType::D2Multisample];
                 msg_send_![desc, setSampleCount:samples as u64];
-                msg_send_![desc, setStorageMode:MTLStorageMode::Private];
+                // Apple GPUs can keep every sample in tile memory. Other
+                // GPUs still benefit from skipping the multisample store.
+                let storage = if cfg!(all(target_arch = "aarch64", not(target_abi = "sim"))) {
+                    MTLStorageMode::Memoryless
+                } else {
+                    MTLStorageMode::Private
+                };
+                msg_send_![desc, setStorageMode:storage];
                 msg_send_![desc, setUsage:MTLTextureUsage::RenderTarget];
                 msg_send_![self.device, newTextureWithDescriptor:desc]
             };
@@ -713,15 +741,27 @@ impl RenderingBackend for MetalContext {
         if levels < 2 {
             return;
         }
-        self.finish_pending(false);
         unsafe {
+            let image = self.textures.get(texture).texture;
+            if (self.pending_encoder.is_some() || self.render_encoder.is_some()) && self.transient_msaa() {
+                // A new CPU-uploaded texture can arrive mid-draw. Batch
+                // its mips ahead of the frame on the same queue, without
+                // interrupting the encoder that owns the MSAA samples.
+                let queue = self.command_queue;
+                let (_, blit) = *self.pending_mips.get_or_insert_with(|| {
+                    let buffer: ObjcId = msg_send![queue, commandBuffer];
+                    (buffer, msg_send_![buffer, blitCommandEncoder])
+                });
+                msg_send_![blit, generateMipmapsForTexture:image];
+                return;
+            }
+            self.finish_pending(false);
             if self.command_buffer.is_none() {
                 self.command_buffer = Some(msg_send![self.command_queue, commandBuffer]);
             }
             let command_buffer = self.command_buffer.unwrap();
             let encoder = msg_send_![command_buffer, blitCommandEncoder];
-            let texture = self.textures.get(texture);
-            msg_send_![encoder, generateMipmapsForTexture: texture.texture];
+            msg_send_![encoder, generateMipmapsForTexture:image];
             msg_send_![encoder, endEncoding];
         }
     }
@@ -793,7 +833,9 @@ impl RenderingBackend for MetalContext {
     }
 
     fn delete_render_pass(&mut self, render_pass: RenderPass) {
-        self.finish_pending(false);
+        if self.target == Some(render_pass) {
+            self.finish_pending(false);
+        }
         let render_pass = &mut self.passes[render_pass.0];
         let descriptor = std::mem::replace(&mut render_pass.render_pass_desc, nil);
         if descriptor.is_null() { return; }
@@ -924,9 +966,9 @@ impl RenderingBackend for MetalContext {
 
                 ];
             } else {
+                msg_send_![descriptor, setUsage: MTLTextureUsage::ShaderRead];
                 #[cfg(target_os = "macos")]
                 {
-                    msg_send_![descriptor, setUsage: MTLTextureUsage::ShaderRead];
                     msg_send_![descriptor, setStorageMode: MTLStorageMode::Managed];
                     msg_send_![
                         descriptor,
@@ -1381,13 +1423,16 @@ impl RenderingBackend for MetalContext {
             } else {
                 msg_send_![depth,setLoadAction:MTLLoadAction::Load];
             }
-            msg_send_![depth,setStoreAction:MTLStoreAction::Unknown];
+            let transient = self.transient_msaa();
+            assert!(!transient || full_clear(&action), "transient Metal MSAA requires a fresh color and depth clear");
+            let depth_store = if transient { MTLStoreAction::MultisampleResolve } else { MTLStoreAction::Unknown };
+            msg_send_![depth,setStoreAction:depth_store];
 
             let color_attachments = msg_send_![descriptor, colorAttachments];
             let color_attachment = msg_send_![color_attachments, objectAtIndexedSubscript: 0];
 
-            let store = if pass.is_some_and(|p| self.passes[p.0].samples > 1) {
-                MTLStoreAction::StoreAndMultisampleResolve
+            let store = if transient {
+                MTLStoreAction::MultisampleResolve
             } else {
                 MTLStoreAction::Store
             };

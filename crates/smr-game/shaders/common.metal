@@ -22,6 +22,22 @@ struct Vertex {
 #define MAPS(N) array<texture2d<float>,N> tex [[texture(0)]], array<sampler,N> smp [[sampler(0)]]
 #define READ(k,uv) tex[k].sample(smp[k],uv)
 
+// Repeating, mipmapped materials only. If even the longest axis of
+// the footprint is shorter than one texel, magnification only needs a
+// bilinear read of level zero. For the UV Jacobian J in texels, both
+// eigenvalues of J^T J are below one iff I - J^T J is positive definite.
+// Keep the branch quad-uniform for implicit derivatives on the AF path.
+float4 surfaceSample(texture2d<float> image, sampler surface, float2 uv) {
+    float2 size=float2(image.get_width(),image.get_height());
+    float2 dx=dfdx(uv)*size, dy=dfdy(uv)*size;
+    float a=dot(dx,dx), b=dot(dy,dy), c=dot(dx,dy);
+    if (quad_all(a<1 && (1-a)*(1-b)>c*c)) {
+        constexpr sampler mag(coord::normalized,address::repeat,filter::linear);
+        return image.sample(mag,uv,level(0));
+    }
+    return image.sample(surface,uv);
+}
+
 // Match World::scenery_visibility and the clear color beyond the map.
 float3 landscape(float3 rgb, float2 p, constant float *bounds) {
     float2 f=smoothstep(float2(bounds[0]),float2(bounds[1]),abs(p));

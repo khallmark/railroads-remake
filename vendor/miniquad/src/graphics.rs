@@ -1205,6 +1205,8 @@ pub trait RenderingBackend {
     fn texture_set_anisotropy(&mut self, _texture: TextureId, _level: u8) {}
     /// Metal can resolve both attachments to single-sample textures for post processing.
     fn supports_sample_count(&self, samples: i32) -> bool { samples == 1 }
+    /// Use transient MSAA color and depth. Start with a full clear and finish
+    /// all draws before switching targets. Only the resolved images persist.
     fn multisample_pass(&mut self, _pass: RenderPass, _samples: i32) -> bool { false }
     fn texture_set_wrap(&mut self, texture: TextureId, wrap_x: TextureWrap, wrap_y: TextureWrap);
     /// Metal-specific note: if texture was created without `params.generate_mipmaps`

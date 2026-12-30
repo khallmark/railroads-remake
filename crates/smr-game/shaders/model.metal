@@ -74,11 +74,8 @@ fragment float4 fragmentShader(Part f [[stage_in]], constant float *u [[buffer(0
     // Opaque buildings cast a solid silhouette. Foliage still needs its
     // texture alpha test, including all four seasonal weights.
     if (u[27]<0 && u[23]>=0.5) return float4(0,0,0,1);
-#endif
-    float4 s=READ(0,f.uv);
-#ifdef INSTANCED
-    float4 t=s*u[19];
-    for (int j=1;j<4;++j) if (u[19+j]!=0) t+=READ(j,f.uv)*u[19+j];
+    float4 t=0;
+    for (int j=0;j<4;++j) if (u[19+j]!=0) t+=surfaceSample(tex[j],smp[j],f.uv)*u[19+j];
     if (u[23]<0.5 && t.a<249.5/255.0) discard_fragment();
     if (u[27]<0) return float4(0,0,0,1);
     t*=f.col;
@@ -91,8 +88,11 @@ fragment float4 fragmentShader(Part f [[stage_in]], constant float *u [[buffer(0
     gain=float3(2,3,10);
     highlight=f.light;
 #else
-    float4 t=s*f.col;
+    // Negative cut means opaque. A shadow needs no material lookup.
     float cut=u[41], lamp=u[55];
+    if (lamp < -0.5 && cut<0) return float4(0,0,0,1-u[79]);
+    float4 s=surfaceSample(tex[0],smp[0],f.uv);
+    float4 t=s*f.col;
     if (t.a<=cut) discard_fragment();
     float alpha=(1-u[79])*(cut<0 ? 1 : t.a);
     if (lamp < -0.5) return float4(0,0,0,alpha);
@@ -108,11 +108,11 @@ fragment float4 fragmentShader(Part f [[stage_in]], constant float *u [[buffer(0
             float3(0.7,0.67,0.56)*saturate(dot(n,normalize(float3(-340,-266,136))))+
             float3(0.426,0.51,0.54)*saturate(dot(n,normalize(float3(27,398,86))))+
             saturate(dot(n,normalize(float3(0.25,-2.02,99.76)-f.world)));
-        return float4(t.rgb*sqrt(mix(paint,float3(1),READ(MAP,f.uv).a))*studio,alpha);
+        return float4(t.rgb*sqrt(mix(paint,float3(1),surfaceSample(tex[MAP],smp[MAP],f.uv).a))*studio,alpha);
     }
     if (u[42]>0.5) return float4((u[42]>1.5 ? s.rgb : t.rgb)*f.light+highlight,alpha);
 #endif
-    float4 m=READ(MAP,f.uv);
+    float4 m=surfaceSample(tex[MAP],smp[MAP],f.uv);
     float3 dx=cross(-dfdy(f.world),n), dy=cross(n,dfdx(f.world));
     float3 tangent=dx*dfdx(f.uv).x-dy*dfdy(f.uv).x;
     float3 bitangent=dx*dfdx(f.uv).y-dy*dfdy(f.uv).y;
@@ -122,11 +122,11 @@ fragment float4 fragmentShader(Part f [[stage_in]], constant float *u [[buffer(0
     float3 v=normalize(cam-f.world);
     float3 d=lin(READ(CUBE,octa(n+float3(0,0,0.5))).rgb)*gain.x;
     float shine=pow(max(dot(n,(v+n)*0.5),0.0f),gain.z);
-    float3 spec=(gain.z>20 ? float3(shine) : saturate(shine*d))*lin(READ(MAP+1,f.uv).rgb);
+    float3 spec=(gain.z>20 ? float3(shine) : saturate(shine*d))*lin(surfaceSample(tex[MAP+1],smp[MAP+1],f.uv).rgb);
     float3 r=reflect(-v,n);
     float turn=max(length(dfdx(r)),length(dfdy(r)));
     float4 e=tex[MAP+3].sample(smp[MAP+3],octa(r),level(max(log2(turn*128+1e-6f),0.0f)));
-    float3 env=gain.y*lin(e.rgb)*lin(READ(MAP+2,f.uv).rgb)*e.a;
+    float3 env=gain.y*lin(e.rgb)*lin(surfaceSample(tex[MAP+2],smp[MAP+2],f.uv).rgb)*e.a;
     float3 c=sqrt(max(d*lin(t.rgb)*mix(paint,float3(1),m.a)*lit+spec+env+highlight,0.0f));
 #ifndef INSTANCED
     if (u[56]>1.5) c*=READ(1,targetUV(q.xy/q.w*0.5+0.5)).r;
