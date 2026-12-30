@@ -17,6 +17,8 @@ pub use gl::GlContext;
 
 #[cfg(target_vendor = "apple")]
 pub use metal::MetalContext;
+#[cfg(target_os = "macos")]
+pub use metal::TriangleScene;
 
 #[derive(Clone, Copy, Debug)]
 pub enum UniformType {
@@ -1098,6 +1100,14 @@ impl ContextInfo {
 }
 
 pub trait RenderingBackend {
+    /// Build a static Metal acceleration structure between passes. Pairs are
+    /// world-space vertices (float3 first) and u16 or u32 triangle indices.
+    #[cfg(target_os = "macos")]
+    fn triangle_scene(&mut self, _meshes: &[(BufferId, BufferId)]) -> Option<TriangleScene> { None }
+
+    #[cfg(target_os = "macos")]
+    fn bind_triangle_scene(&mut self, _scene: &TriangleScene) {}
+
     fn info(&self) -> ContextInfo;
 
     /// Synchronous, bottom-up readback of the current Metal drawable.

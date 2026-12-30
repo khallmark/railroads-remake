@@ -670,9 +670,20 @@ struct WaterTile {
     patches: Vec<[Vec4; 2]>,
 }
 
+#[cfg(target_os = "macos")]
+struct WaterRays {
+    track: Option<u64>,
+    ready: bool,
+    // Remember failure too, so a low-memory or unsupported Mac doesn't retry every frame.
+    scene: Option<mq::TriangleScene>,
+    line: Option<Line>,
+}
+
 /// The water's surface.
 struct Water {
     line: Line,
+    #[cfg(target_os = "macos")]
+    rays: Option<WaterRays>,
     uniforms: WaterUniforms,
     /// Of each tile of the terrain; none where it is dry.
     tiles: Vec<Option<WaterTile>>,
@@ -718,6 +729,8 @@ impl Water {
             })
             .collect::<Result<_>>()?;
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            rays: None,
             line: pipeline(
                 WATER_VS,
                 fragment,
@@ -928,6 +941,12 @@ impl Terrain3d {
     /// Rebuild the terrain under samples `c0..c1`, `r0..r1` after `world` heights or
     /// materials changed there (track earthworks).
     pub fn refresh(&mut self, world: &World, (c0, c1, r0, r1): (usize, usize, usize, usize)) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        if let Some(rays) = &mut self.water.rays {
+            rays.scene = None;
+            rays.track = None;
+            rays.ready = false;
+        }
         // slopes change two samples around, weights two more (kernel)
         let (c0, r0, c1, r1) = (c0.saturating_sub(2), r0.saturating_sub(2), (c1 + 2).min(world.grid), (r1 + 2).min(world.grid));
         terrain_mat::update_region(world, &|c, r| world.slope(c, r), &mut self.mats, &mut self.weights, (c0, c1, r0, r1));
@@ -1050,6 +1069,68 @@ impl Terrain3d {
         self.draw_waves(view_proj);
     }
 
+    /// Static world geometry survives camera movement. Moving trains, trees and
+    /// buildings remain in the animated planar color pass.
+    #[cfg(target_os = "macos")]
+    pub fn trace_water<'a>(&mut self, enabled: bool, track: u64, bridges: impl Iterator<Item = &'a crate::meshes::GpuModel>) {
+        if !enabled || !crate::native_metal() {
+            self.water.rays = None;
+            return;
+        }
+        if let Some(rays) = self.water.rays.as_mut().filter(|r| r.track == Some(track)) {
+            if !rays.ready
+                && let Some(success) = rays.scene.as_mut().and_then(mq::TriangleScene::poll)
+            {
+                if success {
+                    rays.ready = true;
+                    eprintln!("Metal ray-traced water ready");
+                } else {
+                    rays.scene = None;
+                    eprintln!("Metal ray tracing build failed, using planar water");
+                }
+            }
+            return;
+        }
+        let mut line = self.water.rays.take().and_then(|r| r.line);
+        // The same indexed buffers used for drawing already have world-space
+        // float3 positions first. Restrict intersections to water-bearing tiles
+        // at full detail. Distant dry land stays in the planar pass.
+        let banks = self
+            .tiles
+            .iter()
+            .zip(&self.water.tiles)
+            .filter(|(_, water)| water.is_some())
+            .flat_map(|(tile, _)| tile)
+            .flat_map(|b| &b.meshes)
+            .map(Still::geometry);
+        let buffers: Vec<_> = banks
+            .chain(bridges.flat_map(|b| b.bridge_meshes()))
+            .filter_map(|m| match m {
+                direct::Mesh::Metal(mesh) => Some(mesh.triangles()),
+                _ => None,
+            })
+            .collect();
+        // SAFETY: before the mirror pass on the render thread.
+        let mut scene = unsafe { get_internal_gl() }.quad_context.triangle_scene(&buffers);
+        if scene.is_some() && line.is_none() {
+            let blend = BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::OneMinusValue(BlendValue::SourceAlpha));
+            let images = ["RayWater", "N1", "Sky", "Plain", "Shadow", "Clouds", "Mirror", "Bed"];
+            match pipeline(WATER_VS, "", PipelineParams { color_blend: Some(blend), ..solid() }, &images, &[]) {
+                Ok(shader) => line = Some(shader),
+                Err(e) => {
+                    eprintln!("Metal water shader unavailable: {e:#}");
+                    scene = None;
+                }
+            }
+        }
+        if scene.is_some() {
+            eprintln!("Metal ray-traced water: {} indexed meshes", buffers.len());
+        } else {
+            eprintln!("Metal ray tracing unavailable, using planar water");
+        }
+        self.water.rays = Some(WaterRays { track: Some(track), ready: false, scene, line });
+    }
+
     /// Whether there is water in this view.
     pub fn water_in(&self, view_proj: Mat4) -> bool {
         let frustum = Frustum::new(view_proj);
@@ -1060,6 +1141,11 @@ impl Terrain3d {
     pub fn reflect(&self, camera: Mat4, mirror: Mat4, side: f32, draw: impl FnOnce()) {
         #[cfg(target_vendor = "apple")]
         if crate::native_metal() {
+            // A ray hit can project outside the planar wave distortion bounds.
+            #[cfg(target_os = "macos")]
+            if self.water.rays.as_ref().is_some_and(|r| r.ready) {
+                return draw();
+            }
             let visible = Frustum::new(camera);
             let patches = self.water.tiles.iter().flatten().filter(|t| t.mesh.seen(&visible)).flat_map(|t| &t.patches);
             return direct::clipped(reflection_bounds(&visible, mirror, side, self.water.slope, patches), side, draw);
@@ -1101,6 +1187,18 @@ impl Terrain3d {
         let [n0, n1, sky, simple] = [frame(0), frame(1), &w.sky, &w.plain].map(picture);
         let images = [n0, n1, sky, simple, self.shade(), or_none(&w.clouds), or_none(&w.mirror), or_none(&w.bed)];
         direct::draw(|pen| {
+            #[cfg(target_os = "macos")]
+            let rays = w.rays.as_ref().filter(|r| r.ready && !plain && w.mirror.is_some());
+            #[cfg(target_os = "macos")]
+            if let Some(WaterRays { line: Some(line), scene: Some(scene), .. }) = rays {
+                pen.line(line);
+                if let direct::Pen::Metal(p) = pen {
+                    p.bind_scene(scene);
+                }
+            } else {
+                pen.line(&w.line);
+            }
+            #[cfg(not(target_os = "macos"))]
             pen.line(&w.line);
             pen.numbers(&uniforms);
             pen.pictures(&images, images.len());

@@ -270,6 +270,43 @@ struct FrameCounters {
     upload_bytes: u64,
 }
 
+#[cfg(target_os = "macos")]
+pub struct TriangleScene {
+    raw: ObjcId,
+    build: ObjcId,
+}
+
+#[cfg(target_os = "macos")]
+impl TriangleScene {
+    /// None while encoding or executing. The render queue may only read
+    /// the structure after the independent build queue has finished.
+    pub fn poll(&mut self) -> Option<bool> {
+        unsafe {
+            if self.build.is_null() { return Some(true); }
+            let status: usize = msg_send![self.build, status];
+            match status {
+                4 => { // MTLCommandBufferStatusCompleted
+                    let () = msg_send![self.build, release];
+                    self.build = nil;
+                    Some(true)
+                }
+                5 => Some(false), // MTLCommandBufferStatusError
+                _ => None,
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for TriangleScene {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.build.is_null() { let () = msg_send![self.build, release]; }
+            let () = msg_send![self.raw, release];
+        }
+    }
+}
+
 pub struct MetalContext {
     #[cfg(target_os = "ios")]
     counters: Option<FrameCounters>,
@@ -853,6 +890,87 @@ impl RenderingBackend for MetalContext {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn triangle_scene(&mut self, meshes: &[(BufferId, BufferId)]) -> Option<TriangleScene> {
+        #[repr(C)]
+        struct Sizes {
+            structure: usize,
+            scratch: usize,
+            refit: usize,
+        }
+        assert!(self.render_encoder.is_none());
+        if meshes.is_empty() { return None; }
+        unsafe {
+            let available: BOOL = msg_send![self.device, respondsToSelector:sel!(supportsRaytracingFromRender)];
+            if available != YES { return None; }
+            let supported: BOOL = msg_send![self.device, supportsRaytracingFromRender];
+            if supported != YES { return None; }
+
+            let all = msg_send_![class!(NSMutableArray), array];
+            for &(vertices, indices) in meshes {
+                let v = &self.buffers[vertices.0];
+                let i = &self.buffers[indices.0];
+                if v.raw.is_null() || i.raw.is_null() || v.stream || i.stream || v.element_size < 12 {
+                    return None;
+                }
+                let kind = match i.element_size {
+                    2 => MTLIndexType::UInt16,
+                    4 => MTLIndexType::UInt32,
+                    _ => return None,
+                };
+                let count = i.size / (3 * i.element_size);
+                if count == 0 { return None; }
+                let g = msg_send_![class!(MTLAccelerationStructureTriangleGeometryDescriptor), descriptor];
+                let () = msg_send![g, setVertexBuffer:v.raw];
+                let () = msg_send![g, setVertexStride:v.element_size];
+                let () = msg_send![g, setIndexBuffer:i.raw];
+                let () = msg_send![g, setIndexType:kind];
+                let () = msg_send![g, setTriangleCount:count];
+                let () = msg_send![g, setOpaque:YES];
+                let () = msg_send![all, addObject:g];
+            }
+            let desc = msg_send_![class!(MTLPrimitiveAccelerationStructureDescriptor), descriptor];
+            let () = msg_send![desc, setGeometryDescriptors:all];
+            let sizes: Sizes = msg_send![self.device, accelerationStructureSizesWithDescriptor:desc];
+            let scene = msg_send_![self.device, newAccelerationStructureWithSize:sizes.structure];
+            if scene.is_null() { return None; }
+            let mut scene = TriangleScene { raw: scene, build: nil };
+            let scratch = msg_send_![self.device, newBufferWithLength:sizes.scratch.max(1) options:MTLResourceOptions::StorageModePrivate];
+            if scratch.is_null() { return None; }
+
+            // These immutable buffers were filled by the CPU. No dependency
+            // on this frame's render queue. Commands retain their inputs.
+            let queue = msg_send_![self.device, newCommandQueue];
+            if queue.is_null() {
+                let () = msg_send![scratch, release];
+                return None;
+            }
+            let commands = msg_send_![queue, commandBuffer];
+            let () = msg_send![queue, release];
+            let encoder = msg_send_![commands, accelerationStructureCommandEncoder];
+            if encoder.is_null() {
+                let () = msg_send![scratch, release];
+                return None;
+            }
+            let () = msg_send![encoder, buildAccelerationStructure:scene.raw
+                descriptor:desc scratchBuffer:scratch scratchBufferOffset:0usize];
+            let () = msg_send![encoder, endEncoding];
+            let () = msg_send![scratch, release];
+            scene.build = msg_send_![commands, retain];
+            let () = msg_send![commands, commit];
+            Some(scene)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn bind_triangle_scene(&mut self, scene: &TriangleScene) {
+        assert!(scene.build.is_null(), "unfinished triangle scene");
+        let encoder = self.render_encoder.expect("triangle scene outside render pass");
+        unsafe {
+            let () = msg_send![encoder, setFragmentAccelerationStructure:scene.raw atBufferIndex:1usize];
+        }
+    }
+
     fn discard_render_pass_depth(&mut self, pass: RenderPass) {
         if self.target == Some(pass) {
             self.finish_pending(true);
@@ -932,7 +1050,7 @@ impl RenderingBackend for MetalContext {
             if library.is_null() {
                 let description: ObjcId = msg_send![error, localizedDescription];
                 let string = apple_util::nsstring_to_string(description);
-                panic!("Shader {}", string);
+                return Err(ShaderError::LinkError(string));
             }
 
             let vertex_function: ObjcId = msg_send![library, newFunctionWithName: apple_util::str_to_nsstring("vertexShader")];

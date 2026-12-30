@@ -40,6 +40,12 @@ Use **Options → Optics** for the following controls. They start off or at the 
 
 - **Anisotropic Filtering** keeps angled textures sharper, up to 16× where supported.
 - **Reflection Resolution** sets the shoreline reflection texture to 512, 1024 or 2048 pixels per side.
+- **Ray-Traced Water** is an experimental Mac option, off by default. Select **Native Metal**,
+  enable **Water Reflections** and choose Medium or High shader quality under Graphics.
+  On a supported Mac, each visible patch of water reflects rays from the wave normals against
+  shoreline and bridge triangles. The mirrored view supplies color, including moving trains.
+  Planar reflections continue while geometry builds or if the GPU cannot trace rays.
+  Water-heavy views can cost extra GPU time. Turn the option off to compare the same scene.
 - **FXAA** smooths contrast edges in the rendered scene. You can combine it with the hardware
   anti-aliasing setting under Graphics.
 - **Depth of Field** focuses on the camera target. **Camera Motion Blur** follows the camera as

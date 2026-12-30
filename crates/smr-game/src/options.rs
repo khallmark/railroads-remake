@@ -55,6 +55,8 @@ pub struct Options {
     /// Whether water mirrors what stands by it (EnableReflections, which only the original's
     /// Settings.ini has).
     pub reflections: bool,
+    #[cfg(target_os = "macos")]
+    pub ray_water: bool,
     /// Size of the window when it opens, and how many samples make a dot of it (0: one).
     pub window: (u32, u32),
     pub samples: i32,
@@ -135,6 +137,8 @@ impl Default for Options {
             copy_consists: true,
             no_clouds: false,
             reflections: true,
+            #[cfg(target_os = "macos")]
+            ray_water: false,
             window: (1280, 900),
             samples: 4,
             metal_samples: 0,
@@ -663,6 +667,12 @@ const SECTIONS: [Section; 9] = [
                 |o| o.volumetrics.min(2),
                 |o, k| o.volumetrics = k,
             ),
+            #[cfg(target_os = "macos")]
+            Row::Check(
+                "Ray-Traced Water",
+                "Experimental. Trace shoreline and bridge reflections on supported Macs. Requires Native Metal and Water Reflections. Costs GPU time.",
+                |o| &mut o.ray_water,
+            ),
         ],
     ),
     // its rows are the commands of the key map
@@ -837,6 +847,8 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
         "Optics" => match i {
             0 | 1 => list(50.0, 64.0 + k * 90.0, 300.0),
             2 => check(50.0, 244.0, 300.0),
+            #[cfg(target_os = "macos")]
+            7 => check(50.0, 304.0, 300.0),
             3..=5 => slider(400.0, 64.0 + (k - 3.0) * 90.0, 300.0),
             _ => list(400.0, 334.0, 300.0),
         },
@@ -1420,6 +1432,20 @@ mod tests {
         assert_eq!(Driver::active(), Driver::Metal);
         next.driver = Some(Driver::Metal);
         assert_eq!(next.replacement(&before), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ray_water_is_opt_in_and_independent_of_planar_reflections() {
+        let mut legacy = Options::read(br#"{"reflections":false}"#).unwrap();
+        assert!(!legacy.ray_water);
+        legacy.ray_water = true;
+        let read = Options::read(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(read.ray_water && !read.reflections);
+        let rows = SECTIONS.iter().find(|s| s.0 == "Optics").unwrap().1;
+        assert!(matches!(rows[2], Row::Check("FXAA", ..)));
+        assert!(matches!(rows[6], Row::Choice("Volumetric Lighting", ..)));
+        assert!(matches!(rows[7], Row::Check("Ray-Traced Water", ..)));
     }
 
     #[cfg(target_vendor = "apple")]

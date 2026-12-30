@@ -139,6 +139,11 @@ impl Still {
         self.any && f.sees_aligned(self.min, self.max)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn geometry(&self) -> &direct::Mesh {
+        &self.mesh
+    }
+
     pub fn draw(&self, pen: &mut Pen) {
         pen.draw(&self.mesh, 1);
     }

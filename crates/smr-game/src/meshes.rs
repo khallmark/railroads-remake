@@ -284,6 +284,12 @@ impl Laid {
 }
 
 impl GpuModel {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn bridge_meshes(&self) -> impl Iterator<Item = &Mesh> {
+        // Only called for Laid models, already baked into world space.
+        self.parts.iter().filter(|p| !p.surface.sheer && !p.held).map(|p| &p.mesh)
+    }
+
     pub fn new(min: Vec3, max: Vec3) -> Self {
         Self { parts: Vec::new(), min, max, posed: false }
     }

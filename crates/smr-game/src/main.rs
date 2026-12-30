@@ -3946,6 +3946,8 @@ async fn play(
         let (water, level) = (terrain.quality() > 0 && terrain.water_in(matrix), game.world.water_level(0, 0));
         let mirrors = opts.reflections && water;
         if let Some(m) = models.as_mut().filter(|_| mirrors) {
+            #[cfg(target_os = "macos")]
+            terrain.trace_water(opts.ray_water, m.track_key, m.track.iter().filter_map(|(_, piece)| piece.bridges.as_ref()));
             mirror.resolution(opts.mirror_quality);
             let side = mirror.picture.width();
             mirror.over(matrix, level, |view| {

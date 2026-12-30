@@ -44,6 +44,8 @@ impl Line {
             Some("S0") if takes.pictures.len() == 11 => source!("terrain", "#define BUMPS 1\n"),
             Some("S0") => source!("terrain"),
             Some("N0") => source!("water"),
+            #[cfg(target_os = "macos")]
+            Some("RayWater") => source!("water", "#define TRACE_WATER 1\n"),
             Some("Foam") => source!("wave"),
             Some("Texture") if takes.vertex.len() == 4 => source!("model", "#define POSED 1\n"),
             Some("Texture") => source!("model"),
@@ -115,6 +117,11 @@ pub struct Mesh {
     count: i32,
 }
 impl Mesh {
+    #[cfg(target_os = "macos")]
+    pub fn triangles(&self) -> (mq::BufferId, mq::BufferId) {
+        (self.ids[0], self.triangles.0)
+    }
+
     pub fn new<I: Copy>(vertices: Vec<Rc<Buffer>>, triangles: &[I]) -> Self {
         // SAFETY: render thread.
         let id = unsafe { get_internal_gl() }.quad_context.new_buffer(
@@ -131,6 +138,11 @@ pub struct Pen<'a> {
     pictures: Vec<Picture>,
 }
 impl Pen<'_> {
+    #[cfg(target_os = "macos")]
+    pub fn bind_scene(&mut self, scene: &mq::TriangleScene) {
+        self.ctx.bind_triangle_scene(scene);
+    }
+
     pub fn line(&mut self, line: &Line) {
         if self.line != Some(line.pipeline) {
             self.ctx.apply_pipeline(&line.pipeline);
