@@ -432,6 +432,14 @@ mod tests {
             for size in 0..bigmap::SIZES {
                 let w = World::load_layout(&install, &folder, Layout { size, seed: 1830 + u32::from(size), ..Layout::default() }).unwrap();
                 let k = w.spread();
+                let edge = w.grid_to_world([0., 0.])[1];
+                assert_eq!(w.scenery_visibility([w.map_half(), -w.map_half()]), 1.);
+                for side in [-edge, edge] {
+                    assert_eq!(w.scenery_visibility([side, 0.]), 0.);
+                    assert_eq!(w.scenery_visibility([0., side]), 0.);
+                    let midway = w.scenery_visibility([side * 0.9, 0.]);
+                    assert!(midway > 0. && midway < 1.);
+                }
                 let count = w.cities.len();
                 eprintln!("{folder} {size} {count}");
                 if folder == "Santa" {

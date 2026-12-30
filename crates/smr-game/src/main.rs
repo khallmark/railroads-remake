@@ -3677,7 +3677,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         smr_game::light::set_direction(sun);
         // so the edge of the map shows, and through the edges of the gravel
-        clear_background(Color::from_rgba(107, 115, 52, 255));
+        clear_background(smr_game::scene3d::HAZE);
         set_camera(&camera);
         perf::mark("maps");
         if let Some(m) = models.as_mut() {
