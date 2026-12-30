@@ -310,3 +310,21 @@ fn example_scripts_run_without_installed_data() {
     w.scripts.mods.get_mut("MetropolisMarket").unwrap().code.clear();
     assert!(w.restore_scripts(&mut data, 1900).is_err());
 }
+
+#[test]
+fn interface_is_optional_even_for_saved_games() {
+    let _mods = crate::files::Modded::game();
+    let root = std::env::temp_dir().join(format!("rr-ui-{}", std::process::id()));
+    let folder = root.join("Packs/Tool/Lua");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("ui.json"), r#"{"api":1,"id":"Tool"}"#).unwrap();
+    std::fs::write(folder.join("ui.lua"), "return {title='Independent tool'}").unwrap();
+    let on = &["Tool".to_string()];
+    assert!(crate::files::mods(&root).iter().any(|m| m.id == "Tool" && m.scripted && m.waits));
+    assert!(interface::discover(&root, &[]).unwrap().is_empty());
+    assert_eq!(interface::discover(&root, on).unwrap()[0].id, "Tool");
+    std::fs::write(folder.join("ui.json"), "{").unwrap();
+    assert!(interface::discover(&root, on).is_err());
+    assert!(Scripts::load(&root, on).unwrap().mods.is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}

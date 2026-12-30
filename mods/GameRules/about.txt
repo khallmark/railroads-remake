@@ -1,0 +1,2 @@
+Game Rules
+An experimental Lua alternative for Customize and Ctrl+R. Right Now actions take effect immediately.

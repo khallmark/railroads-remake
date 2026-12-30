@@ -58,6 +58,7 @@ pub mod render_model;
 pub mod rules;
 pub mod scene3d;
 mod scripting;
+pub use scripting::interface;
 mod sliding;
 pub mod stands;
 pub mod steel;
