@@ -10,6 +10,7 @@ use crate::reports;
 use crate::tips;
 use crate::ui::{self, Face, Fill};
 use smr_game::goals::Era;
+use smr_game::landscape::Layout;
 use smr_game::{maps, world};
 use std::path::Path;
 
@@ -20,14 +21,11 @@ pub struct Setup {
     /// Routing Difficulty Level: 0 Easy, 1 Medium.
     pub routing: u8,
     pub rivals: usize,
-    /// Map size (ours): 0 the scenario's own, 1 large, 2 huge.
-    pub size: u8,
-    pub original_sites: bool,
+    /// The exact layout shown in Scenario Setup, including the generation seed.
+    pub layout: Layout,
     /// Start (month, year) and End Year, from the eras.
     pub start: Option<(u32, u32)>,
     pub end_year: Option<u32>,
-    /// Randomize landscape, Randomize city locations.
-    pub random: [bool; 2],
     /// Test mode: unlimited cash (ours).
     pub unlimited: bool,
     /// What the game goes by (ours).
@@ -37,7 +35,7 @@ pub struct Setup {
 struct Entry {
     folder: String,
     name: String,
-    thumb: Option<Texture2D>,
+    install: std::path::PathBuf,
     eras: Vec<Era>,
     /// szSubtitle of the scenario.
     subtitle: String,
@@ -52,16 +50,11 @@ impl Entry {
         let files = world::ScenarioFiles::find(install, &folder).ok()?;
         let tree = world::read_xml(&files.xml).ok()?.tree;
         let name = tree.value("szMapName").filter(|n| !n.is_empty()).unwrap_or(&folder).to_string();
-        let thumb = files.thumbnail().and_then(|p| std::fs::read(p).ok()).and_then(|b| smr_game::dds::decode(&b).ok()).map(|img| {
-            let t = Texture2D::from_rgba8(img.width as u16, img.height as u16, &img.pixels);
-            t.set_filter(FilterMode::Linear);
-            t
-        });
         let eras = smr_game::goals::parse_eras(&tree, &[]);
         let text = |k: &str| tree.value(k).map(str::to_string).unwrap_or_default();
         let (subtitle, description) = (text("szSubtitle"), text("szDescription").trim().to_string());
         let currency = world::currency(&tree);
-        Some(Self { folder, name, thumb, eras, subtitle, description, currency })
+        Some(Self { folder, name, install: install.to_owned(), eras, subtitle, description, currency })
     }
 }
 
@@ -108,7 +101,8 @@ enum Combo {
 /// boxes) and Ok / Cancel. Last choices are kept like the original's Settings.ini Last*.
 /// The eras chosen last are kept even with Cancel.
 /// `None` = Cancel (back to the main menu).
-pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
+pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<Setup> {
+    let mut preview = crate::map_preview::Preview::default();
     // the tutorial has a button of its own in the main menu
     let own = world::scenarios(install).into_iter().filter(|s| s.0 != "Tutorial");
     let mut list: Vec<Entry> = own.filter_map(|(folder, _)| Entry::new(install, folder)).collect();
@@ -230,13 +224,10 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         let frame_r = at(485.0, 0.0, 549.0, 547.0);
         reports::skin(tex, "featuretrain/topwindow.tga", frame_r, [51.0; 4], Fill::Tile, WHITE);
         let map = at(501.0, 16.0, 517.0, 515.0);
-        let any = if random[0] { tex.get("map_random_thumbnail.dds") } else { None };
-        match any.as_ref().or(e.thumb.as_ref()) {
-            Some(t) => {
-                draw_texture_ex(t, map.x, map.y, WHITE, DrawTextureParams { dest_size: Some(vec2(map.w, map.h)), ..Default::default() })
-            }
-            None => draw_rectangle(map.x, map.y, map.w, map.h, DARKGRAY),
-        }
+        let layout = Layout { seed, land: random[0], cities: random[1], size: size as u8, ..Layout::default() }
+            .with_original_sites(&e.folder, original_sites);
+        let pointer = if down.is_down() { Vec2::NEG_ONE } else { mouse };
+        let ready = preview.draw(&e.install, &e.folder, layout, map, pointer);
         // the controls bar
         let bar = at(0.0, 550.0, 1034.0, 121.0);
         for (x, w) in [(0.0, 238.0), (238.0, 467.0), (705.0, 329.0)] {
@@ -266,7 +257,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         let ais: Vec<String> = (0..=smr_game::players::MAX_RIVALS).map(|i| i.to_string()).collect();
         let sizes: Vec<String> =
             ["Original", "Large (1.5x)", "Huge (2x)"].into_iter().take(if own { 1 } else { 3 }).map(String::from).collect();
-        let enhanced = smr_game::landscape::Layout::has_enhanced_sites(&e.folder);
+        let enhanced = Layout::has_enhanced_sites(&e.folder);
         let fixed = !random[0] && !random[1];
         let placement = if !fixed {
             vec!["Randomized map".to_string()]
@@ -444,11 +435,9 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
                     difficulty,
                     routing: routing as u8,
                     rivals,
-                    size: size as u8,
-                    original_sites,
+                    layout,
                     start: e.eras.get(first).map(|x| x.begin),
                     end_year: e.eras.get(last).map(|x| x.end.1),
-                    random,
                     unlimited,
                     rules,
                 });
@@ -456,7 +445,8 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         }
         frame += 1;
         if let Some(p) = &shot
-            && frame == crate::shown_frame(&args)
+            && frame >= crate::shown_frame(&args)
+            && ready
         {
             crate::screen_picture().export_png(p);
             std::process::exit(0);
