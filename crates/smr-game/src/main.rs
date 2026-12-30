@@ -2430,7 +2430,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 Some(Ask::Sell(c)) => _ = game.sell_share(c),
                 Some(Ask::Route(i)) => buy = Some(BuyDialog::for_train(&game, i)),
                 Some(Ask::Upgrade(i)) => buy = Some(BuyDialog { runs: true, ..BuyDialog::to_swap(&game, i) }),
-                Some(Ask::Customize(i)) => customize = Some(Customize { report: true, ..Customize::new(i, game.trains[i].look()) }),
+                Some(Ask::Customize(i)) => {
+                    customize = Some(Customize { report: true, ..Customize::new(i, game.trains[i].look()) });
+                    windows::raise(windows::PAINT);
+                }
                 Some(Ask::Scrap(i)) => {
                     message = refusal(game.sell_train(i));
                     (sel_train, lock_train) = (None, false);
@@ -2904,6 +2907,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     if customize.is_none() {
                         customize = Some(Customize { tool: tool != Tool::Look, ..Customize::new(i, game.trains[i].look()) });
                     }
+                    windows::raise(windows::PAINT);
                     Ok(String::new())
                 }
                 (Act::Rename, Some(i)) => {
