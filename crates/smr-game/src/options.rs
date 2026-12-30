@@ -606,6 +606,12 @@ fn change_key(state: &mut State, new: Chord) {
 }
 
 fn edit_keys(state: &mut State, mouse: Vec2, click: bool, escape: bool) -> bool {
+    // A preset click also ends capture, even when reapplying the active layout.
+    if click && let Some(left) = [false, true].into_iter().find(|&left| layout_rect(left).contains(mouse)) {
+        state.hot = false;
+        keys::choose_layout(left);
+        return true;
+    }
     if state.hot {
         if escape || click {
             state.hot = false;
@@ -622,12 +628,6 @@ fn edit_keys(state: &mut State, mouse: Vec2, click: bool, escape: bool) -> bool 
     }
     if !click {
         return false;
-    }
-    if let Some(left) = [false, true].into_iter().find(|&left| layout_rect(left).contains(mouse)) {
-        // Reapply even the active preset so one click can undo custom bindings.
-        // Like individual edits, this is only written when the player chooses OK.
-        keys::choose_layout(left);
-        return true;
     }
     if let Some(group) = (0..GROUPS_KEYS.len()).find(|&i| group_rect(i).contains(mouse)) {
         state.group = group;
