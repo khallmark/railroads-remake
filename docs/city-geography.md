@@ -1,9 +1,18 @@
 # City geography in Extended
 
-For a new game with both randomization boxes off, the eight geographic scenarios and
-the tutorial use fixed sites. The 1.5× map adds a regional set of towns. The 2× map
-keeps those towns and adds the rest of the region's list. The seed can still change
-town size, orientation and industries.
+In Scenario Setup, hover over a city marker to see its name. Changing the
+map size, placement or randomization rebuilds the preview with the same
+terrain, cities and seed the game will use. A marker shows a city's center.
+
+**Enhanced city placement** is the default. With both randomization boxes off,
+the eight geographic scenarios and the tutorial use fixed sites. The 1.5× map
+adds regional towns. The 2× map keeps those towns and adds the rest of the
+region's list. The seed can still change town size, orientation and industries.
+
+**Original city placement** uses the scenario coordinates and the regular
+extra-town generator. Use `--original-city-placement` to select it on the
+command line. Setup remembers the choice for new games. Randomized maps
+and scenarios without corrections keep their own placement rules.
 
 The original game maps compress distances, simplify rivers and omit some waterways.
 An atlas site is an approximation chosen for that map. The reference points were
