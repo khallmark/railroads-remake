@@ -386,6 +386,9 @@ impl RenderPass {
 
 impl Drop for RenderPass {
     fn drop(&mut self) {
+        if !crate::context_attached() {
+            return;
+        }
         // Safety: if strong_count < 2, this is the last strong ref.
         // No new strong references can be created after this point.
         if Arc::strong_count(&self.render_pass) < 2 {
@@ -645,6 +648,9 @@ pub struct Texture2D {
 
 impl Drop for TextureSlotGuarded {
     fn drop(&mut self) {
+        if !crate::context_attached() {
+            return;
+        }
         let ctx = get_context();
         ctx.textures.schedule_removed(self.0);
     }

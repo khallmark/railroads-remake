@@ -1,5 +1,5 @@
 //! Single-window UIKit host. UIKit calls these functions on its main thread.
-//! One display link drives either an MTKView or a GL layer for the life of the app.
+//! One display link survives replacement of the MTKView or GL layer.
 use super::{angle::Surface, Clipboard, NativeDisplayData, Request};
 use crate::{
     conf::{AppleGfxApi, Conf},
@@ -33,6 +33,7 @@ thread_local! {
 
 extern "C" {
     fn ipad_main(metal: bool, angle: bool, retina: bool);
+    fn ipad_replace_view(metal: bool, angle: bool, retina: bool);
     fn ipad_gl_proc(name: *const c_char) -> Option<unsafe extern "C" fn()>;
 }
 
@@ -54,7 +55,7 @@ unsafe extern "C" fn ipad_frame(layer: *mut c_void, width: i32, height: i32, sca
         let window = slot.get_or_insert_with(|| {
             let (sender, requests) = mpsc::channel();
             let (gfx_api, factory) = START.with(|slot| slot.take().unwrap());
-            crate::set_display(NativeDisplayData {
+            crate::set_or_replace_display(NativeDisplayData {
                 gfx_api,
                 view: layer.cast(),
                 high_dpi: true,
@@ -91,6 +92,19 @@ unsafe extern "C" fn ipad_frame(layer: *mut c_void, width: i32, height: i32, sca
             surface.present();
         }
     });
+}
+
+// Called by the display link after drawFrame/drawRect has returned.
+#[no_mangle]
+unsafe extern "C" fn ipad_finish_frame() {
+    if let Some((conf, factory)) = crate::replacement() {
+        if let Some(mut old) = WINDOW.take() {
+            old.handler.before_view_replacement();
+        }
+        let api = conf.platform.apple_gfx_api;
+        START.with(|slot| *slot.borrow_mut() = Some((api, factory)));
+        ipad_replace_view(api == AppleGfxApi::Metal, conf.platform.apple_angle, conf.high_dpi);
+    }
 }
 
 #[no_mangle]

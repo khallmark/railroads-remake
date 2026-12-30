@@ -9,6 +9,7 @@ pub struct Lens {
     shader: Option<Paint>,
     previous: Option<Mat4>,
     failed: bool,
+    samples: i32,
 }
 
 fn enabled(o: &Options) -> bool {
@@ -96,7 +97,8 @@ impl Lens {
     /// after drawing to retain its multisample and depth behavior.
     pub fn world_target(&mut self, o: &Options) -> Option<RenderTarget> {
         let (w, h) = screen::pixels();
-        if !enabled(o) || self.failed || w == 0 || h == 0 {
+        let samples = if smr_game::native_metal() { o.metal_samples } else { 0 };
+        if (!enabled(o) && samples < 2) || self.failed || w == 0 || h == 0 {
             self.scene = None;
             self.previous = None;
             return None;
@@ -111,9 +113,22 @@ impl Lens {
                 }
             }
         }
-        if self.scene.as_ref().is_none_or(|s| s.texture.size() != vec2(w as f32, h as f32)) {
+        if self.samples != samples || self.scene.as_ref().is_none_or(|s| s.texture.size() != vec2(w as f32, h as f32)) {
             self.previous = None;
+            self.samples = samples;
             self.scene = target(w, h);
+            if samples > 1
+                && let Some(scene) = &self.scene
+            {
+                let pass = scene.render_pass.raw_miniquad_id();
+                // SAFETY: the render thread has not yet started this pass.
+                let ctx = unsafe { get_internal_gl() }.quad_context;
+                if !ctx.multisample_pass(pass, samples) {
+                    eprintln!("Metal: {samples}x MSAA unavailable, using a single sample");
+                } else {
+                    eprintln!("Metal: {samples}x MSAA at {w}x{h}");
+                }
+            }
         }
         if self.scene.is_none() {
             self.failed = true;

@@ -494,6 +494,11 @@ pub mod test {
     pub static ONCE: std::sync::Once = std::sync::Once::new();
 }
 
+fn context_attached() -> bool {
+    thread_assert::same_thread();
+    unsafe { CONTEXT.is_some() }
+}
+
 fn get_context() -> &'static mut Context {
     thread_assert::same_thread();
 
@@ -515,6 +520,15 @@ struct Stage {
 }
 
 impl EventHandler for Stage {
+    #[cfg(target_vendor = "apple")]
+    fn before_view_replacement(&mut self) {
+        // Release game-owned handles first. Context-owned guards must never
+        // reach back into a partially destroyed or newly installed renderer.
+        self.main_future = Box::pin(async {});
+        let old = unsafe { CONTEXT.take() };
+        drop(old);
+    }
+
     fn resize_event(&mut self, width: f32, height: f32) {
         let _z = telemetry::ZoneGuard::new("Event::resize_event");
         get_context().screen_width = width;

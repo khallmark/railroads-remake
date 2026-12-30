@@ -478,6 +478,8 @@ fn metal(s: &str, x: f32, y: f32, size: f32, face: Face) {
 /// What the main menu leads to.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Choice {
+    #[cfg(target_vendor = "apple")]
+    Rebuild(smr_game::driver::Driver),
     Tutorial,
     SinglePlayer,
     LoadGame,
@@ -614,6 +616,10 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
             if let crate::options::Outcome::Close(keep) = crate::options::update(&mut opts, mouse) {
                 if keep {
                     opts.save();
+                    #[cfg(target_vendor = "apple")]
+                    if let Some(driver) = opts.replacement(snap) {
+                        return Choice::Rebuild(driver);
+                    }
                     if !opts.check_updates {
                         check = None;
                     }

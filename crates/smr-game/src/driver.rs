@@ -1,5 +1,4 @@
-//! Resolve the preference once, before creating the window. A pending selection
-//! must never change the API used by resources in the current process.
+//! Only publish the new driver after the old game resources have been dropped.
 use macroquad::miniquad as mq;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -12,10 +11,10 @@ pub enum Driver {
     Metal,
 }
 
-static ACTIVE: OnceLock<Driver> = OnceLock::new();
+thread_local! { static ACTIVE: std::cell::Cell<Option<Driver>> = const { std::cell::Cell::new(None) }; }
 
 pub(crate) fn is_metal() -> bool {
-    ACTIVE.get() == Some(&Driver::Metal)
+    ACTIVE.get() == Some(Driver::Metal)
 }
 
 impl Driver {
@@ -37,7 +36,7 @@ impl Driver {
     pub fn description(self) -> [&'static str; 2] {
         match self {
             Self::OpenGl => ["Uses Apple's built-in graphics driver.", "No translation, but a legacy API."],
-            Self::Metal => ["Direct Metal rendering, no translation.", "FXAA available, no MSAA."],
+            Self::Metal => ["Direct Metal rendering, no translation.", "MSAA, FXAA and texture filtering."],
             Self::Angle => ["Runs GL shaders on Metal.", "Translation can add overhead."],
         }
     }
@@ -58,11 +57,16 @@ impl Driver {
     }
 
     pub fn active() -> Self {
-        *ACTIVE.get().expect("driver selected before the window opens")
+        ACTIVE.get().expect("driver selected before the window opens")
+    }
+
+    pub fn activate(driver: Self) {
+        ACTIVE.set(Some(driver));
+        eprintln!("Graphics driver: {}", driver.name());
     }
 
     pub fn start(saved: Option<Self>) -> Self {
-        *ACTIVE.get_or_init(|| {
+        ACTIVE.get().unwrap_or_else(|| {
             let requested = std::env::args().skip_while(|a| a != "--driver").nth(1);
             let requested = match requested.as_deref() {
                 Some("opengl") => Some(Self::OpenGl),
@@ -74,7 +78,7 @@ impl Driver {
             if requested.is_some_and(|d| d != active) {
                 eprintln!("Requested driver unavailable in this build");
             }
-            eprintln!("Graphics driver: {}", active.name());
+            Self::activate(active);
             active
         })
     }

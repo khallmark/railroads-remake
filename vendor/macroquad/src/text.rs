@@ -621,7 +621,7 @@ impl FontsStorage {
     pub(crate) fn new(ctx: &mut dyn miniquad::RenderingBackend) -> FontsStorage {
         let atlas = Arc::new(Mutex::new(Atlas::new(ctx, miniquad::FilterMode::Linear)));
 
-        let default_font = Font::load_from_bytes(atlas, epaint_default_fonts::HACK_REGULAR).unwrap();
+        let default_font = Font::load_from_bytes(atlas, dejavu::sans_mono::regular()).unwrap();
         FontsStorage { default_font }
     }
 }

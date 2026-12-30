@@ -654,7 +654,7 @@ impl Ui {
     ) -> Ui {
         let atlas = Arc::new(Mutex::new(Atlas::new(ctx, miniquad::FilterMode::Nearest)));
         let font =
-            crate::text::Font::load_from_bytes(atlas.clone(), epaint_default_fonts::HACK_REGULAR)
+            crate::text::Font::load_from_bytes(atlas.clone(), dejavu::sans_mono::regular())
                 .unwrap();
 
         for character in crate::text::Font::ascii_character_list() {

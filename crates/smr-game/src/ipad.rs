@@ -170,7 +170,10 @@ struct Touch {
 
 thread_local! { static INPUT: RefCell<Touch> = RefCell::new(Touch::default()); }
 
+thread_local! {static LAST:RefCell<String>=const{RefCell::new(String::new())};}
 pub fn start() {
+    LAST.take();
+    INPUT.take();
     macroquad::input::simulate_mouse_with_touch(false);
     INPUT.with_borrow_mut(|s| s.subscriber = macroquad::input::utils::register_input_subscriber());
 }
@@ -522,8 +525,11 @@ pub fn announce(mode: &str, game: &super::Game, paused: bool, #[cfg(target_abi =
         if INPUT.with_borrow(|s| s.saved) { ", saved" } else { "" }
     );
     #[cfg(target_abi = "sim")]
-    let value = if std::env::var_os("SMR_TEST_CAMERA").is_some() { format!("{value}, camera {}", cam.line()) } else { value };
-    thread_local! {static LAST:RefCell<String>=const{RefCell::new(String::new())};}
+    let value = if std::env::var_os("SMR_TEST_CAMERA").is_some() {
+        format!("{value}, {}, camera {}", smr_game::driver::Driver::active().name(), cam.line())
+    } else {
+        value
+    };
     LAST.with_borrow_mut(|last| {
         if *last != value {
             // UIKit copies the text synchronously on the main thread.

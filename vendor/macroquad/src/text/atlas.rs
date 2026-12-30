@@ -29,6 +29,9 @@ pub struct Atlas {
 
 impl Drop for Atlas {
     fn drop(&mut self) {
+        if !crate::context_attached() {
+            return;
+        }
         let ctx = &mut get_context().quad_context;
         ctx.delete_texture(self.texture);
     }

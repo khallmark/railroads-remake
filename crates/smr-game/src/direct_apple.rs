@@ -1,6 +1,6 @@
 //! The GL drivers share their optimized vertex arrays and binding cache.
 //! Native Metal uses the same call sites with its own pipeline and buffer types.
-//! Driver changes require a restart, so resources can never cross backends.
+pub use metal::reset_context;
 #[path = "direct.rs"]
 mod gl;
 #[path = "direct_metal.rs"]

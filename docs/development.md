@@ -37,14 +37,18 @@ The Apple builds use native Metal by default. The startup log identifies
 the GPU. The macOS and iPadOS targets share the MSL sources in
 `crates/smr-game/shaders`. Linux and Windows keep their OpenGL paths.
 
-Choose **Options → Graphics → Graphics Driver**, confirm with OK and fully
-restart the app. Native Metal is the default and avoids GL translation.
+Choose **Options → Graphics → Graphics Driver** and press **OK**. The
+Apple host replaces the view after presentation and rebuilds the renderer
+in the same window. The simulation and camera stay in memory while graphics
+reload. Native Metal is the default and avoids GL translation.
 Apple OpenGL uses the legacy driver directly. ANGLE translates the GL
 shaders to Metal. All three drivers support FXAA, depth of field, camera
 motion blur, fog and volumetric lighting. Metal renders into a full-size
 color and depth target when any of these effects are active. The lens runs
-before weather and UI. Metal uses a single sample per pixel and supports
-FXAA for smoothing edges.
+before weather and UI. Metal defaults to one sample per pixel. Optional
+hardware MSAA resolves world color and depth before the lens runs, with
+sample counts queried from the device. **Optics** offers independent FXAA
+and up to 16× anisotropic filtering on mipmapped scene textures.
 For one launch, use `--driver metal`, `--driver opengl` or `--driver angle`.
 
 To include ANGLE, set `SMR_ANGLE_XCFRAMEWORKS` to the directory containing

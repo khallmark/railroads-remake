@@ -16,7 +16,6 @@ fragment float4 fragmentShader() { return 0; }
 #else
 #define TINT 6
 #endif
-constexpr sampler tiled(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
 fragment float4 fragmentShader(Surface f [[stage_in]], constant float *u [[buffer(0)]], MAPS(TINT+2)) {
     float3 p=f.world, view=normalize(v3(u+32)-p), sun=v3(u+35);
     float3 sum=0;
@@ -40,13 +39,13 @@ fragment float4 fragmentShader(Surface f [[stage_in]], constant float *u [[buffe
         if (!quad_any(blend!=0)) continue;
         float mode=u[45+i];
         float2 uv=(mode<0.5 ? float2(p.x,-p.y) : mode<1.5 ? p.xz : p.yz)*u[38];
-        float4 layer=tex[i].sample(tiled,uv);
+        float4 layer=tex[i].sample(smp[0],uv);
         float a=layer.a*layer.a;
         float weight=blend*a*a;
         sum+=(layer.rgb*layer.rgb)*weight;
         total+=weight;
 #ifdef BUMPS
-        if (!havePair || mode!=u[44+i]) pair=tex[6+i/2].sample(tiled,uv);
+        if (!havePair || mode!=u[44+i]) pair=tex[6+i/2].sample(smp[0],uv);
         havePair=true;
         bumps+=(i%2==0 ? pair.xy : pair.zw)*weight;
 #endif

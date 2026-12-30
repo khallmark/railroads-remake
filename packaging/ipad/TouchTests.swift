@@ -29,6 +29,28 @@ final class TouchTests: XCTestCase {
         XCTAssertEqual(zoomed[4...], moved[4...])
     }
 
+    func testSwitchFromOpenGLToMetal() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchEnvironment["SMR_TEST_CAMERA"] = "1"
+        app.launchArguments = ["--scenario", "US_East", "--ai", "0", "--city", "Dover",
+                               "--driver", "opengl", "--options", "--options-tab", "2", "--options-list", "10"]
+        app.launch()
+        let map = app.otherElements["railroad"]
+        XCTAssertTrue(map.waitForExistence(timeout: 120))
+        let initial = try XCTUnwrap(map.value as? String)
+        XCTAssertTrue(initial.contains("OpenGL ES 3"), initial)
+        let center = map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // Native Metal is always the first driver, including builds without ANGLE.
+        center.withOffset(CGVector(dx: -200, dy: -76)).tap()
+        center.withOffset(CGVector(dx: -90, dy: 273)).tap()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'Native Metal'"), object: map)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 120), .completed)
+        let resumed = try XCTUnwrap(map.value as? String)
+        XCTAssertEqual(initial.components(separatedBy: "camera ").last, resumed.components(separatedBy: "camera ").last)
+    }
+
     func testBuildRouteAndSave() {
         continueAfterFailure = false
         let app = XCUIApplication()

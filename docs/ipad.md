@@ -59,7 +59,13 @@ first route still have small controls and keyboard-oriented interactions.
 
 In **Options → Graphics**, the default **Native Metal** path avoids translation
 and supports FXAA, focus and motion blur, fog and volumetric lighting.
-MSAA is unavailable on this path. **ANGLE (Metal)** translates
+**Anti-Aliasing** offers the MSAA levels supported by the Metal device.
+It starts off. MSAA smooths geometry before the effects run and adds GPU
+memory and bandwidth costs, especially at full Retina resolution.
+**Options → Optics → Anisotropic Filtering** sharpens angled ground and
+model textures up to 16×. FXAA is a separate switch on the same tab.
+
+**ANGLE (Metal)** translates
 GL calls to Metal. **OpenGL ES 3** uses the legacy system driver directly.
 To enable ANGLE, set the Xcode build setting `SMR_ANGLE_XCFRAMEWORKS` to a
 trusted directory containing matching libEGL and libGLESv2 XCFrameworks with
@@ -69,8 +75,11 @@ device and simulator slices. Without them only the system drivers are listed.
 for Native Metal and standard resolution for the GL drivers. To compare
 drivers on the same workload, explicitly select Full Retina (2x) or
 Standard (1x). Full Retina draws four times as many pixels on a 2x display.
-Press OK to save, close the app from the app switcher, then reopen it. Cancel
-leaves the saved driver alone. This setting does not change saved railways.
+Press **OK** to apply a driver or resolution change. The map pauses while
+the game replaces the rendering view and reloads graphics. Your railway,
+camera and play speed stay in memory. **Cancel** keeps the current driver.
+The anti-aliasing choices describe the active driver, so switch to Metal
+before selecting MSAA.
 
 ## Build
 

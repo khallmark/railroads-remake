@@ -88,6 +88,9 @@ struct QuadSndSoundGuarded(QuadSndSound);
 
 impl Drop for QuadSndSoundGuarded {
     fn drop(&mut self) {
+        if !crate::context_attached() {
+            return;
+        }
         let ctx = &get_context().audio_context;
         self.0.delete(&ctx.native_ctx);
     }

@@ -112,6 +112,20 @@ pub(crate) fn upload_dds(bytes: &[u8], repeat: bool) -> Result<Texture2D> {
     Ok(t)
 }
 
+thread_local! {
+    static READS: RefCell<std::cell::OnceCell<bool>> = const { RefCell::new(std::cell::OnceCell::new()) };
+    static MAX: RefCell<std::cell::OnceCell<i32>> = const { RefCell::new(std::cell::OnceCell::new()) };
+}
+
+#[cfg(target_vendor = "apple")]
+pub fn reset_context() {
+    PICTURES.take();
+    ANISOTROPY.set(1);
+    READS.take();
+    MAX.take();
+    crate::direct::reset_context();
+}
+
 /// Does the card read pictures packed as in DDS files?
 fn reads_packed() -> bool {
     if crate::native_metal() {
@@ -119,12 +133,15 @@ fn reads_packed() -> bool {
     }
     use miniquad::gl::*;
     // SAFETY: render thread; the names are the driver's own, which stay
-    thread_local!(static READS: bool = unsafe {
-        let mut n = 0;
-        glGetIntegerv(GL_NUM_EXTENSIONS, &mut n);
-        (0..n as u32).map(|k| glGetStringi(GL_EXTENSIONS, k)).any(|name| !name.is_null() && std::ffi::CStr::from_ptr(name.cast()) == c"GL_EXT_texture_compression_s3tc")
-    });
-    READS.with(|r| *r)
+    READS.with_borrow(|r| {
+        *r.get_or_init(|| unsafe {
+            let mut n = 0;
+            glGetIntegerv(GL_NUM_EXTENSIONS, &mut n);
+            (0..n as u32)
+                .map(|k| glGetStringi(GL_EXTENSIONS, k))
+                .any(|name| !name.is_null() && std::ffi::CStr::from_ptr(name.cast()) == c"GL_EXT_texture_compression_s3tc")
+        })
+    })
 }
 
 /// Do `what` with the texture bound, then bind again what was before.
@@ -159,31 +176,43 @@ fn begin_at(t: &Texture2D, level: i32) {
 /// Only advertise filtering the driver can apply to mipmapped textures.
 pub fn anisotropy_levels() -> &'static [u8] {
     use miniquad::gl::*;
-    if crate::native_metal() {
-        return &[1];
-    }
     const LEVELS: &[u8] = &[1, 2, 4, 8, 16];
+    if crate::native_metal() {
+        return LEVELS;
+    }
     // SAFETY: called on the render thread with the OpenGL context current.
-    thread_local!(static MAX: i32 = unsafe {
-        let (mut n, mut limit) = (0,1);
-        glGetIntegerv(GL_NUM_EXTENSIONS, &mut n);
-        for k in 0..n {
-            let name = glGetStringi(GL_EXTENSIONS, k as u32);
-            if !name.is_null() && matches!(std::ffi::CStr::from_ptr(name.cast()).to_bytes(),
-                b"GL_EXT_texture_filter_anisotropic" | b"GL_ARB_texture_filter_anisotropic") {
-                glGetIntegerv(0x84FF, &mut limit); // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
-                break;
+    let max = MAX.with_borrow(|m| {
+        *m.get_or_init(|| unsafe {
+            let (mut n, mut limit) = (0, 1);
+            glGetIntegerv(GL_NUM_EXTENSIONS, &mut n);
+            for k in 0..n {
+                let name = glGetStringi(GL_EXTENSIONS, k as u32);
+                if !name.is_null()
+                    && matches!(
+                        std::ffi::CStr::from_ptr(name.cast()).to_bytes(),
+                        b"GL_EXT_texture_filter_anisotropic" | b"GL_ARB_texture_filter_anisotropic"
+                    )
+                {
+                    glGetIntegerv(0x84FF, &mut limit); // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+                    break;
+                }
             }
-        }
-        limit.max(1)
+            limit.max(1)
+        })
     });
-    &LEVELS[..LEVELS.partition_point(|&x| i32::from(x) <= MAX.with(|m| *m))]
+    &LEVELS[..LEVELS.partition_point(|&x| i32::from(x) <= max)]
 }
 
 thread_local!(static ANISOTROPY: std::cell::Cell<u8> = const { std::cell::Cell::new(1) });
 
 fn filter(t: &Texture2D, level: u8) {
     use miniquad::gl::*;
+    if crate::native_metal() {
+        let id = t.raw_miniquad_id();
+        // SAFETY: mipmapped scene texture on the rendering thread.
+        unsafe { get_internal_gl() }.quad_context.texture_set_anisotropy(id, level);
+        return;
+    }
     // SAFETY: extension checked before enabling or resetting this parameter.
     with_bound(t, || unsafe { glTexParameterf(GL_TEXTURE_2D, 0x84FE, level as f32) });
 }

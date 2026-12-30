@@ -9,6 +9,9 @@ struct GlPipelineGuarded(GlPipeline);
 
 impl Drop for GlPipelineGuarded {
     fn drop(&mut self) {
+        if !crate::context_attached() {
+            return;
+        }
         get_context().gl.delete_pipeline(self.0);
     }
 }

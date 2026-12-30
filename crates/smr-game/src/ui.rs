@@ -856,23 +856,39 @@ pub fn shine(t: &Texture2D, to: Rect) {
     lighten(|| draw_texture_ex(t, to.x, to.y, WHITE, DrawTextureParams { dest_size: Some(vec2(to.w, to.h)), ..Default::default() }));
 }
 
+thread_local!(static ADD: std::cell::RefCell<std::cell::OnceCell<Option<Material>>> = const {std::cell::RefCell::new(std::cell::OnceCell::new())});
+
+#[cfg(target_vendor = "apple")]
+pub fn reset_context() {
+    ADD.take();
+    ICONS.take();
+    KIT.take();
+    STAINS.take();
+}
+
 /// The light of the pictures `draw` draws is added to what is there.
 fn lighten(draw: impl FnOnce()) {
     use macroquad::miniquad::{BlendFactor, BlendState, Equation, PipelineParams};
     const VERT: &str = "#version 100\nattribute vec3 position; attribute vec2 texcoord; varying vec2 uv; uniform mat4 Model; uniform mat4 Projection;\nvoid main() { gl_Position = Projection * Model * vec4(position, 1.0); uv = texcoord; }";
     const FRAG: &str = "#version 100\nprecision mediump float; varying vec2 uv; uniform sampler2D Texture;\nvoid main() { gl_FragColor = vec4(texture2D(Texture, uv).rgb, 0.0); }";
-    thread_local!(static ADD: Option<Material> = load_material(
-        if smr_game::native_metal() {
-            ShaderSource::Msl { program: concat!(include_str!("../shaders/common.metal"), include_str!("../shaders/quad.metal")) }
-        } else {
-            ShaderSource::Glsl { vertex: VERT, fragment: FRAG }
-        },
-        MaterialParams {
-            pipeline_params: PipelineParams { color_blend: Some(BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::One)), ..Default::default() },
-            ..Default::default()
-        },
-    ).ok());
-    ADD.with(|m| {
+    ADD.with_borrow(|cache| {
+        let m = cache.get_or_init(|| {
+            load_material(
+                if smr_game::native_metal() {
+                    ShaderSource::Msl { program: concat!(include_str!("../shaders/common.metal"), include_str!("../shaders/quad.metal")) }
+                } else {
+                    ShaderSource::Glsl { vertex: VERT, fragment: FRAG }
+                },
+                MaterialParams {
+                    pipeline_params: PipelineParams {
+                        color_blend: Some(BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::One)),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .ok()
+        });
         let Some(m) = m else { return };
         gl_use_material(m);
         draw();

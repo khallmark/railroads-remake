@@ -44,6 +44,11 @@ pub fn directory() -> Option<std::path::PathBuf> {
 pub struct Surface {
     display: Handle,
     surface: Handle,
+    context: Handle,
+    current: unsafe extern "C" fn(Handle, Handle, Handle, Handle) -> u32,
+    destroy_surface: unsafe extern "C" fn(Handle, Handle) -> u32,
+    destroy_context: unsafe extern "C" fn(Handle, Handle) -> u32,
+    terminate: unsafe extern "C" fn(Handle) -> u32,
     swap: unsafe extern "C" fn(Handle, Handle) -> u32,
 }
 
@@ -171,10 +176,26 @@ impl Surface {
         let renderer = gl::glGetString(0x1f01);
         assert!(!renderer.is_null(), "Missing ANGLE renderer");
         eprintln!("Metal renderer: {:?}", std::ffi::CStr::from_ptr(renderer.cast()));
-        Self { display, surface, swap }
+        Self {
+            display, surface, context: ctx, swap, current,
+            destroy_surface: function!("eglDestroySurface", unsafe extern "C" fn(Handle, Handle) -> u32),
+            destroy_context: function!("eglDestroyContext", unsafe extern "C" fn(Handle, Handle) -> u32),
+            terminate: function!("eglTerminate", unsafe extern "C" fn(Handle) -> u32),
+        }
     }
 
     pub unsafe fn present(&self) {
         assert_ne!((self.swap)(self.display, self.surface), 0, "Metal presentation failed");
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            (self.current)(self.display, null_mut(), null_mut(), null_mut());
+            (self.destroy_surface)(self.display, self.surface);
+            (self.destroy_context)(self.display, self.context);
+            (self.terminate)(self.display);
+        }
     }
 }

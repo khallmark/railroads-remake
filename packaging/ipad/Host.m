@@ -5,6 +5,7 @@
 
 extern uint64_t ipad_take_asset_reads(void);
 extern bool ipad_valid(const char *);
+extern void ipad_finish_frame(void);
 extern void ipad_frame(void *, int, int, float);
 extern void ipad_touch(uint64_t, int, float, float);
 
@@ -194,10 +195,7 @@ void ipad_status(const char *value) {
 @end
 
 @implementation RailScene
-- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
-    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-    RailController *root = [RailController new];
-    self.window.rootViewController = root;
+- (void)installView:(RailController *)root {
     if (activeView) {
         self.game = activeView;
     } else if (useMetal) {
@@ -228,6 +226,14 @@ void ipad_status(const char *value) {
         [self.game.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
         [self.game.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor]
     ]];
+    if (useMetal) ((RailView *)self.game).clock = self.display;
+}
+
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+    RailController *root = [RailController new];
+    self.window.rootViewController = root;
+    [self installView:root];
     [self.window makeKeyAndVisible];
     NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
     self.data = [documents URLByAppendingPathComponent:@"SMRailroadsData" isDirectory:YES];
@@ -238,6 +244,7 @@ void ipad_status(const char *value) {
         [self.importButton addTarget:self action:@selector(chooseFolder) forControlEvents:UIControlEventTouchUpInside];
         self.importButton.translatesAutoresizingMaskIntoConstraints = NO;
         [root.view addSubview:self.importButton];
+        UILayoutGuide *safe = root.view.safeAreaLayoutGuide;
         [NSLayoutConstraint activateConstraints:@[
             [self.importButton.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
             [self.importButton.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
@@ -324,6 +331,7 @@ void ipad_status(const char *value) {
         if (!CGSizeEqualToSize(view.drawableSize, pixels)) view.drawableSize = pixels;
         [view draw];
     } else [(RailGLView *)self.game drawFrame];
+    ipad_finish_frame();
 }
 - (void)matchScreen {
     if (useMetal) {
@@ -345,6 +353,22 @@ void ipad_status(const char *value) {
 @end
 @implementation RailApplication
 @end
+
+void ipad_replace_view(bool metal, bool angle, bool retina) {
+    RailScene *scene = (RailScene *)activeView.window.windowScene.delegate;
+    [activeView removeFromSuperview];
+    scene.game = nil;
+    activeView = nil;
+    if (esContext) [EAGLContext setCurrentContext:nil];
+    esContext = nil;
+    useMetal = metal;
+    useAngle = angle;
+    useRetina = retina;
+    if (!metal && !angle) esContext = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
+    [scene installView:(RailController *)scene.window.rootViewController];
+    [scene.window layoutIfNeeded];
+    [scene matchScreen];
+}
 
 void ipad_main(bool metal, bool angle, bool retina) {
     @autoreleasepool {

@@ -110,8 +110,13 @@ fn conf() -> macroquad::conf::Conf {
     }
     #[cfg(windows)]
     screen::use_console();
-    let cli = headless::start();
+    headless::start();
     monkey::start();
+    window_config()
+}
+
+fn window_config() -> macroquad::conf::Conf {
+    let cli = headless::cli();
     let opts = options::Options::load();
     #[cfg(target_vendor = "apple")]
     let driver = smr_game::driver::Driver::start(opts.driver);
@@ -885,7 +890,9 @@ async fn main() {
     ipad::start();
     debug::catch_crashes(health::reports_dir());
     screen::take_no_drops();
-    let mut cli: Vec<String> = std::env::args().collect();
+    let cli: Vec<String> = std::env::args().collect();
+    #[cfg(target_os = "ios")]
+    let mut cli = cli;
     // Resume only an explicit quick save. The full menu is still available in play.
     #[cfg(target_os = "ios")]
     if !cli.iter().any(|a| a.starts_with("--")) {
@@ -976,16 +983,58 @@ async fn main() {
         screen::stretch(size);
         next_frame().await;
     }
+    session(install, cli, true, None).await;
+}
+
+// The simulation has no GPU handles. Move it between renderers without
+// serializing it or running any of the new-game or save restoration logic.
+struct Resume {
+    game: Game,
+    view: Playback,
+}
+
+struct Playback {
+    cam: Cam,
+    ride: Cam,
+    paused: bool,
+    time_scale: f32,
+    sim_clock: f32,
+    wind: f32,
+    sel_train: Option<usize>,
+    lock_train: bool,
+    news_old: usize,
+}
+
+#[cfg(target_vendor = "apple")]
+fn rebuild(install: std::path::PathBuf, driver: smr_game::driver::Driver, resume: Option<Box<Resume>>) {
+    quad_snd::voice::silence();
+    ui::reset_context();
+    smr_game::scene3d::reset_context();
+    smr_game::driver::Driver::activate(driver);
+    macroquad::Window::from_config(window_config(), async move {
+        #[cfg(target_os = "ios")]
+        ipad::start();
+        session(install, vec![String::new()], false, resume).await;
+    });
+}
+
+async fn session(install: std::path::PathBuf, mut cli: Vec<String>, mut first: bool, mut resume: Option<Box<Resume>>) {
     ui::init_kit(&install);
     pointer::load(&install);
     // the archives are asked which maps they hold before their list is wanted
     if !headless::on() && !cli.iter().any(|a| a == "--scenario") {
         std::thread::spawn(smr_game::maps::all);
     }
-    let mut first = true;
     let mut load = None;
     loop {
-        load = match play(&install, &cli, first, load).await {
+        load = match play(&install, &cli, first, load, resume.take()).await {
+            #[cfg(target_vendor = "apple")]
+            After::Rebuild(driver, next) => {
+                rebuild(install, driver, next);
+                // The host drops this stage after presenting its last frame.
+                // Finishing its future would instead quit the whole app.
+                return std::future::pending().await;
+            }
             After::Quit if !monkey::on() => break,
             After::Quit | After::Menu if headless::on() => break,
             After::Quit | After::Menu => None,
@@ -1008,6 +1057,8 @@ async fn main() {
 
 /// What comes after a game.
 enum After {
+    #[cfg(target_vendor = "apple")]
+    Rebuild(smr_game::driver::Driver, Option<Box<Resume>>),
     Quit,
     Menu,
     /// A saved game on another player's map, which needs other files.
@@ -1035,9 +1086,16 @@ async fn cannot_open(e: anyhow::Error, scripted: bool, loading: &loading::Loadin
 
 /// The main menu and the game chosen there, or at once the saved one `load`. A command line may
 /// ask for a game itself. `first`: the program has just been started.
-async fn play(install: &std::path::Path, args: &[String], first: bool, load: Option<std::path::PathBuf>) -> After {
+async fn play(
+    install: &std::path::Path,
+    args: &[String],
+    first: bool,
+    load: Option<std::path::PathBuf>,
+    resume: Option<Box<Resume>>,
+) -> After {
     // the new game screen unless the command line already says what to run
-    let scripted = headless::cli().starts_game(args)
+    let scripted = resume.is_some()
+        || headless::cli().starts_game(args)
         || ["--scenario", "--screenshot", "--load", "--replay", "--demo", "--run", "--loading-shot"]
             .iter()
             .any(|f| args.iter().any(|a| a == f));
@@ -1085,6 +1143,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         };
         break match choice {
             None => None,
+            #[cfg(target_vendor = "apple")]
+            Some(menu::Choice::Rebuild(driver)) => return After::Rebuild(driver, None),
             Some(menu::Choice::Exit) => return After::Quit,
             Some(menu::Choice::Tutorial) => Some(menu::Setup {
                 folder: "Tutorial".into(),
@@ -1137,10 +1197,14 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     if load_arg.is_some() && saved.is_none() && headless::on() {
         return After::Quit;
     }
-    let folder = match (&setup, &saved) {
-        (_, Some(s)) => s.0.clone(),
-        (Some(s), _) => s.folder.clone(),
-        _ => args.iter().position(|a| a == "--scenario").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "US_East".into()),
+    let folder = if let Some(old) = &resume {
+        old.game.world.files.folder.clone()
+    } else {
+        match (&setup, &saved) {
+            (_, Some(s)) => s.0.clone(),
+            (Some(s), _) => s.folder.clone(),
+            _ => args.iter().position(|a| a == "--scenario").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "US_East".into()),
+        }
     };
     // a player's map brings files of its own
     let Some(place) = mapsui::place(install, &folder).await else { return if scripted { After::Quit } else { After::Menu } };
@@ -1170,98 +1234,113 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // `--land`, `--cities`: the Randomize boxes; `--map-seed N`: the same map again;
     // `--map-size 0|1|2`: original, large, huge
     let has = |f: &str| args.iter().any(|a| a == f);
-    let layout = saved.map(|(_, layout)| layout).or_else(|| setup.as_ref().map(|s| s.layout)).unwrap_or_else(|| {
-        let size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
-        Layout { seed: map_seed.unwrap_or(Layout::default().seed), land: has("--land"), cities: has("--cities"), size, ..Layout::default() }
+    let (mut game, news_old, new_game, wanted, home, playback) = if let Some(old) = resume {
+        let Resume { game, view } = *old;
+        set_currency(&game.world.currency);
+        smr_game::lang::cities(game.world.cities.iter().map(|c| &c.name));
+        (game, view.news_old, false, None, None, Some(view))
+    } else {
+        let layout = saved.map(|(_, layout)| layout).or_else(|| setup.as_ref().map(|s| s.layout)).unwrap_or_else(|| {
+            let size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
+            Layout {
+                seed: map_seed.unwrap_or(Layout::default().seed),
+                land: has("--land"),
+                cities: has("--cities"),
+                size,
+                ..Layout::default()
+            }
             .with_original_sites(&folder, has("--original-city-placement"))
-    });
-    loading.step(&mut uitex, 0).await;
-    let w = match World::load_layout(install, &folder, layout) {
-        Ok(w) => w,
-        Err(e) => return cannot_open(e, scripted, &loading, &mut uitex).await,
-    };
-    loading.step(&mut uitex, 1).await;
-    // a saved game goes on the map as it was before any track
-    let untouched = load_arg.is_some().then(|| w.clone());
-    set_currency(&w.currency);
-    smr_game::lang::cities(w.cities.iter().map(|c| &c.name));
-    let mut game = Game::new(w);
-    // `--rules FILE`: rules of its own, as the window with them keeps them
-    let file = args.iter().position(|a| a == "--rules").and_then(|i| args.get(i + 1));
-    let rules = file.and_then(|f| smr_game::rules::Rules::read(f.as_ref()).map_err(|e| eprintln!("rules: {e:#}")).ok());
-    game.set_rules(setup.as_ref().map(|s| s.rules.clone()).or(rules).unwrap_or_default());
-    // `--ai N`: computer rivals in a new game (0..=10, default 3)
-    // `--difficulty N`: 0 Train Table, 1 Investor (default), 2 Financier, 3 Mogul, 4 Tycoon, 5 Insane
-    let level = args.iter().position(|a| a == "--difficulty").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(1);
-    let level = setup.as_ref().map_or(level, |s| s.difficulty);
-    game.set_difficulty(level);
-    game.routing = setup.as_ref().map_or(1, |s| s.routing);
-    let rivals = args.iter().position(|a| a == "--ai").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(3);
-    let rivals = setup.as_ref().map_or(rivals, |s| s.rivals);
-    if let Some((m, y)) = setup.as_ref().and_then(|s| s.start) {
-        game.set_start(m, y);
-    }
-    if let Some(y) = setup.as_ref().and_then(|s| s.end_year) {
-        game.goals.end_year = y;
-    }
-    game.drop_late_eras();
-    // Train Table mode has no rivals
-    game.add_ai(if game.level().train_table { 0 } else { rivals });
-    game.drop_rival_goals();
-    // `--rich`: the test mode with unlimited money
-    if setup.as_ref().is_some_and(|s| s.unlimited) || args.iter().any(|a| a == "--rich") {
-        game.set_unlimited();
-    }
-    // `--own N`: the player starts with N industries in cities (pictures of the Industries report)
-    if let Some(n) = args.iter().position(|a| a == "--own").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<usize>().ok()) {
-        let all = (0..game.world.cities.len()).flat_map(|c| (0..game.world.industry_types.len()).map(move |t| (c, t))).collect::<Vec<_>>();
-        let _ = all.into_iter().filter(|&(c, t)| game.build_industry(c, t).is_ok()).take(n).count();
-    }
-    // scripted pictures keep the same draw every time
-    if !headless::on() && !args.iter().any(|a| a == "--screenshot") {
-        game.rng ^= seed as u32;
-    }
-    // `--city NAME`: start there instead of a drawn city
-    let wanted = args
-        .iter()
-        .position(|a| a == "--city")
-        .and_then(|i| args.get(i + 1))
-        .and_then(|n| game.world.cities.iter().position(|c| c.name == *n));
-    // the cities stand before the first depots come and make room for them then
-    if untouched.is_none() {
-        game.open_towns(install);
-    }
-    let home = if args.iter().any(|a| a == "--demo") { wanted } else { game.start_cities(wanted) };
-    if !args.iter().any(|a| a == "--demo" || a == "--run") {
-        game.wait_for_player();
-    }
-    // `--news`: fire a random event at once (newspaper check)
-    if args.iter().any(|a| a == "--news") {
-        game.fire_event();
-    }
-    // `--load <file>`: start from a saved game
-    let mut news_old = 0;
-    let new_game = load_arg.is_none();
-    if let (Some(p), Some(world)) = (load_arg, untouched) {
-        match Game::load_game(world, &p) {
-            Ok(g) => {
-                game = g;
-                news_old = game.news.len();
-            }
-            Err(e) => {
-                eprintln!("load failed: {e:#}");
-                if headless::on() {
-                    return After::Quit;
-                }
-                if menu_loaded {
-                    ask("File Error", &file_error(&p, &format!("{e:#}.")), &["OK"], false).await;
-                    return After::Menu;
-                }
-            }
+        });
+        loading.step(&mut uitex, 0).await;
+        let w = match World::load_layout(install, &folder, layout) {
+            Ok(w) => w,
+            Err(e) => return cannot_open(e, scripted, &loading, &mut uitex).await,
+        };
+        loading.step(&mut uitex, 1).await;
+        // a saved game goes on the map as it was before any track
+        let untouched = load_arg.is_some().then(|| w.clone());
+        set_currency(&w.currency);
+        smr_game::lang::cities(w.cities.iter().map(|c| &c.name));
+        let mut game = Game::new(w);
+        // `--rules FILE`: rules of its own, as the window with them keeps them
+        let file = args.iter().position(|a| a == "--rules").and_then(|i| args.get(i + 1));
+        let rules = file.and_then(|f| smr_game::rules::Rules::read(f.as_ref()).map_err(|e| eprintln!("rules: {e:#}")).ok());
+        game.set_rules(setup.as_ref().map(|s| s.rules.clone()).or(rules).unwrap_or_default());
+        // `--ai N`: computer rivals in a new game (0..=10, default 3)
+        // `--difficulty N`: 0 Train Table, 1 Investor (default), 2 Financier, 3 Mogul, 4 Tycoon, 5 Insane
+        let level = args.iter().position(|a| a == "--difficulty").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(1);
+        let level = setup.as_ref().map_or(level, |s| s.difficulty);
+        game.set_difficulty(level);
+        game.routing = setup.as_ref().map_or(1, |s| s.routing);
+        let rivals = args.iter().position(|a| a == "--ai").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(3);
+        let rivals = setup.as_ref().map_or(rivals, |s| s.rivals);
+        if let Some((m, y)) = setup.as_ref().and_then(|s| s.start) {
+            game.set_start(m, y);
         }
-        game.open_towns(install);
-    }
-    game.tend_towns();
+        if let Some(y) = setup.as_ref().and_then(|s| s.end_year) {
+            game.goals.end_year = y;
+        }
+        game.drop_late_eras();
+        // Train Table mode has no rivals
+        game.add_ai(if game.level().train_table { 0 } else { rivals });
+        game.drop_rival_goals();
+        // `--rich`: the test mode with unlimited money
+        if setup.as_ref().is_some_and(|s| s.unlimited) || args.iter().any(|a| a == "--rich") {
+            game.set_unlimited();
+        }
+        // `--own N`: the player starts with N industries in cities (pictures of the Industries report)
+        if let Some(n) = args.iter().position(|a| a == "--own").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<usize>().ok()) {
+            let all =
+                (0..game.world.cities.len()).flat_map(|c| (0..game.world.industry_types.len()).map(move |t| (c, t))).collect::<Vec<_>>();
+            let _ = all.into_iter().filter(|&(c, t)| game.build_industry(c, t).is_ok()).take(n).count();
+        }
+        // scripted pictures keep the same draw every time
+        if !headless::on() && !args.iter().any(|a| a == "--screenshot") {
+            game.rng ^= seed as u32;
+        }
+        // `--city NAME`: start there instead of a drawn city
+        let wanted = args
+            .iter()
+            .position(|a| a == "--city")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|n| game.world.cities.iter().position(|c| c.name == *n));
+        // the cities stand before the first depots come and make room for them then
+        if untouched.is_none() {
+            game.open_towns(install);
+        }
+        let home = if args.iter().any(|a| a == "--demo") { wanted } else { game.start_cities(wanted) };
+        if !args.iter().any(|a| a == "--demo" || a == "--run") {
+            game.wait_for_player();
+        }
+        // `--news`: fire a random event at once (newspaper check)
+        if args.iter().any(|a| a == "--news") {
+            game.fire_event();
+        }
+        // `--load <file>`: start from a saved game
+        let mut news_old = 0;
+        let new_game = load_arg.is_none();
+        if let (Some(p), Some(world)) = (load_arg, untouched) {
+            match Game::load_game(world, &p) {
+                Ok(g) => {
+                    game = g;
+                    news_old = game.news.len();
+                }
+                Err(e) => {
+                    eprintln!("load failed: {e:#}");
+                    if headless::on() {
+                        return After::Quit;
+                    }
+                    if menu_loaded {
+                        ask("File Error", &file_error(&p, &format!("{e:#}.")), &["OK"], false).await;
+                        return After::Menu;
+                    }
+                }
+            }
+            game.open_towns(install);
+        }
+        game.tend_towns();
+        (game, news_old, new_game, wanted, home, None)
+    };
     // options: current; the main menu may have changed them
     let mut opts = options::Options::load();
     smr_game::scene3d::set_texture_quality(opts.textures);
@@ -1724,7 +1803,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // the in-game menu (ToggleGameMenu): open, and a Load Game pick for this frame
     let mut game_menu = args.iter().any(|a| a == "--game-menu");
     // the options Cancel goes back to while their screen is open
-    let mut options_open: Option<options::Options> = args.iter().any(|a| a == "--options").then(|| opts.clone());
+    let mut options_open: Option<options::Options> = args.iter().any(|a| a == "--options").then(|| opts.open());
     if options_open.is_some() {
         game_menu = true;
     }
@@ -1799,6 +1878,16 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     plan_hand(args);
     script::PLAYING.store(true, std::sync::atomic::Ordering::Relaxed);
     drop(song);
+    if let Some(view) = playback {
+        cam = view.cam;
+        ride = view.ride;
+        paused = view.paused;
+        time_scale = view.time_scale;
+        sim_clock = view.sim_clock;
+        wind = view.wind;
+        sel_train = view.sel_train;
+        lock_train = view.lock_train;
+    }
     quit::game(true);
     loop {
         frame += 1;
@@ -2013,7 +2102,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             snapshot = true;
         }
         if with_ctrl(KeyCode::O) || (cmd && on_map && is_own_key_pressed(KeyCode::Comma)) {
-            options_open = Some(opts.clone());
+            options_open = Some(opts.open());
         }
         let mut options_closed = false;
         // Retire, Quit to Main Menu or Quit to Desktop, asked about at the frame's end
@@ -2044,6 +2133,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if let options::Outcome::Close(keep) = options::update(&mut opts, mouse) {
                 if keep {
                     opts.save();
+                    #[cfg(target_vendor = "apple")]
+                    if let Some(driver) = opts.replacement(snap) {
+                        let view = Playback { cam, ride, paused, time_scale, sim_clock, wind, sel_train, lock_train, news_old: news_seen };
+                        return After::Rebuild(driver, Some(Box::new(Resume { game, view })));
+                    }
                 } else {
                     opts.restore(snap.clone());
                 }

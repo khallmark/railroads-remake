@@ -58,6 +58,8 @@ pub struct Options {
     /// Size of the window when it opens, and how many samples make a dot of it (0: one).
     pub window: (u32, u32),
     pub samples: i32,
+    /// Older GL defaults should not turn MSAA on for existing Metal players.
+    pub metal_samples: i32,
     #[cfg(target_vendor = "apple")]
     #[serde(default, deserialize_with = "Driver::read", skip_serializing_if = "Option::is_none")]
     pub driver: Option<Driver>,
@@ -135,6 +137,7 @@ impl Default for Options {
             reflections: true,
             window: (1280, 900),
             samples: 4,
+            metal_samples: 0,
             #[cfg(target_vendor = "apple")]
             driver: None,
             #[cfg(any(target_os = "ios", test))]
@@ -176,6 +179,21 @@ impl Options {
     #[cfg(target_vendor = "apple")]
     fn selected_driver(&self) -> Driver {
         self.driver.filter(|d| Driver::choices().contains(d)).unwrap_or_else(Driver::active)
+    }
+
+    #[cfg(target_vendor = "apple")]
+    pub fn replacement(&self, before: &Self) -> Option<Driver> {
+        let next = self.selected_driver();
+        #[cfg(target_os = "ios")]
+        let resize = self.retina != before.retina;
+        #[cfg(not(target_os = "ios"))]
+        let resize = false;
+        let format = cfg!(target_os = "macos") && next != Driver::Metal && self.samples != before.samples;
+        (next != Driver::active() || resize || format).then_some(next)
+    }
+
+    fn aa(&self) -> i32 {
+        if smr_game::native_metal() { self.metal_samples } else { self.samples }
     }
 
     fn path() -> std::path::PathBuf {
@@ -225,7 +243,12 @@ impl Options {
         if !self.full_screen {
             self.window = screen::window_size();
         }
-        self.clone()
+        let snapshot = self.clone();
+        #[cfg(target_vendor = "apple")]
+        if self.selected_driver() != Driver::active() {
+            self.driver = Some(Driver::active());
+        }
+        snapshot
     }
 
     /// Back to `was`, the window with it.
@@ -307,6 +330,16 @@ fn sizes(o: &Options) -> Vec<(u32, u32)> {
 
 /// Samples a dot may have on this card.
 fn samples() -> Vec<i32> {
+    if smr_game::native_metal() {
+        // SAFETY: UI is drawn on the thread that owns this device.
+        let ctx = unsafe { get_internal_gl() }.quad_context;
+        return [0, 2, 4, 8].into_iter().filter(|&n| n == 0 || ctx.supports_sample_count(n)).collect();
+    }
+    // Both UIKit GL drawables are single-sample, even when the device
+    // supports multisample offscreen buffers.
+    if cfg!(target_os = "ios") {
+        return vec![0];
+    }
     let most = screen::card_number(screen::MAX_SAMPLES);
     [0, 2, 4, 8].into_iter().filter(|&n| n <= most).collect()
 }
@@ -349,6 +382,7 @@ enum Ask {
     /// Keep the window's new size? Else, and after ten seconds, it gets this one back.
     #[cfg_attr(target_os = "ios", allow(dead_code))]
     Size((u32, u32), f64),
+    #[cfg(not(target_vendor = "apple"))]
     Restart,
     NoFolder,
     /// What is wrong with an installer among the mods.
@@ -366,6 +400,7 @@ impl Ask {
             Ask::Reset => ("Are you certain you want to reset all values to their defaults?", &["Yes", "No"]),
             Ask::WasReset => ("Game options have been reset to their default values.", &["OK"]),
             Ask::Size(..) => ("Keep this resolution?", &["Yes", "No"]),
+            #[cfg(not(target_vendor = "apple"))]
             Ask::Restart => ("You must restart the game for this change to take effect.", &["OK"]),
             Ask::NoFolder => (NO_FOLDER, &["OK"]),
             Ask::Trouble(why) => (why, &["OK"]),
@@ -442,14 +477,13 @@ const SECTIONS: [Section; 9] = [
             #[cfg(target_os = "ios")]
             Row::Choice(
                 "Render Resolution",
-                "Auto uses full Retina on Native Metal and 1x on GL. Full Retina draws four times as many pixels as 1x. Restart to apply.",
+                "Auto uses full Retina on Native Metal and 1x on GL. Full Retina draws four times as many pixels as 1x. Press OK to apply.",
                 |_| names(&["Auto", "Standard (1x)", "Full Retina (2x)"]),
                 |o| o.retina.map_or(0, |on| 1 + usize::from(on)),
                 |o, k| {
                     let next = [None, Some(false), Some(true)][k];
                     if next != o.retina {
                         o.retina = next;
-                        ask(Ask::Restart);
                     }
                 },
             ),
@@ -478,14 +512,17 @@ const SECTIONS: [Section; 9] = [
                 },
             ),
             Row::Choice(
-                "Anti-Aliasing",
-                "Determines the level of antialiasing (smoothing) applied to the screen.",
+                "Anti-Aliasing (MSAA)",
+                "Smooth geometry edges on the active driver. More samples use more GPU memory. FXAA is under Optics.",
                 |_| samples().iter().map(|&n| if n == 0 { "None".into() } else { format!("{n} x") }).collect(),
-                |o| samples().iter().rposition(|&n| n <= o.samples).unwrap_or(0),
+                |o| samples().iter().position(|&n| n == o.aa()).unwrap_or(0),
                 |o, k| {
                     let new = samples()[k];
-                    if new != o.samples {
+                    if smr_game::native_metal() {
+                        o.metal_samples = new;
+                    } else if new != o.samples {
                         o.samples = new;
+                        #[cfg(not(target_vendor = "apple"))]
                         ask(Ask::Restart);
                     }
                 },
@@ -534,16 +571,13 @@ const SECTIONS: [Section; 9] = [
             #[cfg(target_vendor = "apple")]
             Row::Choice(
                 "Graphics Driver",
-                "Save your choice and fully restart the game. ANGLE requires its bundled libraries.",
+                "Press OK to rebuild graphics and return to your game. Cancel keeps the current driver.",
                 |_| Driver::choices().iter().map(|d| d.name().to_owned()).collect(),
                 |o| Driver::choices().iter().position(|d| *d == o.selected_driver()).unwrap_or(0),
                 |o, k| {
                     let next = Driver::choices()[k];
                     if next != o.selected_driver() {
                         o.driver = Some(next);
-                        if next != Driver::active() {
-                            ask(Ask::Restart);
-                        }
                     }
                 },
             ),
@@ -1309,7 +1343,7 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
             }
             let current = Driver::active();
             let note = if driver != current {
-                "Restart to switch"
+                "OK to switch"
             } else if !Driver::choices().contains(&Driver::Angle) {
                 "ANGLE unavailable"
             } else {
@@ -1368,6 +1402,25 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn only_context_changes_request_a_new_view() {
+        Driver::activate(Driver::Metal);
+        let before = Options::read(br#"{"samples":4}"#).unwrap();
+        assert_eq!(before.aa(), 0);
+        let mut next = before.clone();
+        next.metal_samples = 2;
+        next.anisotropy = 16;
+        assert_eq!(next.replacement(&before), None);
+        let saved = Options::read(&serde_json::to_vec(&next).unwrap()).unwrap();
+        assert_eq!((saved.aa(), saved.samples, saved.anisotropy), (2, 4, 16));
+        next.driver = Some(Driver::OpenGl);
+        assert_eq!(next.replacement(&before), Some(Driver::OpenGl));
+        assert_eq!(Driver::active(), Driver::Metal);
+        next.driver = Some(Driver::Metal);
+        assert_eq!(next.replacement(&before), None);
+    }
 
     #[cfg(target_vendor = "apple")]
     #[test]

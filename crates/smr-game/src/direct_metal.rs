@@ -162,13 +162,18 @@ thread_local! {
     static SCISSOR: Cell<Option<([i32; 4], f32)>> = const { Cell::new(None) };
     static PART: Cell<Option<[i32; 4]>> = const { Cell::new(None) };
     // One per render thread, shared by every shadow atlas.
-    static CLEAR: OnceCell<(mq::Pipeline, mq::BufferId)> = const { OnceCell::new() };
+    static CLEAR: std::cell::RefCell<OnceCell<(mq::Pipeline, mq::BufferId)>> = const { std::cell::RefCell::new(OnceCell::new()) };
+}
+pub fn reset_context() {
+    CLEAR.take();
+    SCISSOR.take();
+    PART.take();
 }
 pub fn drawn() -> [usize; 2] {
     DRAWN.take()
 }
 fn shadow_clear(ctx: &mut dyn mq::RenderingBackend) -> (mq::Pipeline, mq::BufferId) {
-    CLEAR.with(|clear| {
+    CLEAR.with_borrow(|clear| {
         *clear.get_or_init(|| {
             let shader = ctx
                 .new_shader(

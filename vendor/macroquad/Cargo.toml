@@ -35,7 +35,7 @@ backtrace = { version = "0.3.60", optional = true }
 log = { version = "0.4", optional = true }
 quad-snd = { version = "0.2", optional = true }
 # Provide the fallback font through Cargo. No font files in the source tree.
-epaint_default_fonts = "0.32.3"
+dejavu = "2.37.0"
 
 [lints.rust]
 unexpected_cfgs = {level = "warn", check-cfg = ['cfg(one_screenshot)']}

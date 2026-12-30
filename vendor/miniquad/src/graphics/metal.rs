@@ -222,11 +222,13 @@ struct RenderPassInternal {
     texture: Vec<TextureId>,
     depth: TextureId,
     owns_depth: bool,
+    samples: u64,
 }
 
 #[derive(Clone, Debug)]
 struct PipelineInternal {
-    pipeline_state: ObjcId,
+    descriptor: ObjcId,
+    states: [ObjcId; 4],
     depth_stencil_state: ObjcId,
     //layout: Vec<BufferLayout>,
     //attributes: Vec<VertexAttributeInternal>,
@@ -379,7 +381,13 @@ impl MetalContext {
         if let Some(encoder) = self.pending_encoder.take() {
             // A camera change can resume the same target. Preserve depth
             // unless its last user explicitly releases it or we present.
-            let store = if discard_depth { MTLStoreAction::DontCare } else { MTLStoreAction::Store };
+            let store = if discard_depth {
+                MTLStoreAction::DontCare
+            } else if self.target.is_some_and(|p| self.passes[p.0].samples > 1) {
+                MTLStoreAction::StoreAndMultisampleResolve
+            } else {
+                MTLStoreAction::Store
+            };
             unsafe { msg_send_![encoder, setDepthStoreAction:store] };
             unsafe { msg_send_![encoder, endEncoding] };
         }
@@ -491,6 +499,28 @@ impl MetalContext {
     }
 }
 
+impl Drop for MetalContext {
+    fn drop(&mut self) {
+        // All work has been submitted before replacing the host view.
+        for i in 0..NUM_INFLIGHT_FRAMES {
+            self.current_frame_index = i;
+            self.recycle_uniforms();
+        }
+        for i in 0..self.passes.len() { self.delete_render_pass(RenderPass(i)); }
+        for i in 0..self.buffers.len() { self.delete_buffer(BufferId(i)); }
+        for i in 0..self.pipelines.len() { self.delete_pipeline(Pipeline(i)); }
+        for i in 0..self.shaders.len() { self.delete_shader(ShaderId(i)); }
+        for i in 0..self.textures.0.len() { self.delete_texture(TextureId(TextureIdInner::Managed(i))); }
+        unsafe {
+            for &buffer in self.uniform_buffers.iter().flatten() {
+                msg_send_![buffer, release];
+            }
+            if !self.stream.is_null() { msg_send_![self.stream, release]; }
+            msg_send_![self.command_queue, release];
+        }
+    }
+}
+
 impl RenderingBackend for MetalContext {
     fn info(&self) -> ContextInfo {
         ContextInfo {
@@ -585,6 +615,68 @@ impl RenderingBackend for MetalContext {
             msg_send_![texture.sampler_descriptor, setMagFilter: filter];
             msg_send_![self.device, newSamplerStateWithDescriptor: texture.sampler_descriptor]
         };
+    }
+    fn texture_set_anisotropy(&mut self, id: TextureId, level: u8) {
+        let texture = self.textures.get_mut(id);
+        unsafe {
+            let samples = u64::from(level.clamp(1, 16));
+            msg_send_![texture.sampler_descriptor, setMaxAnisotropy:samples];
+            let next: ObjcId = msg_send![self.device, newSamplerStateWithDescriptor:texture.sampler_descriptor];
+            if !next.is_null() {
+                msg_send_![texture.sampler, release];
+                texture.sampler = next;
+            }
+        }
+    }
+    fn supports_sample_count(&self, samples: i32) -> bool {
+        matches!(samples, 1 | 2 | 4 | 8) && unsafe {
+            let supported: BOOL = msg_send![self.device, supportsTextureSampleCount:samples as u64];
+            supported == YES
+        }
+    }
+    fn multisample_pass(&mut self, pass: RenderPass, samples: i32) -> bool {
+        if samples <= 1 || !self.supports_sample_count(samples) {
+            return false;
+        }
+        let p = &self.passes[pass.0];
+        if p.samples != 1 || p.texture.len() != 1 {
+            return false;
+        }
+        // Keep the public attachments single-sampled for the lens. Install
+        // both private attachments together or keep the original pass intact.
+        unsafe {
+            let allocate = |source: TextureId| -> ObjcId {
+                let texture = self.textures.get(source);
+                let format: MTLPixelFormat = msg_send![texture.texture, pixelFormat];
+                let desc = msg_send_![class!(MTLTextureDescriptor),
+                    texture2DDescriptorWithPixelFormat:format width:texture.params.width as u64
+                    height:texture.params.height as u64 mipmapped:NO];
+                msg_send_![desc, setTextureType:MTLTextureType::D2Multisample];
+                msg_send_![desc, setSampleCount:samples as u64];
+                msg_send_![desc, setStorageMode:MTLStorageMode::Private];
+                msg_send_![desc, setUsage:MTLTextureUsage::RenderTarget];
+                msg_send_![self.device, newTextureWithDescriptor:desc]
+            };
+            let color = allocate(p.texture[0]);
+            let depth = allocate(p.depth);
+            if color.is_null() || depth.is_null() {
+                for tex in [color, depth] {
+                    if !tex.is_null() { msg_send_![tex, release]; }
+                }
+                return false;
+            }
+            let colors = msg_send_![p.render_pass_desc, colorAttachments];
+            let c = msg_send_![colors, objectAtIndexedSubscript:0u64];
+            let d = msg_send_![p.render_pass_desc, depthAttachment];
+            for (attachment, texture) in [(c, color), (d, depth)] {
+                let resolve = msg_send_![attachment, texture];
+                msg_send_![attachment, setResolveTexture:resolve];
+                msg_send_![attachment, setTexture:texture];
+                msg_send_![texture, release];
+            }
+            self.passes[pass.0].samples = samples as u64;
+            true
+        }
     }
     fn texture_set_wrap(&mut self, texture: TextureId, wrap_x: TextureWrap, wrap_y: TextureWrap) {
         let texture = self.textures.get_mut(texture);
@@ -692,7 +784,7 @@ impl RenderingBackend for MetalContext {
                 msg_send_![depth_attachment, setStoreAction: MTLStoreAction::Store];
                 msg_send_![depth_attachment, setClearDepth:1.];
             }
-            let pass = RenderPassInternal { render_pass_desc, texture: color_img.to_vec(), depth: depth_img, owns_depth };
+            let pass = RenderPassInternal { render_pass_desc, texture: color_img.to_vec(), depth: depth_img, owns_depth, samples: 1 };
 
             self.passes.push(pass);
 
@@ -702,11 +794,14 @@ impl RenderingBackend for MetalContext {
 
     fn delete_render_pass(&mut self, render_pass: RenderPass) {
         self.finish_pending(false);
-        let render_pass = &self.passes[render_pass.0];
+        let render_pass = &mut self.passes[render_pass.0];
+        let descriptor = std::mem::replace(&mut render_pass.render_pass_desc, nil);
+        if descriptor.is_null() { return; }
         unsafe {
-            msg_send_![render_pass.render_pass_desc, release];
+            msg_send_![descriptor, release];
             if render_pass.owns_depth {
-                self.delete_texture(render_pass.depth);
+                let depth = render_pass.depth;
+                self.delete_texture(depth);
             }
         }
     }
@@ -1085,10 +1180,10 @@ impl RenderingBackend for MetalContext {
                 newDepthStencilStateWithDescriptor: depth_stencil_desc
             ];
 
-            msg_send_![descriptor, release];
             msg_send_![depth_stencil_desc, release];
             let pipeline = PipelineInternal {
-                pipeline_state,
+                descriptor,
+                states: [pipeline_state, nil, nil, nil],
                 depth_stencil_state,
                 //layout: buffer_layout.to_vec(),
                 //attributes: vertex_layout,
@@ -1119,9 +1214,17 @@ impl RenderingBackend for MetalContext {
         }
         unsafe {
             self.current_pipeline = Some(*pipeline);
-            let pipeline = &self.pipelines[pipeline.0];
-
-            msg_send_![render_encoder, setRenderPipelineState: pipeline.pipeline_state];
+            let samples = self.target.map_or(1, |p| self.passes[p.0].samples);
+            let pipeline = &mut self.pipelines[pipeline.0];
+            let state = &mut pipeline.states[samples.trailing_zeros() as usize];
+            if state.is_null() {
+                let mut error: ObjcId = nil;
+                msg_send_![pipeline.descriptor, setRasterSampleCount:samples];
+                *state = msg_send![self.device, newRenderPipelineStateWithDescriptor:pipeline.descriptor error:&mut error];
+                assert!(!state.is_null(), "Failed to create {}x MSAA pipeline", samples);
+            }
+            let state = *state;
+            msg_send_![render_encoder, setRenderPipelineState:state];
             msg_send_![render_encoder, setDepthStencilState:pipeline.depth_stencil_state];
             msg_send_![render_encoder, setFrontFacingWinding:pipeline.winding];
             msg_send_![render_encoder, setCullMode:pipeline.cull];
@@ -1283,7 +1386,12 @@ impl RenderingBackend for MetalContext {
             let color_attachments = msg_send_![descriptor, colorAttachments];
             let color_attachment = msg_send_![color_attachments, objectAtIndexedSubscript: 0];
 
-            msg_send_![color_attachment, setStoreAction: MTLStoreAction::Store];
+            let store = if pass.is_some_and(|p| self.passes[p.0].samples > 1) {
+                MTLStoreAction::StoreAndMultisampleResolve
+            } else {
+                MTLStoreAction::Store
+            };
+            msg_send_![color_attachment, setStoreAction:store];
 
             match action {
                 PassAction::Clear { color, .. } => {
@@ -1347,17 +1455,26 @@ impl RenderingBackend for MetalContext {
     }
 
     fn delete_shader(&mut self, id: ShaderId) {
-        let s = &self.shaders[id.0];
-        unsafe {
-            msg_send_![s.vertex_function, release];
-            msg_send_![s.fragment_function, release];
+        let s = &mut self.shaders[id.0];
+        if !s.vertex_function.is_null() {
+            unsafe {
+                msg_send_![s.vertex_function, release];
+                msg_send_![s.fragment_function, release];
+            }
+            s.vertex_function = nil;
         }
     }
     fn delete_pipeline(&mut self, id: Pipeline) {
-        let p = &self.pipelines[id.0];
-        unsafe {
-            msg_send_![p.pipeline_state, release];
-            msg_send_![p.depth_stencil_state, release];
+        let p = &mut self.pipelines[id.0];
+        if !p.descriptor.is_null() {
+            unsafe {
+                for state in p.states {
+                    if !state.is_null() { msg_send_![state, release]; }
+                }
+                msg_send_![p.descriptor, release];
+                msg_send_![p.depth_stencil_state, release];
+            }
+            p.descriptor = nil;
         }
     }
     // Screenshots and paused-game backgrounds are the only synchronous reads.
