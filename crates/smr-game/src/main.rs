@@ -3,6 +3,9 @@
 
 mod atmosphere;
 mod finder;
+#[cfg(any(target_os = "ios", test))]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod ipad;
 mod menu;
 mod optics;
 mod options;
@@ -90,6 +93,8 @@ fn asked_size() -> Option<(u32, u32)> {
 fn conf() -> macroquad::conf::Conf {
     monkey::start();
     let opts = options::Options::load();
+    #[cfg(target_vendor = "apple")]
+    let driver = smr_game::driver::Driver::start(opts.driver);
     let (window_width, window_height) = asked_size().unwrap_or_else(|| screen::fitting(opts.window, screen::size()));
     macroquad::conf::Conf {
         miniquad_conf: Conf {
@@ -104,7 +109,12 @@ fn conf() -> macroquad::conf::Conf {
                 medium: *include_bytes!("../icon/32.rgba"),
                 big: *include_bytes!("../icon/64.rgba"),
             }),
-            platform: macroquad::miniquad::conf::Platform { swap_interval: pace::SWAP_INTERVAL, ..Default::default() },
+            platform: macroquad::miniquad::conf::Platform {
+                #[cfg(target_vendor = "apple")]
+                apple_angle: driver == smr_game::driver::Driver::Angle,
+                swap_interval: pace::SWAP_INTERVAL,
+                ..Default::default()
+            },
             ..Default::default()
         },
         // the most one shape may have. Every part of the screen drawn on its own gets buffers of
@@ -357,6 +367,10 @@ fn wheel_turned() -> f32 {
 }
 
 fn mouse_position() -> (f32, f32) {
+    #[cfg(target_os = "ios")]
+    if !*script::ON {
+        return ipad::pointer();
+    }
     if let Some((at, _)) = focus::hand() {
         return at.into();
     }
@@ -364,6 +378,10 @@ fn mouse_position() -> (f32, f32) {
 }
 
 fn is_mouse_button_down(b: MouseButton) -> bool {
+    #[cfg(target_os = "ios")]
+    if !*script::ON {
+        return b == MouseButton::Left && ipad::click();
+    }
     if let Some((_, down)) = focus::hand() {
         return down && b == MouseButton::Left;
     }
@@ -384,6 +402,10 @@ fn caught() -> bool {
 
 /// The same for that menu itself.
 fn mouse_struck(b: MouseButton) -> bool {
+    #[cfg(target_os = "ios")]
+    if !*script::ON {
+        return b == MouseButton::Left && ipad::click();
+    }
     if let Some((_, down)) = focus::hand() {
         return down && b == MouseButton::Left;
     }
@@ -452,6 +474,10 @@ fn typing() -> bool {
 }
 
 fn is_key_pressed(k: KeyCode) -> bool {
+    #[cfg(target_os = "ios")]
+    if ipad::key(k) {
+        return true;
+    }
     !typing() && !caught() && key_state(k, false, macroquad::input::is_key_pressed)
 }
 
@@ -461,6 +487,10 @@ fn is_key_released(k: KeyCode) -> bool {
 }
 
 fn is_key_down(k: KeyCode) -> bool {
+    #[cfg(target_os = "ios")]
+    if ipad::key(k) {
+        return true;
+    }
     !typing() && key_state(k, false, macroquad::input::is_key_down)
 }
 
@@ -768,11 +798,42 @@ fn train_meshes(t: &Train, net: &smr_game::network::Network, out: &mut Vec<Mesh>
 
 #[macroquad::main(conf)]
 async fn main() {
+    #[cfg(target_os = "ios")]
+    ipad::start();
     #[cfg(windows)]
     screen::use_console();
     debug::catch_crashes(health::reports_dir());
     screen::take_no_drops();
     let mut cli: Vec<String> = std::env::args().collect();
+    // Resume only an explicit quick save. The full menu is still available in play.
+    #[cfg(target_os = "ios")]
+    if !cli.iter().any(|a| a.starts_with("--")) {
+        let path = quick_save_path();
+        if path.is_file() && Game::saved_map(&world::install_dir(), &path).is_ok() {
+            cli.extend(["--load".to_owned(), path.to_string_lossy().into_owned()]);
+        } else {
+            // Put both the starting depot and the next town within reach on the first screen.
+            cli.extend(
+                [
+                    "--scenario",
+                    "US_East",
+                    "--ai",
+                    "0",
+                    "--city",
+                    "Dover",
+                    "--look",
+                    "-1000,-4150",
+                    "--dist",
+                    "10200",
+                    "--pitch",
+                    "76",
+                    "--yaw",
+                    "90",
+                ]
+                .map(str::to_owned),
+            );
+        }
+    }
     let again = cli.iter().any(|a| a == "--choose-game-dir");
     let place = smr_game::locate::game_dir();
     let found = place.is_ok();
@@ -1764,7 +1825,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let mut push = if map_seen { mv * pan } else { Vec2::ZERO } + pan_by.unwrap_or_default();
         // the pointer at the window's edge or past it scrolls too, once it has moved
         pointer_moved |= mouse_delta_position() != Vec2::ZERO;
-        if pointer_moved && mouse_pin.is_none() && shot.is_none() && map_seen {
+        if !cfg!(target_os = "ios") && pointer_moved && mouse_pin.is_none() && shot.is_none() && map_seen {
             let [right, down] = screen::edges();
             push += (r * right - f * down) * edge;
         }
@@ -1781,6 +1842,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         if flying.is_none() {
             cam.glide(&game.world, dt);
+            #[cfg(target_os = "ios")]
+            if on_map && !riding {
+                ipad::camera(&mut cam, out, game.world.map_half());
+            }
         } else if free_keys {
             let mut turn = Vec2::ZERO;
             if is_mouse_button_down(MouseButton::Left) {
@@ -1886,7 +1951,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         game.view = Some(flying.as_ref().unwrap_or(&cam).view());
         if let Some(path) = save_to {
             match game.save_game(&path) {
-                Ok(()) => game.note(SAVED),
+                Ok(()) => {
+                    #[cfg(target_os = "ios")]
+                    if path == quick_save_path() {
+                        ipad::saved();
+                    }
+                    game.note(SAVED);
+                }
                 Err(e) => not_saved(&path, &e).await,
             }
         }
@@ -1974,8 +2045,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             message.clear();
         }
         if key(KeyCode::Key3) || key(KeyCode::R) || act(3) {
-            // a new train's route starts empty
-            buy = Some(BuyDialog::empty(&game));
+            // With just one possible pair, offer the ordinary editable route and consist.
+            #[cfg(target_os = "ios")]
+            let dialog = ipad::suggest_route(&game).unwrap_or_else(|| BuyDialog::empty(&game));
+            #[cfg(not(target_os = "ios"))]
+            let dialog = BuyDialog::empty(&game);
+            buy = Some(dialog);
             tool = Tool::Look;
             message.clear();
         }
@@ -3037,6 +3112,18 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let mut label: Option<(i64, Vec<String>)> = None;
         // a depot at the cursor: what it is and its price, or why not
         let mut depot: Option<Result<(&str, i64), String>> = None;
+        #[cfg(target_os = "ios")]
+        let (cursor, confirm) = {
+            let (pin, confirm) = ipad::placement(tool, hit, clicked && !on_window, on_map);
+            let aiming = matches!(
+                tool,
+                Tool::Station | Tool::Signal | Tool::Parallel(_) | Tool::Track(Some(_)) | Tool::TrackFree(_) | Tool::TrackCut(..)
+            );
+            (if aiming { pin } else { cursor }, confirm)
+        };
+        #[cfg(not(target_os = "ios"))]
+        let confirm = false;
+        let place_now = if cfg!(target_os = "ios") { confirm } else { let_go };
         match (tool, cursor) {
             (Tool::Look, _) | (_, None) => {}
             (Tool::Signal, Some(cursor)) => {
@@ -3050,7 +3137,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     }
                     None => ([cursor[0], cursor[1], game.world.surface_at(cursor).0], 0.0),
                 });
-                if let Some((p, s)) = spot.filter(|_| let_go) {
+                if let Some((p, s)) = spot.filter(|_| place_now) {
                     _ = game.place_signal(p, s);
                 }
             }
@@ -3073,7 +3160,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     },
                     Err(e) => Err(e.to_string()),
                 });
-                if let_go {
+                if place_now {
                     let built = match &spot {
                         Some(s) => game.build_station_at(s),
                         None => game.build_station(cursor, station_heading),
@@ -3097,7 +3184,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     let total = q.iter().map(|q| q.total).sum();
                     plan = q.iter().flat_map(|q| &q.plan).map(|p| (p.curve.clone(), p.spans.clone())).collect();
                     label = Some((total, quote_lines(q, opts.metric)));
-                    if clicked && start.is_some() {
+                    let purchase = if cfg!(target_os = "ios") { confirm } else { clicked };
+                    if purchase && start.is_some() {
                         match game.build_parallel(pts) {
                             Ok(_) => {
                                 tool = Tool::Look;
@@ -3120,7 +3208,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     match start {
                         Some(st) => {
                             tool = Tool::Parallel(Some(st));
-                            lay = Lay { press: Some(mouse.into()), since: get_time(), ..Lay::default() };
+                            if !cfg!(target_os = "ios") {
+                                lay = Lay { press: Some(mouse.into()), since: get_time(), ..Lay::default() };
+                            }
                             message.clear();
                         }
                         None => failed = true,
@@ -3128,7 +3218,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 }
             }
             (Tool::Parallel(Some(st)), Some(cursor)) => {
-                let pulled = lay.pulled(mouse.into());
+                let purchase = if cfg!(target_os = "ios") {
+                    confirm
+                } else {
+                    let pulled = lay.pulled(mouse.into());
+                    clicked || pulled
+                };
                 match smr_game::parallel::points(&game, st, cursor) {
                     Some(pts) => {
                         match game.parallel_quotes(&pts) {
@@ -3142,7 +3237,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                             }
                         }
                         // clicked, or pulled from the start and let go (state 9)
-                        if clicked || pulled {
+                        if purchase {
                             lay = Lay::default();
                             match game.build_parallel(&pts) {
                                 Ok(_) => {
@@ -3153,7 +3248,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                         }
                     }
                     None => {
-                        if clicked || pulled {
+                        if purchase {
                             failed = true;
                             lay = Lay::default();
                         }
@@ -3177,7 +3272,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     match start {
                         Some(t) => {
                             tool = t;
-                            lay = Lay { press: Some(mouse.into()), since: get_time(), ..Lay::default() };
+                            if !cfg!(target_os = "ios") {
+                                lay = Lay { press: Some(mouse.into()), since: get_time(), ..Lay::default() };
+                            }
                             message.clear();
                         }
                         None => failed = true,
@@ -3189,7 +3286,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 // pulled 50 pixels from the start it lays track where it is let go; held half a
                 // second on a free end it turns that end; a short click just builds
                 let up = !is_mouse_button_down(MouseButton::Left);
-                let mut fire = lay.pulled(mouse.into());
+                let mut fire = if cfg!(target_os = "ios") { confirm } else { lay.pulled(mouse.into()) };
                 let pressed = lay.press.is_some() && !lay.drag;
                 // raise or lower the far end, three times faster by the keys with
                 // Shift; Enter or Backspace puts it back on the ground
@@ -3254,7 +3351,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     None if let Some((p, s)) = cut => game.quote_cut(p, s, target),
                     None => game.quote_free(start, target),
                 };
-                if clicked && lay.press.is_none() && !lay.drag && lay.hold.is_none() && quote.is_ok() {
+                if !cfg!(target_os = "ios") && clicked && lay.press.is_none() && !lay.drag && lay.hold.is_none() && quote.is_ok() {
                     // onto the middle of a track at once, else when the button comes up
                     match target {
                         Target::Piece(..) => fire = true,
@@ -3698,7 +3795,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         } else {
             toolui::Step::Click
         };
-        toolui::hint(tool, step);
+        if !cfg!(target_os = "ios") {
+            toolui::hint(tool, step);
+        }
         let gone = format!("Your railroad was taken over. Game over ({} loads the quick save).", keys::by_system("Cmd+Shift+L", "F12"));
         // our own messages go after ten seconds
         if message != message_seen.0 {
@@ -4062,6 +4161,29 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
             return After::Quit;
         }
+        #[cfg(target_os = "ios")]
+        if on_map && buy.is_none() && !game_menu && !others && !choosing && naming.is_none() && !painting && reports.open.is_none() {
+            ipad::bar(tool, &matrix, paused);
+        }
+        #[cfg(target_os = "ios")]
+        if let Some(d) = buy
+            .as_ref()
+            .filter(|d| d.picking.is_none() && !d.popup && d.train.is_none() && d.stops.len() >= 2 && route_ask.is_none() && !others)
+        {
+            ipad::route_buttons(d.stops.len());
+        }
+        #[cfg(target_os = "ios")]
+        ipad::announce(
+            if buy.is_some() {
+                "routing"
+            } else if on_map {
+                tool_name
+            } else {
+                "menu"
+            },
+            &game,
+            paused,
+        );
         perf::mark("overlay");
         next_frame().await;
         perf::mark("next");
@@ -5460,6 +5582,10 @@ async fn can_load(path: &std::path::Path) -> bool {
 }
 
 fn quick_save_path() -> std::path::PathBuf {
+    #[cfg(all(target_os = "ios", target_abi = "sim"))]
+    if std::env::var_os("SMR_IPAD_TEST").is_some() {
+        return save_dir().join("simulator-test.json");
+    }
     save_dir().join("quick.json")
 }
 

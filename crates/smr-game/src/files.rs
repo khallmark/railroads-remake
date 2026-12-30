@@ -359,6 +359,18 @@ impl Drop for First {
     }
 }
 
+// Mac game data uses lowercase filenames even when the XML names mixed-case files.
+fn data_path(dir: &Path, path: &Path) -> PathBuf {
+    let exact = dir.join(path);
+    if cfg!(target_os = "ios")
+        && !exact.exists()
+        && let Some(rel) = path.to_str()
+    {
+        return crate::locate::below(dir, rel).unwrap_or(exact);
+    }
+    exact
+}
+
 /// Where `path` may be in the game, the strongest first; the install last.
 fn places(install: &Path, path: &str) -> Vec<PathBuf> {
     let mut all = Vec::new();
@@ -370,7 +382,7 @@ fn places(install: &Path, path: &str) -> Vec<PathBuf> {
             all.push(root.join(path));
         }
     }
-    all.push(install.join(path));
+    all.push(data_path(install, Path::new(path)));
     all
 }
 
@@ -412,7 +424,7 @@ impl Folder {
         if let Some(own) = self.map.as_ref().and_then(|m| m.file(name.as_ref().to_str()?)) {
             return own.to_path_buf();
         }
-        let at = |d: &PathBuf| d.join(&name);
+        let at = |d: &PathBuf| data_path(d, name.as_ref());
         self.all.iter().map(at).find(|p| p.exists()).or_else(|| self.all.last().map(at)).unwrap_or_default()
     }
 

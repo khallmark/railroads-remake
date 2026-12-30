@@ -13,6 +13,34 @@ extern "C" {
     fn dlerror() -> *const c_char;
 }
 
+fn library(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let framework = dir.join(format!("{name}.framework")).join(name);
+    if cfg!(target_os = "ios") || framework.is_file() {
+        framework
+    } else {
+        dir.join(format!("{name}.dylib"))
+    }
+}
+
+/// Only the signed bundle or an explicit developer override can supply code.
+pub fn directory() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    #[cfg(target_os = "macos")]
+    let dir = if let Some(path) = std::env::var_os("SMR_ANGLE_DIR") {
+        std::path::PathBuf::from(path)
+    } else {
+        let contents = dir.parent()?;
+        if !contents.ends_with("Contents") || !dir.ends_with("MacOS") {
+            return None;
+        }
+        contents.join("Frameworks")
+    };
+    #[cfg(target_os = "ios")]
+    let dir = dir.join("Frameworks");
+    (dir.is_absolute() && ["libEGL", "libGLESv2"].iter().all(|name| library(&dir, name).is_file())).then_some(dir)
+}
+
 pub struct Surface {
     display: Handle,
     surface: Handle,
@@ -24,15 +52,15 @@ impl Surface {
         // Keep the libraries loaded for the lifetime of the GL dispatch table.
         assert!(dir.is_absolute(), "SMR_ANGLE_DIR must be an absolute path");
         let open = |name: &str| {
-            let path = CString::new(dir.join(name).as_os_str().as_bytes()).unwrap();
+            let path = CString::new(library(dir, name).as_os_str().as_bytes()).unwrap();
             let handle = dlopen(path.as_ptr(), 2 | 4); // RTLD_NOW | RTLD_LOCAL
             if handle.is_null() {
                 panic!("Cannot load {:?}: {:?}", path, std::ffi::CStr::from_ptr(dlerror()));
             }
             handle
         };
-        let gles = open("libGLESv2.dylib");
-        let egl = open("libEGL.dylib");
+        let gles = open("libGLESv2");
+        let egl = open("libEGL");
         macro_rules! function {
             ($name:literal, $signature:ty) => {{
                 let p = dlsym(egl, concat!($name, "\0").as_ptr().cast());
