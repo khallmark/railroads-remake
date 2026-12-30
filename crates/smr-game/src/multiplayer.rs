@@ -146,7 +146,7 @@ pub async fn lobby(install: &Path) {
         }
         if c.button(left + 496., y + 374., 232., "Paste invite & join", false) {
             let s = paste();
-            if !s.starts_with("RR1|") {
+            if s.split('|').next() != Some(INVITE_VERSION) {
                 error = "Copy a private invitation first.".into();
             } else if s.contains("|https://") != internet {
                 error = "Select the same network mode as the host.".into();
@@ -297,6 +297,7 @@ async fn play(room: Room, name: &str) -> String {
                     set_default_camera();
                     return e;
                 }
+                Notice::RuleFailure => status = "Scenario update rejected. Previous rules retained.".into(),
                 Notice::Loaded(mut map) => {
                     let tex = Texture2D::from_rgba8(512, 512, &map.terrain);
                     smr_game::players::set_currency(&map.currency);
@@ -533,7 +534,7 @@ impl Board {
             draw_circle(q.x, q.y, 3., Color::from_rgba(r, g, b, 255));
         }
         if self.tool == Tool::Industry {
-            for i in &v.map.industries {
+            for i in v.map.industries.iter().filter(|i| i.city.is_some()) {
                 let q = screen(i.at);
                 draw_poly(q.x, q.y, 4, 9., 0., i.owner.map_or(WHITE, line_color));
             }
@@ -613,6 +614,21 @@ impl Board {
                 action = Some(Order::Bid { since: *since, price: *price });
                 controls = true;
             }
+        }
+        if !s.scenario.objectives.is_empty() {
+            let objective = &s.scenario.objectives[(get_time() as usize / 5) % s.scenario.objectives.len()];
+            label(
+                &format!(
+                    "{}  {} / {}",
+                    objective.label.chars().take(19).collect::<String>(),
+                    objective.scores[id as usize],
+                    objective.target
+                ),
+                x,
+                635.,
+                17.,
+                AMBER,
+            );
         }
         if !active {
             return None;
@@ -704,9 +720,22 @@ impl Board {
                 }
             }
             Tool::Industry if !map.factories.is_empty() => {
-                let (_, name, cost) = &map.factories[self.factory];
-                if c.button(x, 482., 288., &format!("{}   {cost}  >", name.chars().take(15).collect::<String>()), false) {
-                    self.factory = (self.factory + 1) % map.factories.len();
+                let available = |i: usize| s.scenario.allows(map.factories[i].0);
+                if !available(self.factory)
+                    && let Some(i) = (0..map.factories.len()).find(|&i| available(i))
+                {
+                    self.factory = i;
+                }
+                if !available(self.factory) {
+                    label("Construction locked", x, 502., 20., MUTED);
+                } else {
+                    let (_, name, cost) = &map.factories[self.factory];
+                    if c.button(x, 482., 288., &format!("{}   {cost}  >", name.chars().take(15).collect::<String>()), false) {
+                        self.factory = (1..=map.factories.len())
+                            .map(|n| (self.factory + n) % map.factories.len())
+                            .find(|&i| available(i))
+                            .unwrap_or(self.factory);
+                    }
                 }
             }
             Tool::Station => {
@@ -760,10 +789,13 @@ impl Board {
             }
             Tool::Station => self.confirm = Some(Order::Station(target, self.heading)),
             Tool::Industry => {
-                if let Some((index, _)) = nearest(c.p, v.map.industries.iter().map(|t| (t.index, screen(t.at)))) {
+                if let Some((index, _)) =
+                    nearest(c.p, v.map.industries.iter().filter(|i| i.city.is_some()).map(|t| (t.index, screen(t.at))))
+                {
                     self.confirm = Some(Order::Auction(index));
                 } else if let Some((i, _)) = nearest(c.p, cities())
                     && let Some((kind, _, _)) = map.factories.get(self.factory)
+                    && s.scenario.allows(*kind)
                 {
                     self.confirm = Some(Order::Industry(i as u32, *kind));
                 }

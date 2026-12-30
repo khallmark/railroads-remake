@@ -5,6 +5,7 @@ mod checkpoint;
 mod commands;
 mod host;
 mod room;
+pub mod scenario;
 pub use host::Host;
 pub use room::{Chart, Mode, Notice, Room};
 pub use smr_protocol as wire;
@@ -100,11 +101,121 @@ mod play {
         pairs
     }
 
+    struct FirstDelivery(u8);
+    impl scenario::Rule for FirstDelivery {
+        fn identity(&self) -> scenario::Identity {
+            scenario::Identity {
+                id: "fixture.delivery".into(),
+                version: 1,
+                config: serde_json::json!({"goal":1}),
+                content_hash: [self.0; 32],
+            }
+        }
+        fn validate_restore(&self, _: scenario::View<'_>, d: &scenario::Decision) -> Result<()> {
+            anyhow::ensure!(d.private.get("marker") == Some(&serde_json::json!("host-only-fixture")), "Missing private record");
+            Ok(())
+        }
+        fn decide(&self, v: scenario::View<'_>, events: &[scenario::Event], prior: &scenario::Decision) -> Result<scenario::Decision> {
+            use scenario::Event::*;
+            let mut d = prior.clone();
+            for e in events {
+                match e {
+                    ScenarioStarted => {
+                        d.private.insert("marker".into(), serde_json::json!("host-only-fixture"));
+                        d.blocked_industries.push(v.world.industry_types.iter().position(|t| t.in_city).unwrap() as u32);
+                        d.objective = Some(Objective { label: "First delivery".into(), target: 1, scores: vec![0; v.companies] });
+                    }
+                    StationBuilt { .. } => {
+                        d.blocked_industries.clear();
+                        let n = d.private.get("built").and_then(|x| x.as_u64()).unwrap_or(0);
+                        d.private.insert("built".into(), (n + 1).into());
+                    }
+                    Delivered { company, .. } => d.objective.as_mut().unwrap().scores[*company as usize] += 1,
+                    CalendarChanged { .. } => {
+                        d.private.insert("month".into(), v.month.into());
+                    }
+                    Finished { .. } => {
+                        d.private.insert("done".into(), true.into());
+                    }
+                    _ => {}
+                }
+            }
+            Ok(d)
+        }
+        fn victory(&self, _: scenario::View<'_>, d: &scenario::Decision) -> Result<Option<Vec<u8>>> {
+            Ok(d.objective.as_ref().unwrap().scores.iter().position(|&n| n >= 1).map(|i| vec![i as u8]))
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the installed US East scenario"]
+    fn multiplayer_scenario_delivery() -> Result<()> {
+        let load = || World::load_us_east(&crate::world::install_dir());
+        let rules = |hash| -> scenario::Rules { vec![Box::new(FirstDelivery(hash))] };
+        let mut h = Host::with_rules(start(load()?, 2, 0)?, 7, rules(9), false)?;
+        let mut guest = Replica::default();
+        guest.apply(h.publish()?)?;
+        let kind = guest.state.scenario.blocked_industries[0];
+        for i in 0..2 {
+            assert!(send(&mut h, i, Order::Ready)?.error.is_none());
+        }
+        let before = h.game.scenario_rules.clone();
+        assert!(send(&mut h, 1, Order::Industry(0, kind))?.error.unwrap().contains("locked"));
+        assert_eq!(h.game.scenario_rules, before);
+        let first = h.game.net.stations.len();
+        for (_, a, b) in trading_pairs(&h) {
+            if send(&mut h, 1, Order::Line(a, b))?.error.is_none() {
+                break;
+            }
+        }
+        let stations = &h.game.net.stations[first..];
+        assert_eq!(stations.len(), 2);
+        let buy = Order::BuyTrain(StationId(stations[0].session_id), StationId(stations[1].session_id));
+        assert_eq!(send(&mut h, 1, buy)?.error, None);
+        let saved = serde_json::to_value(&h.game.scenario_rules)?;
+        assert_eq!(saved["entries"][0]["decision"]["private"]["built"], 2, "duplicate orders must not repeat effects");
+        guest.apply(h.publish()?)?;
+        assert!(guest.state.scenario.allows(kind));
+        let dir = std::env::temp_dir().join(format!("smr-rules-{}", std::process::id()));
+        checkpoint::write(&h.game, &dir.join("rules.match")).recv()??;
+        let restore = || checkpoint::restore(&dir, load()?, load);
+        assert!(Host::new(restore()?, 8).is_err());
+        assert!(Host::with_rules(restore()?, 8, rules(8), true).is_err());
+        let mut resumed = Host::with_rules(restore()?, 8, rules(9), true)?;
+        std::fs::remove_dir_all(dir)?;
+        assert_eq!(h.game.scenario_rules, resumed.game.scenario_rules);
+        resumed.publish()?;
+        let mut rejoined = Replica::default();
+        let bytes = encode(&Output::Frame(Box::new(resumed.snapshot())), MAX_FRAME)?;
+        for private in ["fixture.delivery", "host-only-fixture"] {
+            assert!(!bytes.windows(private.len()).any(|w| w == private.as_bytes()));
+        }
+        let Output::Frame(f) = decode(&bytes, MAX_FRAME)? else { unreachable!() };
+        rejoined.apply(*f)?;
+        assert_eq!(rejoined.state.scenario, guest.state.scenario);
+        for i in 0..2 {
+            resumed.submit(i, Request { epoch: 8, seq: 1, order: Order::Ready })?;
+        }
+        for _ in 0..2500 {
+            resumed.step();
+            if !resumed.state.winners.is_empty() {
+                break;
+            }
+        }
+        rejoined.apply(resumed.publish()?)?;
+        assert_eq!(rejoined.state.winners, [1]);
+        assert!(rejoined.state.scenario.objectives[0].scores[1] > 0);
+        let after = serde_json::to_value(&resumed.game.scenario_rules)?;
+        assert_eq!(after["entries"][0]["decision"]["private"]["done"], true);
+        assert!(after["entries"][0]["decision"]["private"]["month"].is_number());
+        Ok(())
+    }
+
     #[test]
     #[ignore = "scale exercise with installed US East scenario"]
     fn multiplayer_scale() -> Result<()> {
         use std::time::Instant;
-        let mut h = Host::new(start(World::load_us_east(&crate::world::install_dir())?, 4, 7)?, 7);
+        let mut h = Host::new(start(World::load_us_east(&crate::world::install_dir())?, 4, 7)?, 7)?;
         for seat in 0..4 {
             send(&mut h, seat, Order::Ready)?;
         }
@@ -147,7 +258,7 @@ mod play {
     #[ignore = "needs the installed US East scenario"]
     fn multiplayer_commands_and_replica() -> Result<()> {
         let g = start(World::load_us_east(&crate::world::install_dir())?, 2, 0)?;
-        let mut h = Host::new(g, 7);
+        let mut h = Host::new(g, 7)?;
         let mut replica = Replica::default();
         replica.apply(h.publish()?)?;
         for seat in 0..2 {
@@ -228,7 +339,7 @@ mod play {
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(dir.join("7.previous.match"), b"incomplete")?;
-        let mut resumed = Host::new(checkpoint::restore(&dir, load()?, load)?, 8);
+        let mut resumed = Host::new(checkpoint::restore(&dir, load()?, load)?, 8)?;
         std::fs::remove_dir_all(dir)?;
         assert!(send(&mut resumed, 0, Order::Ready).is_err());
         assert_eq!(resumed.game.trains.len(), 2);
@@ -245,7 +356,7 @@ mod play {
     #[test]
     #[ignore = "needs the installed US East scenario"]
     fn multiplayer_match_buyouts() -> Result<()> {
-        let mut h = Host::new(start(World::load_us_east(&crate::world::install_dir())?, 4, 0)?, 7);
+        let mut h = Host::new(start(World::load_us_east(&crate::world::install_dir())?, 4, 0)?, 7)?;
         for i in 0..4 {
             assert_eq!(send(&mut h, i, Order::Ready)?.error, None);
         }
@@ -282,7 +393,7 @@ mod play {
                 for i in 0..4 {
                     assert_eq!(restored.players[i].cash, h.game.players[i].cash);
                 }
-                h = Host::new(restored, 7);
+                h = Host::new(restored, 7)?;
                 for i in 0..4 {
                     send(&mut h, i, Order::Ready)?;
                 }

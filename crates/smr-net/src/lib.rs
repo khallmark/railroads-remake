@@ -103,12 +103,12 @@ fn route(addr: EndpointAddr, internet: bool) -> Result<String> {
         ensure!(!addresses.is_empty(), "No local IPv4 address. Connect to Wi-Fi or Ethernet.");
         addresses.join(",")
     };
-    Ok(format!("RR1|{}|{}", addr.id, target))
+    Ok(format!("{INVITE_VERSION}|{}|{}", addr.id, target))
 }
 fn parse(s: &str) -> Result<(EndpointAddr, Token, bool)> {
     ensure!(s.len() <= 512, "Invalid invitation");
     let mut parts = s.trim().split('|');
-    ensure!(parts.next() == Some("RR1"), "Copy an Enhanced invitation");
+    ensure!(parts.next() == Some(INVITE_VERSION), "Copy an Enhanced invitation");
     let id: EndpointId = parts.next().context("Missing host")?.parse()?;
     let target = parts.next().context("Missing address")?;
     let ticket = parts.next().context("Missing invitation")?;
@@ -226,8 +226,14 @@ pub fn connect(invite: &str, manifest: Fingerprint) -> Result<Client> {
     let (stop, mut done) = oneshot::channel();
     let thread = std::thread::Builder::new().name("railroads-join".into()).spawn(move || {
         rt.block_on(async move {
+            let ep = tokio::select! {
+                _=&mut done=>return,
+                result=endpoint(internet,false)=>match result {
+                    Ok(ep)=>ep,
+                    Err(e)=>{let _=tx.try_send(Output::Refused(e.to_string()));return;}
+                }
+            };
             let work = async {
-                let ep = endpoint(internet, false).await?;
                 // A second game on the same machine can use the socket's loopback route.
                 let mut addr = addr;
                 let local = ep.addr();
@@ -273,6 +279,8 @@ pub fn connect(invite: &str, manifest: Fingerprint) -> Result<Client> {
                 _=&mut done=>{},
                 res=work=>if let Err(e)=res{let _=tx.try_send(Output::Refused(e.to_string()));}
             }
+            // Flush the QUIC close before the runtime exits so the host can reissue the seat.
+            ep.close().await;
         })
     })?;
     Ok(Client { received, sender, _worker: Worker { stop: Some(stop), thread: Some(thread) } })
@@ -305,6 +313,8 @@ fn round_trip(internet: bool) {
     assert_eq!(resumed.key, key);
     assert!(resumed.send(encode(&Output::Welcome { seat: 1, next: 8 }, MAX_FRAME).unwrap().into()));
     assert_eq!(c.received.recv_timeout(DEADLINE).unwrap(), Output::Welcome { seat: 1, next: 8 });
+    drop(c);
+    assert_eq!(resumed.input.recv_timeout(DEADLINE), Err(mpsc::RecvTimeoutError::Disconnected));
     let rejected = connect(&invite, [0; 32]).unwrap();
     assert!(matches!(rejected.received.recv_timeout(DEADLINE).unwrap(), Output::Refused(_)));
 }

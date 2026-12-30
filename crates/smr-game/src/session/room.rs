@@ -24,6 +24,7 @@ pub enum Notice {
     Invite(usize, String),
     Message(Output),
     Error(String),
+    RuleFailure,
 }
 enum Control {
     Send(Input),
@@ -38,10 +39,20 @@ pub struct Room {
 }
 impl Room {
     pub fn launch(install: PathBuf, folder: String, mode: Mode) -> Result<Self> {
+        Self::launch_with_rules(install, folder, mode, || Ok(Vec::new()))
+    }
+
+    /// Construct host-only rules on the simulation thread. A guest never invokes the factory.
+    pub fn launch_with_rules(
+        install: PathBuf,
+        folder: String,
+        mode: Mode,
+        factory: impl FnOnce() -> Result<super::scenario::Rules> + Send + 'static,
+    ) -> Result<Self> {
         let (tx, notices) = mpsc::sync_channel(64);
         let (control, rx) = mpsc::sync_channel(64);
         let worker = std::thread::Builder::new().name("railroads-match".into()).stack_size(8 * 1024 * 1024).spawn(move || {
-            if let Err(e) = run(install, folder, mode, &tx, rx) {
+            if let Err(e) = run(install, folder, mode, &tx, rx, factory) {
                 let _ = tx.try_send(Notice::Error(format!("{e:#}")));
             }
         })?;
@@ -63,7 +74,9 @@ impl Drop for Room {
     }
 }
 
-fn manifest(w: &World) -> Result<Fingerprint> {
+/// Hash only the base installation, before restoring active sites or applying host decisions.
+/// ALPN v2 requires support for public objectives, scores, active sites and restrictions.
+fn base_map(w: &World) -> Result<Fingerprint> {
     let sites = w.industries.iter().map(|i| (i.ty as u32, i.pos, i.yaw, i.level, i.city.map(|c| c as u32))).collect::<Vec<_>>();
     let cities = w.cities.iter().map(|c| (&c.tag, c.pos, c.level, c.start)).collect::<Vec<_>>();
     let engines = w
@@ -100,6 +113,11 @@ fn manifest(w: &World) -> Result<Fingerprint> {
     )?))
 }
 
+fn shared_content(w: &World, map_key: Fingerprint) -> Result<Fingerprint> {
+    let catalog = w.industry_types.iter().map(|t| t.in_city).collect::<Vec<_>>();
+    Ok(digest(&encode(&(map_key, catalog), MAX_FRAME)?))
+}
+
 fn chart(w: &World) -> Chart {
     let half = w.map_half();
     let mut terrain = Vec::with_capacity(512 * 512 * 4);
@@ -134,7 +152,14 @@ fn notify(tx: &SyncSender<Notice>, msg: Notice) -> Result<()> {
 fn packet(msg: Output) -> Result<Packet> {
     Ok(encode(&msg, MAX_FRAME)?.into())
 }
-fn run(install: PathBuf, folder: String, mode: Mode, tx: &SyncSender<Notice>, rx: Receiver<Control>) -> Result<()> {
+fn run(
+    install: PathBuf,
+    folder: String,
+    mode: Mode,
+    tx: &SyncSender<Notice>,
+    rx: Receiver<Control>,
+    factory: impl FnOnce() -> Result<super::scenario::Rules>,
+) -> Result<()> {
     crate::ways::set_smart(true);
     crate::network::set_shaping(false);
     let root = if folder.starts_with(crate::maps::PREFIX) {
@@ -144,7 +169,9 @@ fn run(install: PathBuf, folder: String, mode: Mode, tx: &SyncSender<Notice>, rx
     };
     let world = World::load_scenario(&root, &folder)?;
     crate::players::set_currency(&world.currency);
-    let fingerprint = manifest(&world)?;
+    // Keep the on-disk map key stable for unscripted v1 checkpoints.
+    let map_key = base_map(&world)?;
+    let fingerprint = shared_content(&world, map_key)?;
     notify(tx, Notice::Loaded(chart(&world)))?;
     match mode {
         Mode::Join(invite) => {
@@ -167,7 +194,7 @@ fn run(install: PathBuf, folder: String, mode: Mode, tx: &SyncSender<Notice>, rx
         Mode::Host { humans, ai, internet, resume } => {
             let dir = crate::health::documents()
                 .join("multiplayer")
-                .join(format!("{:032x}", u128::from_le_bytes(fingerprint[..16].try_into().unwrap())));
+                .join(format!("{:032x}", u128::from_le_bytes(map_key[..16].try_into().unwrap())));
             let epoch = u64::from_le_bytes(smr_net::random()?);
             let path = dir.join(format!("{epoch:016x}.match"));
             let mut g = if resume {
@@ -176,8 +203,8 @@ fn run(install: PathBuf, folder: String, mode: Mode, tx: &SyncSender<Notice>, rx
                 start(world, humans, ai)?
             };
             g.open_towns(&root);
+            let mut host = Host::with_rules(g, epoch, factory()?, resume)?;
             let listener = smr_net::listen(internet, fingerprint)?;
-            let mut host = Host::new(g, epoch);
             for msg in [Output::Welcome { seat: 0, next: 1 }, Output::Frame(Box::new(host.publish()?)), host.private(0)] {
                 notify(tx, Notice::Message(msg))?;
             }
@@ -333,6 +360,9 @@ fn serve(host: &mut Host, listener: smr_net::Listener, path: PathBuf, tx: &SyncS
             host.state.revision += 1;
             writing = None;
         }
+        if std::mem::take(&mut host.rule_failed) {
+            notify(tx, Notice::RuleFailure)?;
+        }
         if host.state.revision != revision {
             let frame = Output::Frame(Box::new(host.publish()?));
             let bytes: Packet = encode(&frame, MAX_FRAME)?.into();
@@ -413,6 +443,106 @@ mod tests {
         }
         anyhow::bail!("Timed out waiting for match")
     }
+    #[test]
+    fn multiplayer_shared_catalog() -> Result<()> {
+        let mut w = World::default();
+        w.industry_types.push(crate::industries::IndustryType::default());
+        let base = base_map(&w)?;
+        let first = shared_content(&w, base)?;
+        w.industry_types[0].in_city = true;
+        assert_ne!(first, shared_content(&w, base)?);
+        w.industry_types[0].cost += 1;
+        assert_ne!(base, base_map(&w)?);
+        Ok(())
+    }
+
+    struct Unlock;
+    impl crate::session::scenario::Rule for Unlock {
+        fn identity(&self) -> crate::session::scenario::Identity {
+            crate::session::scenario::Identity {
+                id: "fixture.unlock".into(),
+                version: 1,
+                config: serde_json::json!({}),
+                content_hash: [2; 32],
+            }
+        }
+        fn decide(
+            &self,
+            view: crate::session::scenario::View<'_>,
+            events: &[crate::session::scenario::Event],
+            old: &crate::session::scenario::Decision,
+        ) -> Result<crate::session::scenario::Decision> {
+            use crate::session::scenario::Event;
+            let mut next = old.clone();
+            for event in events {
+                match event {
+                    Event::ScenarioStarted => {
+                        next.blocked_industries.push(view.world.industry_types.iter().position(|t| t.in_city).unwrap() as u32);
+                        next.objective = Some(Objective { label: "Unlock".into(), target: 1, scores: vec![0; view.companies] });
+                    }
+                    Event::MatchStarted => {
+                        next.blocked_industries.clear();
+                        next.objective.as_mut().unwrap().scores[1] += 1;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(next)
+        }
+        fn validate_restore(&self, _: crate::session::scenario::View<'_>, _: &crate::session::scenario::Decision) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the installed US East scenario"]
+    fn multiplayer_scenario_room() -> Result<()> {
+        let mode = Mode::Host { humans: 2, ai: 0, resume: false, internet: false };
+        let host = Room::launch_with_rules(crate::world::install_dir(), "US_East".into(), mode, || Ok(vec![Box::new(Unlock)]))?;
+        let join = || -> Result<Room> {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                ensure!(Instant::now() < deadline, "No invitation");
+                assert!(host.invite(1));
+                while let Ok(n) = host.notices.recv_timeout(Duration::from_millis(100)) {
+                    ensure!(Instant::now() < deadline, "Seat stayed occupied");
+                    match n {
+                        Notice::Invite(1, s) => {
+                            return Room::launch_with_rules(crate::world::install_dir(), "US_East".into(), Mode::Join(s), || {
+                                panic!("Guest invoked host factory")
+                            });
+                        }
+                        Notice::Error(e) => anyhow::bail!("{e}"),
+                        _ => {}
+                    }
+                }
+            }
+        };
+        // Drain startup notices before requesting a single-use invitation.
+        receive(&host, |n| matches!(n, Notice::Message(Output::Private { .. })))?;
+        let guest = join()?;
+        let mut epoch = 0;
+        receive(&guest, |n| {
+            if let Notice::Message(Output::Frame(f)) = n {
+                assert_eq!(f.state.scenario.blocked_industries.len(), 1);
+                assert_eq!(f.state.scenario.objectives[0].scores, [0, 0]);
+                epoch = f.state.epoch;
+                return true;
+            }
+            false
+        })?;
+        for r in [&host, &guest] {
+            assert!(r.send(Input::Submit(Request { epoch, seq: 1, order: Order::Ready })));
+        }
+        let unlocked =
+            |f: &Frame| f.state.live && f.state.scenario.blocked_industries.is_empty() && f.state.scenario.objectives[0].scores == [0, 1];
+        receive(&guest, |n| matches!(n,Notice::Message(Output::Frame(f)) if unlocked(&f)))?;
+        drop(guest);
+        let back = join()?;
+        receive(&back, |n| matches!(n,Notice::Message(Output::Frame(f)) if f.base.is_none() && unlocked(&f)))?;
+        Ok(())
+    }
+
     #[test]
     #[ignore = "needs the installed US East scenario"]
     fn multiplayer_room() -> Result<()> {

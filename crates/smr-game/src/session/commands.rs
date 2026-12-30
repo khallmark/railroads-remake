@@ -96,7 +96,11 @@ pub(super) fn apply(g: &mut Game, order: Order) -> Result<()> {
                 let plan = StopPlan { cars, wait_full: false };
                 g.set_route(i, &[a, b], &[plan.clone(), plan])?;
             } else {
-                g.buy_train(a, b, &cars)?;
+                let train = g.buy_train(a, b, &cars)?;
+                if g.scenario_rules.is_some() {
+                    g.scenario_events
+                        .push(super::scenario::Event::TrainPurchased { company: g.actor as u8, train: g.trains[train].id as u64 });
+                }
             }
         }
         Order::Sell(id) => {

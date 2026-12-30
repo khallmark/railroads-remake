@@ -5,7 +5,9 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
-pub const ALPN: &[u8] = b"railroads-enhanced/1";
+pub const ALPN: &[u8] = b"railroads-enhanced/2";
+pub const INVITE_VERSION: &str = "RR2";
+pub const MAX_RULES: usize = 16;
 pub const MAX_INPUT: usize = 16384;
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
 pub const MAX_SEATS: usize = 4;
@@ -120,6 +122,8 @@ pub struct Company {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Industry {
+    pub kind: u32,
+    pub city: Option<u32>,
     pub index: u32,
     pub at: Point,
     pub name: String,
@@ -132,7 +136,43 @@ pub struct Map {
     pub industries: Vec<Industry>,
 }
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct Objective {
+    pub label: String,
+    pub target: u32,
+    /// One score per company in the public roster, including AI.
+    pub scores: Vec<u32>,
+}
+impl Objective {
+    pub fn validate(&self, companies: usize) -> Result<()> {
+        ensure!(!self.label.trim().is_empty() && self.label.len() <= 96 && !self.label.contains(char::is_control), "Invalid objective");
+        ensure!(self.target > 0 && self.scores.len() == companies, "Invalid score table");
+        Ok(())
+    }
+}
+
+/// Only the merged, public result of host rules belongs here.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct Scenario {
+    pub objectives: Vec<Objective>,
+    pub blocked_industries: Vec<u32>,
+}
+impl Scenario {
+    pub fn allows(&self, kind: u32) -> bool {
+        self.blocked_industries.binary_search(&kind).is_err()
+    }
+    pub fn validate(&self, companies: usize) -> Result<()> {
+        ensure!(self.objectives.len() <= MAX_RULES, "Too many objectives");
+        for objective in &self.objectives {
+            objective.validate(companies)?;
+        }
+        ensure!(self.blocked_industries.len() <= 4096 && self.blocked_industries.windows(2).all(|p| p[0] < p[1]), "Invalid availability");
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct State {
+    pub scenario: Scenario,
     pub epoch: u64,
     pub revision: u64,
     pub speed: u8,
@@ -187,6 +227,7 @@ impl Replica {
         }
         ensure!((2..=4).contains(&next.humans) && (next.humans as usize..=11).contains(&next.companies.len()), "Invalid company count");
         ensure!(next.speed <= 3 && next.winners.iter().all(|&i| (i as usize) < next.companies.len()), "Invalid match state");
+        next.scenario.validate(next.companies.len())?;
         let valid = |o: u8| (o as usize) < next.companies.len();
         ensure!(next.companies.iter().all(|c| c.cash != i64::MIN), "Invalid balance");
         ensure!(next.trains.iter().all(|t| valid(t.owner) && t.at.iter().all(|n| n.is_finite())), "Invalid train");
@@ -220,6 +261,24 @@ mod tests {
         assert!(decode::<Input>(&bytes, 3).is_err());
         assert!(decode::<Input>(&bytes[..3], MAX_INPUT).is_err());
         assert!(decode::<Input>(&[0, 1, 2, 0, 0], MAX_INPUT).is_err());
+    }
+    #[test]
+    fn scenario_wire_v2() -> Result<()> {
+        assert_eq!(ALPN, b"railroads-enhanced/2");
+        assert_eq!(INVITE_VERSION, "RR2");
+        let mut s =
+            Scenario { objectives: vec![Objective { label: "A".into(), target: 3, scores: vec![1, 2] }], blocked_industries: vec![4] };
+        s.validate(2)?;
+        let bytes = encode(&s, MAX_FRAME)?;
+        assert_eq!(bytes, [1, 1, b'A', 3, 2, 1, 2, 1, 4]);
+        assert_eq!(decode::<Scenario>(&bytes, MAX_FRAME)?, s);
+        assert!(s.validate(3).is_err());
+        s.blocked_industries.push(4);
+        assert!(s.validate(2).is_err());
+        s.blocked_industries.clear();
+        s.objectives[0].target = 0;
+        assert!(s.validate(2).is_err());
+        Ok(())
     }
     #[test]
     fn missed_delta_never_mutates() {

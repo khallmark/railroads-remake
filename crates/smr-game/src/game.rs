@@ -127,6 +127,10 @@ pub struct Game {
     pub pending_takeover: Option<usize>,
     #[cfg(feature = "multiplayer")]
     pub(crate) decisions: Vec<smr_protocol::Buyout>,
+    #[cfg(feature = "multiplayer")]
+    pub(crate) scenario_rules: Option<Box<crate::session::scenario::Saved>>,
+    #[cfg(feature = "multiplayer")]
+    pub(crate) scenario_events: Vec<crate::session::scenario::Event>,
     /// 2D sound scripts to play (drained by the front end; not saved).
     pub cues: Vec<&'static str>,
     /// Cars that began to be loaded or were emptied (drained by the front end; not saved).
@@ -247,6 +251,9 @@ struct SaveFile {
     #[cfg(feature = "multiplayer")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     decisions: Vec<smr_protocol::Buyout>,
+    #[cfg(feature = "multiplayer")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scenario_rules: Option<Box<crate::session::scenario::Saved>>,
     #[serde(default)]
     rules: crate::rules::Rules,
     /// The reshaped ground (`earthworks::export`); missing in older saves.
@@ -448,6 +455,10 @@ impl Game {
             pending_takeover: None,
             #[cfg(feature = "multiplayer")]
             decisions: Vec::new(),
+            #[cfg(feature = "multiplayer")]
+            scenario_rules: None,
+            #[cfg(feature = "multiplayer")]
+            scenario_events: Vec::new(),
             cues: Vec::new(),
             handled: Vec::new(),
             laid: Vec::new(),
@@ -646,6 +657,8 @@ impl Game {
             pending_takeover: self.pending_takeover,
             #[cfg(feature = "multiplayer")]
             decisions: self.decisions.clone(),
+            #[cfg(feature = "multiplayer")]
+            scenario_rules: self.scenario_rules.clone(),
             rules: self.rules.clone(),
             terrain: Some(crate::earthworks::export(&self.world)),
         }
@@ -806,6 +819,7 @@ impl Game {
         #[cfg(feature = "multiplayer")]
         {
             g.decisions = f.decisions;
+            g.scenario_rules = f.scenario_rules;
         }
         // the ground as it was saved; older saves: the scenario ground, industry stamps, then
         // every track
@@ -1161,6 +1175,16 @@ impl Game {
                 self.markets[car.good].delivered(share);
                 self.producers[p].receive(car.good, share);
                 self.grow(p, share);
+            }
+            #[cfg(feature = "multiplayer")]
+            if self.scenario_rules.is_some() {
+                // A car can supply several producers. Count the car once, independent of receipts and rendering.
+                self.scenario_events.push(crate::session::scenario::Event::Delivered {
+                    company: self.actor as u8,
+                    train: self.trains[i].id as u64,
+                    good: car.good as u32,
+                    station: self.net.stations[at].session_id,
+                });
             }
             self.mayor_delivery(at, car.good, car.amount);
             self.handle(i, c, at, car.good, false);
@@ -2450,7 +2474,14 @@ impl Game {
                 self.players[p].worth = self.net_worth(p);
             }
         }
+        #[cfg(feature = "multiplayer")]
+        let before = (self.calendar.year, self.calendar.month);
         if self.calendar.step(self.waiting) {
+            #[cfg(feature = "multiplayer")]
+            if self.scenario_rules.is_some() && before != (self.calendar.year, self.calendar.month) {
+                self.scenario_events
+                    .push(crate::session::scenario::Event::CalendarChanged { year: self.calendar.year, month: self.calendar.month });
+            }
             if self.level().train_table || self.unlimited {
                 self.players[0].cash = TABLE_CASH;
             }
@@ -3351,6 +3382,10 @@ impl Game {
     /// Build an in-city industry type `ty` in city `c` (CREATEINDUSTRY): iCost, no auction;
     /// one type per city; 1/2/3 lots for Village/Town/City+.
     pub fn build_industry(&mut self, c: usize, ty: usize) -> Result<usize> {
+        #[cfg(feature = "multiplayer")]
+        if let Some(rules) = &self.scenario_rules {
+            ensure!(rules.allows(ty as u32), "Industry locked by scenario");
+        }
         let t = self.world.industry_types.get(ty).ok_or_else(|| anyhow::anyhow!("No such industry type"))?;
         ensure!(t.in_city && t.cost >= 0, "Can't build {} here", t.name);
         let cost = self.industry_cost(self.actor, t.cost);
