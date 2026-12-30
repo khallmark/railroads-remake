@@ -28,8 +28,7 @@ if [ "${1:-}" = --super ]; then
 else
   rm -rf "$pkg"
 fi
-rm -rf "$target/AppIcon.iconset"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$target/AppIcon.iconset"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 if [ "${1:-}" = --super ]; then
   cp "$target/release/smr-game" "$app/Contents/MacOS/$exe"
 else
@@ -47,11 +46,15 @@ for key in CFBundleName CFBundleDisplayName; do
 done
 plutil -replace CFBundleExecutable -string "$exe" "$app/Contents/Info.plist"
 plutil -replace CFBundleIdentifier -string "$id" "$app/Contents/Info.plist"
-for n in 16 32 128 256; do
-  sips -z $n $n packaging/macos/icon.png --out "$target/AppIcon.iconset/icon_${n}x${n}.png" > /dev/null
-  sips -z $((n * 2)) $((n * 2)) packaging/macos/icon.png --out "$target/AppIcon.iconset/icon_${n}x${n}@2x.png" > /dev/null
-done
-iconutil -c icns "$target/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
+# Assets.car holds the layered icon and plain pictures of it for systems before macOS 26. This needs Xcode 26.
+xcrun actool packaging/apple/AppIcon.icon --compile "$app/Contents/Resources" --app-icon AppIcon --platform macosx \
+  --target-device mac --minimum-deployment-target "$MACOSX_DEPLOYMENT_TARGET" --warnings --errors \
+  --output-partial-info-plist "$target/AppIcon.plist" > "$target/AppIcon.log" || true
+[ -f "$app/Contents/Resources/Assets.car" ] || {
+  cat "$target/AppIcon.log" >&2
+  echo "The icon did not compile. Use Xcode 26 or newer." >&2
+  exit 1
+}
 cp LICENSE THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
 sh packaging/macos/embed-angle.sh "$app"
 codesign --force --sign - "$app"
