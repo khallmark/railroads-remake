@@ -594,6 +594,18 @@ impl Game {
         self.ai_stock_review(p);
     }
 
+    /// New sources and customers change both the set of possible connections and their scores.
+    pub(crate) fn refresh_trade(&mut self) {
+        self.makers.clear();
+        self.note_makers(0);
+        self.known = Default::default();
+        self.liked.clear();
+        for p in self.players.iter_mut().filter(|p| p.ai) {
+            p.ai_state.list.clear();
+            p.ai_state.look = true;
+        }
+    }
+
     /// Every rival looks its missions over on its next turn, open or not.
     pub(crate) fn ai_look_all(&mut self) {
         self.players.iter_mut().filter(|p| p.ai).for_each(|p| p.ai_state.look = true);
@@ -1912,6 +1924,9 @@ impl Game {
         (0..self.world.goods.len())
             .map(|g| {
                 let good = &self.world.goods[g];
+                if !self.world.good_available(g) {
+                    return 0.0;
+                }
                 let mut w = self.car_price(g) as f32;
                 if good.class <= 1 && years < 4.0 {
                     let f = if good.class == 0 { 59_000.0 } else { 60_000.0 };
@@ -2434,6 +2449,29 @@ impl Game {
 mod tests {
     use crate::game::Game;
     use crate::world::{World, install_dir};
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn progression_refreshes_rival_supply_and_demand() {
+        let mut g = crate::progression::historical(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(1);
+        g.set_city_level(0, 3);
+        let cars = g.world.goods.iter().position(|x| x.name == "Automobiles").unwrap();
+        assert_eq!(g.ai_weights()[cars], 0.0);
+        assert!(g.ai_source(cars).is_none());
+        assert_eq!(g.ai_known(&[], true).takes[0] & (1 << cars), 0);
+        g.ai_review_missions(1);
+        assert!(g.players[1].ai_state.missions.iter().all(|m| m.chain.iter().all(|&k| g.world.good_available(k))));
+        g.set_start(1, 1896);
+        assert!(g.players[1].ai_state.look);
+        assert_ne!(g.ai_known(&[], true).takes[0] & (1 << cars), 0);
+        assert!(g.ai_weights()[cars] > 0.0);
+        let factory = g.world.industry_types.iter().position(|t| t.name == "Automobile Factory").unwrap();
+        let c = (0..g.world.cities.len()).find(|&c| g.check_industry_lot(c, factory).is_ok()).unwrap();
+        g.set_unlimited();
+        g.build_industry(c, factory).unwrap();
+        assert!(g.ai_source(cars).unwrap().1.contains(&c));
+    }
 
     #[test]
     #[ignore = "needs the original game"]

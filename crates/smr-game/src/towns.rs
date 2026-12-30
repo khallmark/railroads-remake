@@ -491,6 +491,14 @@ impl Towns {
         rect
     }
 
+    /// A rural site that opens later has to make room for existing track too.
+    pub(crate) fn add_yard(&mut self, world: &World, net: &Network, of: usize) {
+        let i = &world.industries[of];
+        let mut plot = Plot::new(industries::yard_grid(i.pos), industries::YARD_REACH);
+        plot.mark_track(world, net);
+        self.yards.push(Yard { of, things: i.site.len(), plot });
+    }
+
     fn tick_yards(&mut self, world: &mut World) -> Option<Rect> {
         let mut rect = None;
         for y in &mut self.yards {

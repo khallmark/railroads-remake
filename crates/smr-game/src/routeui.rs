@@ -140,7 +140,7 @@ fn goods_at(game: &Game, d: &BuyDialog) -> Vec<(usize, f32)> {
     let Some(&s) = d.stops.get(d.edit) else { return Vec::new() };
     let ps = game.station_producers(s);
     let light = game.world.engines.get(d.engine).is_some_and(|e| e.passengers_and_mail_only);
-    let fits = |g: usize| !light || game.world.goods[g].class < 2;
+    let fits = |g: usize| game.world.good_available(g) && (!light || game.world.goods[g].class < 2);
     let count = |stop: usize, g: usize| d.plan[stop].cars.iter().filter(|&&c| c == g).count() as f32;
     let mut v: Vec<(usize, f32)> = (0..game.world.goods.len())
         .filter(|&g| fits(g) && ps.iter().any(|&p| game.producers[p].makes(g)))

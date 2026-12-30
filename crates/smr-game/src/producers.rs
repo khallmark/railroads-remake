@@ -79,7 +79,7 @@ pub fn recipe(world: &World, def: &RecipeDef, max: f32) -> Option<Recipe> {
     let good = |n: &Option<String>| -> Option<Option<usize>> {
         match n {
             None => Some(None),
-            Some(n) => world.goods.iter().position(|g| &g.name == n).map(Some),
+            Some(n) => world.goods.iter().position(|g| &g.name == n).filter(|&g| world.good_available(g)).map(Some),
         }
     };
     // goods missing from the scenario (Ore, Gold, ...) drop the recipe

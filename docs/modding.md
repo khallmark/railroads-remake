@@ -54,3 +54,41 @@ The name shown in the game goes in `Lists/Names_ENU.xml`:
   <TextKey><Tag>TAG_NAME_MY_ENGINE</Tag><Text>My Engine</Text><Gender>M</Gender></TextKey>
 </Names>
 ```
+
+## Historical Industry Progression
+
+Copy [HistoricalIndustryProgression](../mods/HistoricalIndustryProgression) into your Extended mods folder.
+Enable **Historical Industry Progression** in **Mods & Maps** and start a new game. This requires an
+Extended build with support for `Lists/IndustryProgression.json`. The mod ships disabled. Classic
+uses its own executable and ignores this folder.
+
+The dates are gameplay choices for industrial-scale trade. On maps with the relevant goods, steel
+mills and steel-based arms production open in 1856, oil wells and refineries in 1859, power plants in
+1882 and automobile factories in 1896. Coal remains available throughout. A furniture plant can still
+supply manufactured goods before the first refinery opens.
+
+The map keeps its planned sites. When their year arrives, rural industries open and city industries
+open if the city still has a free lot and no duplicate. You can use the lot before then.
+Cities still need to reach the size that demands each good. Rivals use the same sources, customers
+and cargo as the player. Calendar skips and later starts also apply the schedule.
+
+The save keeps the schedule and any unopened sites. Switching the mod on or off affects new games
+only. Progression saves use version 3 so older builds will reject them. Ordinary saves stay at version 2.
+
+### Making another schedule
+
+Add `Lists/IndustryProgression.json` to your own mod. Use exact internal names from the scenario's
+goods and industry lists. Each entry gives the first calendar year the item can appear.
+
+```json
+{
+  "goods": { "Automobiles": 1908 },
+  "industries": { "Power Plant": 1882 }
+}
+```
+
+Either section can be omitted. Higher-priority mods replace individual dates. An industry waits for
+its own date and every input and output it lists. A product also waits for the earliest industry
+type that can make it, unless a city can produce it directly. These rules apply across production,
+city recipes, freight orders, markets, goods events and patent auctions. They do not rewrite scenario
+goals or deadlines. Check that the schedule leaves enough time to play each era.

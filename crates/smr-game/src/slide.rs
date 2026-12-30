@@ -133,7 +133,7 @@ fn lots(game: &Game, c: usize) -> usize {
 /// Types that can stand in a city.
 fn city_types(game: &Game) -> Vec<usize> {
     let all = &game.world.industry_types;
-    (0..all.len()).filter(|&t| all[t].in_city && all[t].cost >= 0).collect()
+    (0..all.len()).filter(|&t| all[t].in_city && all[t].cost >= 0 && game.world.industry_available(t)).collect()
 }
 
 /// The button in the socket (34 px) whose corner is at (`x`, `y`) of the panel.

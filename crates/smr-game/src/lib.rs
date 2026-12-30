@@ -53,6 +53,7 @@ pub mod passes;
 pub mod people;
 pub mod players;
 pub mod producers;
+mod progression;
 pub mod puffs;
 pub mod render_model;
 pub mod rules;

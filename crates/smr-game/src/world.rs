@@ -213,6 +213,7 @@ impl RecipeDef {
 #[cfg_attr(test, derive(Default))]
 #[derive(Clone)]
 pub struct World {
+    pub(crate) progression: Option<crate::progression::Progression>,
     pub name: String,
     /// Height samples per side ([`GRID`], more on a larger map).
     pub grid: usize,
@@ -634,6 +635,7 @@ impl World {
             first_year,
             goods,
             car_types,
+            progression: crate::progression::Progression::load(install)?,
             industry_types: Vec::new(),
             industries: Vec::new(),
             structures: Default::default(),

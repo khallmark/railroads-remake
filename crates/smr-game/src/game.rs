@@ -217,6 +217,8 @@ struct SaveFile {
     industries: Vec<crate::industries::Industry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     towns: Option<crate::towns::Saved>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    progression: Option<crate::progression::Progression>,
     ticks: u64,
     rng: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -318,6 +320,8 @@ fn world_start(world: &World) -> Calendar {
 pub const TABLE_CASH: i64 = 99_999_999;
 
 const SAVE_VERSION: u32 = 2;
+// Older readers would silently discard future sites and the schedule when saving again.
+const PROGRESSION_VERSION: u32 = 3;
 
 /// Auction length in world ticks (30 s) and the minimum left after a bid.
 pub const AUCTION_TICKS: i32 = 120;
@@ -374,11 +378,12 @@ pub struct Partner {
 }
 
 impl Game {
-    pub fn new(world: World) -> Self {
+    pub fn new(mut world: World) -> Self {
+        let start = world_start(&world);
+        world.start_industries(start.year);
         let producers = producers(&world);
         // B = C at scenario start; C over producers listing the good
         let markets = market_capacity(&producers, world.goods.len()).into_iter().map(Market::start).collect();
-        let start = world_start(&world);
         let end_year = world.eras.last().map_or(0, |e| e.end.1);
         let met = world.eras.iter().map(|e| vec![false; e.conditions.len()]).collect();
         let plain = world.engines.iter().map(|e| (e.max_speed, e.speed0, e.power)).collect();
@@ -572,7 +577,7 @@ impl Game {
 
     fn save_file(&self) -> SaveFile {
         SaveFile {
-            version: SAVE_VERSION,
+            version: if self.world.progression.is_some() { PROGRESSION_VERSION } else { SAVE_VERSION },
             scenario: self.world.name.clone(),
             folder: self.world.files.folder.clone(),
             layout: self.world.layout,
@@ -593,6 +598,7 @@ impl Game {
             year_seen: self.year_seen,
             industries: self.world.industries.clone(),
             towns: self.towns.as_ref().map(|t| t.save()).or_else(|| self.saved_towns.clone()),
+            progression: self.world.progression.clone(),
             ticks: self.ticks,
             rng: self.rng,
             streams: self.streams.clone(),
@@ -647,7 +653,7 @@ impl Game {
         let bytes = std::fs::read(path).unwrap_or_default();
         match serde_json::from_slice::<Head>(&bytes) {
             Err(_) => Some("The file type is incorrect."),
-            Ok(h) if h.version != SAVE_VERSION => Some("The file version is invalid."),
+            Ok(h) if !matches!(h.version, SAVE_VERSION | PROGRESSION_VERSION) => Some("The file version is invalid."),
             Ok(_) => serde_json::from_slice::<SaveFile>(&bytes).is_err().then_some("File version may be incorrect."),
         }
     }
@@ -655,7 +661,8 @@ impl Game {
     /// Load a game saved by [`Game::save_game`] onto freshly loaded scenario data.
     pub fn load_game(mut world: World, path: &std::path::Path) -> Result<Self> {
         let mut f: SaveFile = serde_json::from_slice(&std::fs::read(path)?)?;
-        ensure!(f.version == SAVE_VERSION, "Save version {} is not supported", f.version);
+        let expected = if f.progression.is_some() { PROGRESSION_VERSION } else { SAVE_VERSION };
+        ensure!(f.version == expected, "Save version {} is not supported", f.version);
         ensure!(f.scenario == world.name, "Save is for {}, not {}", f.scenario, world.name);
         ensure!(f.layout == world.layout, "Save is for another map of {}", world.name);
         ensure!(f.producers.len() == world.cities.len() + f.industries.len(), "Save does not match the map");
@@ -666,7 +673,8 @@ impl Game {
             f.goods.iter().map(|n| world.goods.iter().position(|g| g.name == *n)).collect()
         };
         // kinds of industries, bridges and tunnels, and patents it has only by number
-        let known = f.industries.iter().all(|i| i.ty < world.industry_types.len())
+        let known = f.progression.as_ref().is_none_or(|p| p.valid(&world))
+            && f.industries.iter().all(|i| i.ty < world.industry_types.len())
             && f.net.pieces.iter().flat_map(|p| &p.spans).all(|s| {
                 let kind = world.structures.types(s.kind).get(s.ty);
                 kind.is_some_and(|t| s.pieces.iter().all(|&k| k < t.list(s.side).len()))
@@ -677,9 +685,12 @@ impl Game {
         for (c, p) in world.cities.iter_mut().zip(&f.producers) {
             c.level = p.level;
         }
+        // The save owns the timeline and the already active sites, even if the mod was toggled.
+        world.progression = None;
         world.industries = f.industries;
         let mut g = Game::new(world);
         g.saved_towns = f.towns;
+        g.world.progression = f.progression;
         g.set_rules(f.rules);
         g.net = f.net;
         g.net.stations.iter_mut().for_each(|s| g.world.depots.know(s));
@@ -778,6 +789,9 @@ impl Game {
     /// Price of `amount` cars of good `g` today; for player `p` with the player's patents and
     /// difficulty (since 1.1, there).
     fn market_quote(&self, g: usize, amount: f32, p: Option<usize>) -> i32 {
+        if !self.world.good_available(g) {
+            return 0;
+        }
         let pay = if self.world.goods[g].class < 2 { &self.rules.fares } else { &self.rules.freight };
         let own: Vec<f32> =
             p.map_or(Vec::new(), |p| self.patent_mods_good(p, g).chain([self.level_of(p).delivery_earn, pay[self.side(p)]]).collect());
@@ -803,7 +817,7 @@ impl Game {
     fn record_prices(&mut self) {
         let n = self.world.goods.len();
         self.events.prices.resize(n, Vec::new());
-        for g in 0..n {
+        for g in self.world.available_goods() {
             let price = self.car_price(g);
             self.events.prices[g].push(price);
         }
@@ -1847,6 +1861,7 @@ impl Game {
         ensure!((2..=crate::train::MAX_STOPS).contains(&stops.len()), "A route needs 2 to 10 stops");
         ensure!(plan.len() == stops.len(), "One consist per stop");
         ensure!(plan.iter().all(|p| p.cars.len() <= 8), "At most 8 cars");
+        ensure!(plan.iter().flat_map(|p| &p.cars).all(|&g| self.world.good_available(g)), "Cargo is not available yet");
         ensure!(stops.iter().all(|&s| self.net.stations[s].owner == self.actor), "Trains can only stop at your stations");
         if let Some(mut t) = self.rerouted(i, stops).filter(|_| asked.unwrap_or(0) == 0) {
             *t.waiting.as_mut().map_or(&mut t.plan, |w| &mut w.1) = plan.to_vec();
@@ -2302,6 +2317,7 @@ impl Game {
         ensure!((2..=crate::train::MAX_STOPS).contains(&stops.len()), "A route needs 2 to 10 stops");
         ensure!(plan.len() == stops.len(), "One consist per stop");
         ensure!(plan.iter().all(|p| p.cars.len() <= 8), "At most 8 cars");
+        ensure!(plan.iter().flat_map(|p| &p.cars).all(|&g| self.world.good_available(g)), "Cargo is not available yet");
         let engine = self.world.engines.get(e).cloned().ok_or_else(|| anyhow::anyhow!("No such engine"))?;
         self.check_engine(self.actor, e)?;
         ensure!(stops.iter().all(|&s| self.net.stations[s].owner == self.actor), "Trains can only stop at your stations");
@@ -2385,6 +2401,10 @@ impl Game {
             }
         }
         if self.calendar.step(self.waiting) {
+            let turned = self.calendar.year != self.year_seen;
+            if turned {
+                self.advance_industries(true);
+            }
             if self.level().train_table || self.unlimited {
                 self.players[0].cash = TABLE_CASH;
             }
@@ -2397,7 +2417,6 @@ impl Game {
             }
             self.patents_tick();
             self.new_month();
-            let turned = self.calendar.year != self.year_seen;
             if turned {
                 self.year_seen = self.calendar.year;
                 self.new_year_end_check();
@@ -3282,16 +3301,21 @@ impl Game {
         self.news.push(format!("{} wins {name} auction\nWinning bid: {}", w.name, money(a.bid)));
     }
 
+    pub(crate) fn check_industry_lot(&self, c: usize, ty: usize) -> Result<()> {
+        let here = self.world.industries.iter().filter(|i| i.city == Some(c));
+        let lots = [1, 2, 3, 3][self.producers[c].level.min(3) as usize];
+        ensure!(!here.clone().any(|i| i.ty == ty), "Industry already exists");
+        ensure!(here.count() < lots, "The city is too small");
+        Ok(())
+    }
+
     /// Build an in-city industry type `ty` in city `c` (CREATEINDUSTRY): iCost, no auction;
     /// one type per city; 1/2/3 lots for Village/Town/City+.
     pub fn build_industry(&mut self, c: usize, ty: usize) -> Result<usize> {
         let t = self.world.industry_types.get(ty).ok_or_else(|| anyhow::anyhow!("No such industry type"))?;
-        ensure!(t.in_city && t.cost >= 0, "Can't build {} here", t.name);
+        ensure!(self.world.industry_available(ty) && t.in_city && t.cost >= 0, "Can't build {} here", t.name);
         let cost = self.industry_cost(self.actor, t.cost);
-        let here: Vec<usize> = (0..self.world.industries.len()).filter(|&i| self.world.industries[i].city == Some(c)).collect();
-        ensure!(!here.iter().any(|&i| self.world.industries[i].ty == ty), "Industry already exists");
-        let lots = [1, 2, 3, 3][self.producers[c].level.min(3) as usize];
-        ensure!(here.len() < lots, "The city is too small");
+        self.check_industry_lot(c, ty)?;
         let name = format!("{} {}", self.world.cities[c].name, t.name);
         self.spend(format!("Industry {name}"), cost)?;
         let cp = self.world.cities[c].pos;
