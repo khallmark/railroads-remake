@@ -188,13 +188,37 @@ impl Contacts {
 }
 
 impl Lens {
+    /// Compile during loading, before the first camera frame. Also handles
+    /// enabling the effects mid-game, after the Options dialog closes.
+    #[cfg(target_os = "macos")]
+    pub fn prepare_contacts(&mut self, o: &Options) {
+        if o.contact_mask() == 0 || !smr_game::native_metal() {
+            self.contacts = None;
+            return;
+        }
+        self.contacts.get_or_insert_with(|| {
+            // SAFETY: on the render thread. Release the context borrow
+            // before creating any pipeline or render target.
+            if !unsafe { get_internal_gl() }.quad_context.supports_render_rays() {
+                eprintln!("Metal contact tracing unavailable, retaining shadow maps");
+                return Err(());
+            }
+            let (w, h) = screen::pixels();
+            let size = Contacts::field_size(vec2(w.max(1) as f32, h.max(1) as f32));
+            Contacts::new(size).map_err(|e| eprintln!("Metal contacts unavailable: {e:#}"))
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn traces_contacts(&self) -> bool {
+        matches!(self.contacts, Some(Ok(_))) && !self.failed
+    }
+
     /// Metal renders directly into the lens input. GL resolves the window
     /// after drawing to retain its multisample and depth behavior.
     pub fn world_target(&mut self, o: &Options) -> Option<RenderTarget> {
         #[cfg(target_os = "macos")]
-        if o.contact_mask() == 0 {
-            self.contacts = None;
-        }
+        self.prepare_contacts(o);
         let (w, h) = screen::pixels();
         let samples = if smr_game::native_metal() { o.metal_samples } else { 0 };
         if (!enabled(o) && samples < 2) || self.failed || w == 0 || h == 0 {
@@ -258,10 +282,7 @@ impl Lens {
         let depth = scene.render_pass.depth_texture.as_ref().unwrap();
         let shader = self.shader.as_ref().unwrap();
         #[cfg(target_os = "macos")]
-        let shader = if let Some(world) = contacts
-            && let Ok(pass) = self.contacts.get_or_insert_with(|| {
-                Contacts::new(Contacts::field_size(depth.size())).map_err(|e| eprintln!("Metal contacts unavailable: {e:#}"))
-            }) {
+        let shader = if let (Some(world), Some(Ok(pass))) = (contacts, self.contacts.as_mut()) {
             pass.trace(world, depth, back, sun, o)
         } else {
             shader

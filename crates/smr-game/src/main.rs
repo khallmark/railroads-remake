@@ -1374,6 +1374,8 @@ async fn play(
     let mut wind = args.iter().position(|a| a == "--sky").and_then(|i| args.get(i + 1)?.parse().ok()).unwrap_or(0.0f32);
     // the clouds' own time, and the moment they are shown at
     let mut optics = optics::Lens::default();
+    #[cfg(target_os = "macos")]
+    optics.prepare_contacts(&opts);
     let mut atmosphere = atmosphere::Sky::default();
     let (mut sky, mut clouds_at) = (wind, wind);
     // the plan the ground is drawn for: its key, what it changed, since when
@@ -4098,7 +4100,7 @@ async fn play(
         #[cfg(target_os = "macos")]
         let contacts = models.as_ref().filter(|m| !m.bare).and_then(|m| {
             terrain.contact_scene(
-                opts.contact_mask() != 0,
+                optics.traces_contacts(),
                 m.track_key,
                 m.buildings.as_ref().map(|b| b.0),
                 m.track.iter().filter_map(|(_, piece)| piece.bridges.as_ref()),

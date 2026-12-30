@@ -1100,6 +1100,10 @@ impl ContextInfo {
 }
 
 pub trait RenderingBackend {
+    /// Can fragment shaders on this device trace triangle rays?
+    #[cfg(target_os = "macos")]
+    fn supports_render_rays(&self) -> bool { false }
+
     /// Build a static Metal acceleration structure between passes. Pairs are
     /// world-space vertices (float3 first) and u16 or u32 triangle indices.
     #[cfg(target_os = "macos")]

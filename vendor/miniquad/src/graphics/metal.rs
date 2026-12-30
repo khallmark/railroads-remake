@@ -891,6 +891,16 @@ impl RenderingBackend for MetalContext {
     }
 
     #[cfg(target_os = "macos")]
+    fn supports_render_rays(&self) -> bool {
+        unsafe {
+            let available: BOOL = msg_send![self.device, respondsToSelector:sel!(supportsRaytracingFromRender)];
+            if available != YES { return false; }
+            let supported: BOOL = msg_send![self.device, supportsRaytracingFromRender];
+            supported == YES
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     fn triangle_scene(&mut self, meshes: &[(BufferId, BufferId)]) -> Option<TriangleScene> {
         #[repr(C)]
         struct Sizes {
@@ -899,13 +909,8 @@ impl RenderingBackend for MetalContext {
             refit: usize,
         }
         assert!(self.render_encoder.is_none());
-        if meshes.is_empty() { return None; }
+        if meshes.is_empty() || !self.supports_render_rays() { return None; }
         unsafe {
-            let available: BOOL = msg_send![self.device, respondsToSelector:sel!(supportsRaytracingFromRender)];
-            if available != YES { return None; }
-            let supported: BOOL = msg_send![self.device, supportsRaytracingFromRender];
-            if supported != YES { return None; }
-
             let all = msg_send_![class!(NSMutableArray), array];
             for &(vertices, indices) in meshes {
                 let v = &self.buffers[vertices.0];
