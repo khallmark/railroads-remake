@@ -1266,6 +1266,39 @@ impl Train {
         self.shown = self.dist - self.moved * (1.0 - part.clamp(0.0, 1.0));
     }
 
+    /// Whether piece `p` lies under its last cars behind the start of its route: one that has turned
+    /// at its stop and got more cars since may reach past the platform.
+    pub fn hangs_over(&self, net: &Network, p: PieceId) -> bool {
+        let over = self.length() - self.dist;
+        let mut at = 0.0;
+        while at < over {
+            match self.behind(net, at) {
+                Some((q, _, _)) if q == p => return true,
+                Some((_, _, end)) => at = end,
+                None => break,
+            }
+        }
+        false
+    }
+
+    /// The piece `d` behind the start of its route, whether it comes that way in its own direction, and how
+    /// far behind it begins.
+    fn behind(&self, net: &Network, d: f32) -> Option<(PieceId, bool, f32)> {
+        let (mut p, mut fwd) = *self.route.first()?;
+        let mut end = 0.0;
+        for _ in 0..16 {
+            let n = if fwd { net.pieces[p].a } else { net.pieces[p].b };
+            let ahead = net.away(p, n);
+            let q = net.nodes[n].pieces.iter().copied().find(|&q| q != p && turn(net.away(q, n), ahead) > PI * 0.9)?;
+            (p, fwd) = (q, net.pieces[q].b == n);
+            end += net.pieces[q].curve.length;
+            if d < end {
+                return Some((p, fwd, end));
+            }
+        }
+        None
+    }
+
     /// Like `locate`, but behind the start of the route it goes on along the track straight back.
     /// Past the track's ends the arc length is less than 0 or more than the piece has.
     pub fn locate_past(&self, net: &Network, d: f32) -> Option<(PieceId, f32)> {

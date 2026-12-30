@@ -1643,7 +1643,8 @@ impl Game {
         // since 1.1 a train's new way is looked for from the next piece on
         ensure!(!self.trains.iter().any(|t| t.next_piece(&self.net) == Some(p)), "Can't delete this piece of track.");
         for t in &self.trains {
-            ensure!(!t.pieces_between(t.dist - t.length(), t.dist).any(|x| x.0 == p), "A train is on this track");
+            let under = t.pieces_between(t.dist - t.length(), t.dist).any(|x| x.0 == p) || t.hangs_over(&self.net, p);
+            ensure!(!under, "A train is on this track");
             ensure!(!t.ends_loop_over(&self.net, p), "Can't delete this piece of track.");
         }
         // middle platform of a 3-track station cannot be deleted
@@ -4238,6 +4239,35 @@ pub(crate) mod tests {
         let moved = net.remove_piece(1);
         assert!(t.after_removal(&net, 1, moved, |_| true));
         assert_eq!(t.route(), [(2, true), (4, true), (1, true)]);
+    }
+
+    /// The last cars of a train that has turned may stand behind the platform its way starts on.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn track_under_the_last_cars_stays() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        g.buy_train(0, 1, &[]).unwrap();
+        let mut net = Network::default();
+        let at = |k: usize| [k as f32 * 1000.0, 0.0, 0.0];
+        let n: Vec<_> = (0..6).map(|k| net.add_node(at(k), if k == 0 { std::f32::consts::PI } else { 0.0 })).collect();
+        for k in 0..5 {
+            net.add_piece(n[k], n[k + 1], crate::network::Curve::new(at(k), 0.0, at(k + 1), 0.0).unwrap());
+        }
+        for piece in [2, 4] {
+            net.stations.push(crate::network::Station::new("", piece, Serves::City(0)));
+        }
+        g.trains[0].route_for_test(vec![(2, true), (3, true), (4, true)], &net);
+        (g.blocks, g.net) = (net.blocks(), net);
+        g.trains[0].dist = g.trains[0].length() - 50.0;
+        assert_eq!(g.delete_track(1).unwrap_err().to_string(), "A train is on this track");
+        assert!(!g.trains[0].hangs_over(&g.net, 0), "farther back than its last car");
+        g.trains[0].dist += 100.0;
+        assert!(g.delete_track(1).is_ok());
     }
 
     /// An engine longer than all the track there is stands with its middle on the stop, its ends

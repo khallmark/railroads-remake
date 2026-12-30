@@ -268,7 +268,7 @@ fn samples() -> Vec<i32> {
 }
 
 thread_local! {
-    static UI: std::cell::Cell<State> = const { std::cell::Cell::new(State { tab: 0, typing: None, sel: Sel::new(0, 0), action: 0, hot: false, at_key: false, at: None, list: DropList::SHUT, top: 0, away: false, round: 0, ask: Ask::Nothing }) };
+    static UI: std::cell::Cell<State> = const { std::cell::Cell::new(State { tab: 0, typing: None, sel: Sel::new(0, 0), action: 0, hot: false, group: 0, key_top: 0, at: None, list: DropList::SHUT, top: 0, away: false, round: 0, ask: Ask::Nothing }) };
 }
 
 /// The open screen: its section, the text row typed in and what is selected of it, the action chosen, whether its new key is
@@ -280,8 +280,8 @@ struct State {
     sel: Sel,
     action: usize,
     hot: bool,
-    /// The keys go to the Hotkey line.
-    at_key: bool,
+    group: usize,
+    key_top: usize,
     at: Option<usize>,
     list: DropList,
     /// Mods scrolled away.
@@ -298,6 +298,8 @@ enum Ask {
     Nothing,
     /// The key is another action's.
     Key(Chord),
+    ResetKeys,
+    WriteFailed,
     Reset,
     WasReset,
     /// Keep the window's new size? Else, and after ten seconds, it gets this one back.
@@ -314,6 +316,8 @@ impl Ask {
         match self {
             Ask::Nothing => ("", &["OK"]),
             Ask::Key(_) => ("This key is mapped to another action. Do you want to change it?", &["Yes", "No"]),
+            Ask::ResetKeys => ("Restore all keyboard shortcuts? Other options will stay unchanged.", &["Yes", "No"]),
+            Ask::WriteFailed => ("Could not save KeyMap.xml. Check the game folder in Documents and try again.", &["OK"]),
             Ask::Reset => ("Are you certain you want to reset all values to their defaults?", &["Yes", "No"]),
             Ask::WasReset => ("Game options have been reset to their default values.", &["OK"]),
             Ask::Size(..) => ("Keep this resolution?", &["Yes", "No"]),
@@ -325,6 +329,11 @@ impl Ask {
 
     fn window(self) -> ui::Popup {
         let (text, buttons) = self.text();
+        if let Ask::Key(new) = self {
+            let names = keys::taken(UI.get().action, new).into_iter().map(|i| keys::COMMANDS[i].1).collect::<Vec<_>>().join(", ");
+            let question = format!("{} is assigned to {}. Move it to {}?", keys::display(new), names, keys::COMMANDS[UI.get().action].1);
+            return ui::Popup::new(&question, buttons, false).moved("Key conflict", Vec2::from(mouse_position()));
+        }
         // each question is a window of its own
         ui::Popup::new(text, buttons, false).moved(text, Vec2::from(mouse_position()))
     }
@@ -558,11 +567,6 @@ impl Options {
     }
 }
 
-/// Is the section open where keys are pressed to be a command's?
-pub fn on_keys() -> bool {
-    UI.get().tab == KEYBOARD
-}
-
 /// Put a question over the screen.
 fn ask(ask: Ask) {
     UI.set(State { ask, ..UI.get() });
@@ -657,22 +661,121 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
     }
 }
 
-/// The list of actions and the box with the key of the chosen one.
-fn action_rects() -> (Rect, Rect) {
+const GROUPS_KEYS: [&str; 5] = ["All", "Camera", "Building", "Trains", "Game"];
+const KEY_ROWS: usize = 11;
+const ROW_HEIGHT: f32 = 27.0;
+
+fn actions(group: usize) -> Vec<usize> {
+    keys::COMMANDS
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &(name, _, _, _, place))| {
+            let category = if name.starts_with("Camera")
+                || name.starts_with("Pan")
+                || matches!(name, "TurnLeft" | "TurnRight" | "ZoomIn" | "ZoomOut" | "ResetCameraPosition" | "ToggleFlyingCamera")
+            {
+                1
+            } else if matches!(place, keys::Place::Track | keys::Place::Endpoint)
+                || name.starts_with("Tool")
+                || name.starts_with("TurnStation")
+                || matches!(
+                    name,
+                    "BuildDepot" | "DoubleTrack" | "ToggleBuildTrackScreen" | "SelectNextDepot" | "ForceTrackColorCoding" | "HideClutter"
+                )
+            {
+                2
+            } else if matches!(place, keys::Place::Train | keys::Place::Roundhouse | keys::Place::Route)
+                || matches!(name, "BuyTrain" | "SelectNextTrain")
+            {
+                3
+            } else {
+                4
+            };
+            (group == 0 || group == category).then_some(i)
+        })
+        .collect()
+}
+
+fn layout_rect(left: bool) -> Rect {
     let p = page();
-    // a list is as wide as its longest line and the button, a line to type in 76 px at least
-    let (list, key) = (keys::COMMANDS.iter().map(|c| said(c.1)).fold(0.0, f32::max) + 56.0, 76.0);
-    let more = ((p.w - 16.0 - 75.0 - list - key) / 6.0).max(0.0).floor();
-    let (x, y) = (p.x + 8.0 + 75.0, p.y + 8.0 + 80.0 + LINE);
-    (Rect::new(x + 3.0, y + 3.0, list + more - 6.0, ui::COMBO), Rect::new(x + list + more, y, key + more, field::HEIGHT))
+    Rect::new(p.x + 95.0 + if left { 140.0 } else { 0.0 }, p.y + 12.0, 132.0, 20.0)
+}
+
+fn group_rect(i: usize) -> Rect {
+    let p = page();
+    let w = (p.w - 32.0) / GROUPS_KEYS.len() as f32;
+    Rect::new(p.x + 20.0 + w * i as f32, p.y + 43.0, w - 8.0, 20.0)
+}
+
+fn key_row(row: usize) -> Rect {
+    let p = page();
+    Rect::new(p.x + 17.0, p.y + 94.0 + ROW_HEIGHT * row as f32, p.w - 54.0, ROW_HEIGHT)
+}
+
+fn edit_buttons(r: Rect) -> [Rect; 2] {
+    [Rect::new(r.right() - 147.0, r.y + 5.0, 64.0, 17.0), Rect::new(r.right() - 76.0, r.y + 5.0, 74.0, 17.0)]
+}
+
+fn change_key(state: &mut State, new: Chord) {
+    if keys::taken(state.action, new).is_empty() {
+        keys::assign(state.action, new);
+    } else {
+        state.ask = Ask::Key(new);
+    }
+    state.hot = false;
+}
+
+fn edit_keys(state: &mut State, mouse: Vec2, click: bool, escape: bool) -> bool {
+    // A preset click also ends capture, even when reapplying the active layout.
+    if click && let Some(left) = [false, true].into_iter().find(|&left| layout_rect(left).contains(mouse)) {
+        state.hot = false;
+        keys::choose_layout(left);
+        return true;
+    }
+    if state.hot {
+        if escape || click {
+            state.hot = false;
+            return true;
+        }
+        if let Some(key) = keys_struck()
+            .into_iter()
+            .map(|k| if k == KeyCode::KpEnter { KeyCode::Enter } else { k })
+            .find(|&k| k != KeyCode::Unknown && keys::name(k).is_some())
+        {
+            change_key(state, Chord { key, held: held() });
+        }
+        return true;
+    }
+    if !click {
+        return false;
+    }
+    if let Some(group) = (0..GROUPS_KEYS.len()).find(|&i| group_rect(i).contains(mouse)) {
+        state.group = group;
+        state.key_top = 0;
+        return true;
+    }
+    for (row, action) in actions(state.group).into_iter().skip(state.key_top).take(KEY_ROWS).enumerate() {
+        let r = key_row(row);
+        if !r.contains(mouse) {
+            continue;
+        }
+        state.action = action;
+        let [clear, reset] = edit_buttons(r);
+        if clear.contains(mouse) {
+            change_key(state, keys::UNBOUND);
+        } else if reset.contains(mouse) {
+            change_key(state, keys::default_for(action));
+        } else {
+            state.hot = true;
+        }
+        return true;
+    }
+    false
 }
 
 /// The drop-down boxes of the open section by its rows: where each stands, how many rows its list
 /// has and which is chosen.
 fn boxes(o: &Options) -> Vec<Option<(Rect, usize, usize)>> {
-    if UI.get().tab == KEYBOARD {
-        return vec![Some((action_rects().0, keys::COMMANDS.len(), UI.get().action))];
-    }
     let one = |(i, row): (usize, &Row)| {
         if let Row::Choice(_, _, all, which, _) = row { Some((place(i).1, all(o).len(), which(o))) } else { None }
     };
@@ -705,7 +808,10 @@ fn slider_track(r: Rect) -> Rect {
 /// Bottom buttons: Reset All, OK, Cancel, each at the start of a third of the window.
 fn button_rect(k: usize) -> Rect {
     let c = ui::inside(frame());
-    let wide = BUTTONS.map(ui::push_width);
+    let mut wide = BUTTONS.map(ui::push_width);
+    if UI.get().tab == KEYBOARD {
+        wide[0] = ui::push_width("Reset Keys");
+    }
     let more = (c.w - wide.iter().sum::<f32>()) / 3.0;
     let x = c.x + wide[..k].iter().map(|w| w + more).sum::<f32>();
     Rect::new(x.round() + 3.0, c.y + c.h - 21.0, wide[k] - 6.0, 18.0)
@@ -753,9 +859,10 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
                     screen::set_window_size(old);
                 }
                 Ask::Key(k) if agreed => keys::assign(ui.action, k),
+                Ask::ResetKeys if agreed => keys::reset(),
                 Ask::Reset if agreed => {
                     opts.restore(Options::default());
-                    keys::reset();
+                    keys::choose_layout(false);
                     ui.ask = Ask::WasReset;
                 }
                 _ => {}
@@ -791,27 +898,9 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
         }
     }
     let escape = escape && !field::escaped();
-    let at_key = ui.tab == KEYBOARD && focus::on(action_rects().1);
-    if at_key != ui.at_key {
-        // the key that led there is not the one it waits for
-        (ui.at_key, ui.hot) = (at_key, at_key);
+    if ui.tab == KEYBOARD && edit_keys(&mut ui, mouse, click, escape) {
         UI.set(ui);
-    } else if ui.hot {
-        if escape {
-            UI.set(State { hot: false, ..ui });
-            return Outcome::Stay;
-        }
-        // Ctrl, Shift and Alt alone have no name here
-        if let Some(key) = keys_struck().into_iter().find(|&k| k != KeyCode::Unknown && keys::name(k).is_some()) {
-            let new = Chord { key, held: held() };
-            if keys::taken(ui.action, new).is_some() {
-                ui.ask = Ask::Key(new);
-            } else {
-                keys::assign(ui.action, new);
-            }
-            UI.set(State { hot: false, ..ui });
-            return Outcome::Stay;
-        }
+        return Outcome::Stay;
     }
     if !was_down {
         ui.at = droplist::held(&boxes.iter().map(|b| b.map_or(Rect::default(), |b| b.0)).collect::<Vec<_>>());
@@ -855,11 +944,14 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
     }
     match (0..BUTTONS.len()).find(|&k| button_rect(k).contains(mouse)) {
         Some(0) => {
-            UI.set(State { ask: Ask::Reset, ..ui });
+            UI.set(State { ask: if ui.tab == KEYBOARD { Ask::ResetKeys } else { Ask::Reset }, ..ui });
             return Outcome::Stay;
         }
         Some(1) => {
-            keys::save();
+            if keys::save().is_err() {
+                ask(Ask::WriteFailed);
+                return Outcome::Stay;
+            }
             return Outcome::Close(true);
         }
         Some(_) => {
@@ -867,9 +959,6 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
             return Outcome::Close(false);
         }
         None => {}
-    }
-    if ui.tab == KEYBOARD {
-        UI.set(State { hot: action_rects().1.contains(mouse), ..ui });
     }
     if ui.tab == MODS && folder_rect().contains(mouse) && !open_folder() {
         ask(Ask::NoFolder);
@@ -898,6 +987,7 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
 
 /// `--options-tab N`: the section a picture shows, and `--options-list N` the list let down.
 pub fn show_tab(o: &Options, tab: usize, open: Option<usize>) {
+    let open = open.filter(|_| tab < KEYBOARD);
     UI.set(State { tab: tab.min(SECTIONS.len() - 1), at: open, ..UI.get() });
     let mut ui = UI.get();
     if let Some((r, all, now)) = open.and_then(|i| boxes(o).get(i).copied().flatten()) {
@@ -933,27 +1023,67 @@ fn draw_list(tex: &mut ui::UiTex, i: usize, r: Rect, labels: &[&str], mouse: Vec
 }
 
 fn draw_keyboard(tex: &mut ui::UiTex, mouse: Vec2) {
-    let mut ui = UI.get();
-    let (list, key) = action_rects();
-    label("Action", vec2(list.x - 3.0, key.y - LINE));
-    label("Hotkey", vec2(key.x, key.y - LINE));
-    let (_, about, id, ctrl, _) = keys::COMMANDS[ui.action];
-    // while Ctrl, Shift or Alt is held for the new one, that much of it
-    let name =
-        if ui.hot && held() != [false; 3] { keys::shown(Chord { key: KeyCode::Unknown, held: held() }) } else { keys::label(id, ctrl) };
-    ui.sel.go_to_end(&name);
-    field::draw(tex, key, &name, &mut ui.sel, ui.hot);
-    if ui.hot {
+    let mut state = UI.get();
+    let left = keys::left_hand();
+    label("Layout", vec2(page().x + 23.0, page().y + 16.0));
+    ui::toggle(layout_rect(false), "Original (Default)", !left, mouse);
+    ui::toggle(layout_rect(true), "Left-Handed", left, mouse);
+    let hint = if left { "WASD move, Q/E turn, R/F tilt, Z/X zoom" } else { "Arrow keys move, Shift+X/Z zoom" };
+    label(hint, vec2(page().x + 380.0, page().y + 16.0));
+    for (i, name) in GROUPS_KEYS.iter().enumerate() {
+        ui::toggle(group_rect(i), name, state.group == i, mouse);
+    }
+    let rows = actions(state.group);
+    let first = key_row(0);
+    let area = Rect::new(first.x, first.y, first.w, ROW_HEIGHT * KEY_ROWS as f32);
+    let bar = Rect::new(area.right() + 4.0, area.y, 17.0, area.h);
+    let x = area.right() - 332.0;
+    label("Action", vec2(area.x + 6.0, area.y - 20.0));
+    label("Shortcut", vec2(x, area.y - 20.0));
+    let mouse = if state.hot || state.ask != Ask::Nothing { Vec2::NEG_ONE } else { mouse };
+    state.key_top = ui::scroll(tex, bar, area, rows.len(), KEY_ROWS, state.key_top, mouse);
+    for (row, &index) in rows.iter().skip(state.key_top).take(KEY_ROWS).enumerate() {
+        let (_, name, id, ctrl, _) = keys::COMMANDS[index];
+        let r = key_row(row);
+        hold::control(r);
+        let focused = focus::add(Rect::new(r.x, r.y, r.w - 150.0, r.h), focus::Kind::Button);
+        let hot = state.hot && state.action == index;
+        let fill = if hot {
+            Color::from_rgba(166, 100, 15, 212)
+        } else if focused || r.contains(mouse) {
+            Color::from_rgba(80, 123, 150, 185)
+        } else {
+            Color::from_rgba(0, 0, 0, if row % 2 == 0 { 65 } else { 32 })
+        };
+        draw_rectangle(r.x, r.y, r.w, r.h - 1.0, fill);
+        let chord = keys::bound(id, ctrl).unwrap_or(keys::UNBOUND);
+        let caption = if hot {
+            if held() == [false; 3] { "Press a key".into() } else { keys::display(Chord { held: held(), ..keys::UNBOUND }) }
+        } else {
+            keys::display(chord)
+        };
+        let size = if said(name) > x - r.x - 12.0 { 12.0 } else { 14.0 };
+        ui::typed(name, r.x + 6.0, r.y + 18.0, size, ui::Face::Bold, WHITE);
+        let size = (14.0 * 176.0 / ui::typed_width(&caption, 14.0, ui::Face::Bold).max(176.0)).floor();
+        ui::typed(&caption, x, r.y + 18.0, size, ui::Face::Bold, if hot || chord.key != KeyCode::Unknown { GOLD } else { LIGHTGRAY });
+        let [clear, reset] = edit_buttons(r);
+        ui::button_if(clear, "Clear", chord.key != KeyCode::Unknown, mouse);
+        ui::button(reset, "Default", mouse);
+    }
+    if state.hot {
         focus::busy();
     }
-    UI.set(ui);
-    ui::combo(tex, list, about, combo_state(0, list, mouse));
-    if ui.list.is_down() {
-        draw_list(tex, 0, list, &keys::COMMANDS.each_ref().map(|c| c.1), mouse);
-        return;
-    }
-    tips::over(list, mouse, tips::says("Select a keyboard action."));
-    tips::over(key, mouse, tips::says("Hold down the keys you want to map to that action."));
+    let help = if state.hot {
+        "Press a key combination. Esc cancels."
+    } else {
+        "A layout replaces all shortcuts. Click an action to edit it. OK saves. Cancel undoes."
+    };
+    label(help, vec2(area.x + 6.0, area.bottom() + 13.0));
+    label(
+        &format!("{}–{} of {}", state.key_top + 1, (state.key_top + KEY_ROWS).min(rows.len()), rows.len()),
+        vec2(area.right() - 94.0, area.bottom() + 13.0),
+    );
+    UI.set(state);
 }
 
 fn draw_mods(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
@@ -1026,11 +1156,8 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
             }
         }
     }
-    let own = if ui.tab == KEYBOARD { <[Rect; 2]>::from(action_rects()) } else { Default::default() };
-    // (their turn is before the buttons')
-    own.into_iter().for_each(|r| _ = focus::add(r, focus::LINE));
     for (k, t) in BUTTONS.iter().enumerate() {
-        ui::button(button_rect(k), t, mouse);
+        ui::button(button_rect(k), if k == 0 && ui.tab == KEYBOARD { "Reset Keys" } else { t }, mouse);
     }
     match ui.tab {
         KEYBOARD => draw_keyboard(tex, mouse),
@@ -1068,6 +1195,13 @@ mod tests {
     fn asset_switches_do_not_grant_script_permission() {
         let opts = Options::read(br#"{"mods_turned":["Example"]}"#).unwrap();
         assert!(opts.lua_enabled.is_empty());
+    }
+
+    #[test]
+    fn each_action_has_one_category() {
+        let mut grouped: Vec<_> = (1..super::GROUPS_KEYS.len()).flat_map(super::actions).collect();
+        grouped.sort_unstable();
+        assert_eq!(grouped, super::actions(0));
     }
 
     #[test]
