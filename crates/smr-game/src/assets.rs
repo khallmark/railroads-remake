@@ -5,6 +5,17 @@ use smr_assets::FpkArchive;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "ios")]
+thread_local! {
+    static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Indexed asset reads on the render thread since the preceding frame.
+#[cfg(target_os = "ios")]
+pub fn take_read_count() -> u64 {
+    READS.take()
+}
+
 enum Source {
     Loose(PathBuf),
     Packed(usize, usize),
@@ -102,6 +113,8 @@ impl Assets {
     }
 
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
+        #[cfg(target_os = "ios")]
+        READS.set(READS.get() + 1);
         match self.index.get(&base_name(name)).with_context(|| format!("asset {name} not found"))? {
             Source::Loose(p) => Ok(std::fs::read(p)?),
             Source::Packed(a, k) => self.archives[*a].read_entry(*k),

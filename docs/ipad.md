@@ -101,6 +101,18 @@ run. Each file includes the requested rate, drawable dimensions and the
 timestamp for the average displayed FPS. Check consecutive intervals for
 missed refreshes. Unset the variable for normal launches.
 
+For a breakdown of dense scenes, use `SMR_FRAME_TRACE=1` alone on a
+physical device. It leaves the refresh target and camera alone. Once the
+map is playable, the app records 720 frames in `Library/Caches/frames.json`.
+Each row includes frame start, drawable acquisition, submission, CPU return
+(`end`), GPU start and end, and presentation times in seconds. It also
+counts render passes, render-thread calls to `Assets::read` and bytes
+uploaded through texture updates. These counters exclude background asset
+reads and buffer uploads. Check the file date, count zero presentation
+timestamps separately and use successive nonzero timestamps for pacing.
+The optional command-line `--pan` benchmark moves the camera every frame.
+Leave it off for manual play.
+
 ## Verify a full touch session
 
 Install the app once, import the data and close the app. The simulator can

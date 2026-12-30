@@ -71,6 +71,28 @@ impl UiTex {
         });
     }
 
+    /// On iPad, drain the existing decoder during loading. Yield to UIKit
+    /// between batches and keep all GPU uploads on the render thread.
+    #[cfg(target_os = "ios")]
+    pub fn prepare_batch(&mut self) -> bool {
+        use std::time::{Duration, Instant};
+        let Some(queue) = &self.coming else { return false };
+        let until = Instant::now() + Duration::from_millis(4);
+        while Instant::now() < until {
+            match queue.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok((key, img)) => {
+                    self.cache.entry(key).or_insert_with(|| Some(put(&img)));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    self.coming = None;
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Take one of those pictures, once a frame.
     pub fn take(&mut self) {
         if let Some((key, img)) = self.coming.as_ref().and_then(|c| c.try_recv().ok()) {

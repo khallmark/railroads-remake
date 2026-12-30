@@ -173,32 +173,41 @@ thread_local! {
 pub fn drawn() -> [usize; 2] {
     DRAWN.take()
 }
+fn shadow_clear(ctx: &mut dyn mq::RenderingBackend) -> (mq::Pipeline, mq::BufferId) {
+    CLEAR.with(|clear| {
+        *clear.get_or_init(|| {
+            let shader = ctx
+                .new_shader(
+                    ShaderSource::Msl { program: source!("clear") },
+                    mq::ShaderMeta { images: vec![], uniforms: mq::UniformBlockLayout { uniforms: vec![] } },
+                )
+                .expect("shadow tile clear");
+            let pipeline = ctx.new_pipeline(
+                &[],
+                &[],
+                shader,
+                mq::PipelineParams { depth_write: true, depth_test: mq::Comparison::Always, ..Default::default() },
+            );
+            let indices = ctx.new_buffer(mq::BufferType::IndexBuffer, mq::BufferUsage::Immutable, mq::BufferSource::slice(&[0u16, 1, 2]));
+            (pipeline, indices)
+        })
+    })
+}
+
+/// Create the shadow-atlas clear pipeline on the render thread during loading.
+pub fn prepare_shadows() {
+    // SAFETY: called by the main game loop between frames.
+    shadow_clear(unsafe { get_internal_gl() }.quad_context);
+}
+
 pub fn within(part: [i32; 4], what: impl FnOnce()) {
     PART.set(Some(part));
     draw(|pen| {
         let ctx = &mut *pen.ctx;
-        CLEAR.with(|clear| {
-            let (pipeline, indices) = clear.get_or_init(|| {
-                let shader = ctx
-                    .new_shader(
-                        ShaderSource::Msl { program: source!("clear") },
-                        mq::ShaderMeta { images: vec![], uniforms: mq::UniformBlockLayout { uniforms: vec![] } },
-                    )
-                    .expect("shadow tile clear");
-                let pipeline = ctx.new_pipeline(
-                    &[],
-                    &[],
-                    shader,
-                    mq::PipelineParams { depth_write: true, depth_test: mq::Comparison::Always, ..Default::default() },
-                );
-                let indices =
-                    ctx.new_buffer(mq::BufferType::IndexBuffer, mq::BufferUsage::Immutable, mq::BufferSource::slice(&[0u16, 1, 2]));
-                (pipeline, indices)
-            });
-            ctx.apply_pipeline(pipeline);
-            ctx.apply_bindings_from_slice(&[], *indices, &[]);
-            ctx.draw(0, 3, 1);
-        });
+        let (pipeline, indices) = shadow_clear(ctx);
+        ctx.apply_pipeline(&pipeline);
+        ctx.apply_bindings_from_slice(&[], indices, &[]);
+        ctx.draw(0, 3, 1);
     });
     what();
     PART.set(None);

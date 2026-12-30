@@ -361,3 +361,9 @@ pub fn announce(mode: &str, game: &super::Game, paused: bool) {
         }
     });
 }
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+extern "C" fn ipad_take_asset_reads() -> u64 {
+    smr_game::assets::take_read_count()
+}

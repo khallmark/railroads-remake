@@ -1269,7 +1269,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         m.works.begin(&m.assets, &game);
     }
     loading.step(&mut uitex, 4).await;
-    let mut clutter = models.as_mut().and_then(|m| build_clutter(m, install, &game.world, opts.trees));
+    let mut scenery = Scenery::load(install);
+    let mut clutter = models.as_mut().and_then(|m| scenery.as_mut()?.advance(m, &game.world, opts.trees, game.world.grid));
     let mut clutter_built = 0u32;
     // the Tree Density and Shadow Quality they were made for
     let (mut trees, mut shades) = (opts.trees, opts.shadows);
@@ -1755,17 +1756,32 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut built = (game.net.stations.len(), game.net.pieces.len());
     let (mut save_next, mut ask_engine) = (None, false);
     let mut load_next: Option<std::path::PathBuf> = None;
+    // what opens by itself while the game runs
+    let faces = game.world.portraits.iter().filter(|x| game.players.iter().any(|p| p.name == x.0)).map(|x| x.2.clone());
+    uitex.expect(["win_clock.tga", "Newspaper_blank.dds"].map(String::from).into_iter().chain(faces).collect());
+    #[cfg(target_os = "ios")]
+    {
+        smr_game::direct::prepare_shadows();
+        if opts.zoom_out > 1
+            && let Err(e) = terrain.from_far(&game.world)
+        {
+            eprintln!("the ground from far out: {e:#}");
+        }
+    }
     // what the first frame would wait for
     if let Some(m) = models.as_mut() {
         loading.step(&mut uitex, 6).await;
         m.sync_track(&game);
         loading.step(&mut uitex, 7).await;
         m.sync_buildings(&mut game, &[], None);
+        #[cfg(target_os = "ios")]
+        m.prepare_trains(&game, &loading, &mut uitex).await;
+    }
+    #[cfg(target_os = "ios")]
+    while uitex.prepare_batch() {
+        loading.step(&mut uitex, 8).await;
     }
     loading.step(&mut uitex, 8).await;
-    // what opens by itself while the game runs
-    let faces = game.world.portraits.iter().filter(|x| game.players.iter().any(|p| p.name == x.0)).map(|x| x.2.clone());
-    uitex.expect(["win_clock.tga", "Newspaper_blank.dds"].map(String::from).into_iter().chain(faces).collect());
     plan_hand(args);
     script::PLAYING.store(true, std::sync::atomic::Ordering::Relaxed);
     drop(song);
@@ -2099,6 +2115,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     }
                     news_seen = game.news.len();
                     small_map = None;
+                    scenery = Scenery::load(install);
+                    clutter = None;
                     clutter_stale = Some(0.0);
                     (sel_train, lock_train) = (None, false);
                     (flying, held_from, on_minimap) = (None, [None; 2], false);
@@ -2116,6 +2134,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     match models.as_mut().filter(|_| same_map) {
                         Some(m) => m.reload(),
                         None => models = Models::new(install, &game.world),
+                    }
+                    #[cfg(target_os = "ios")]
+                    if let Some(m) = &mut models {
+                        m.sync_track(&game);
+                        m.sync_buildings(&mut game, &[], None);
+                        m.prepare_trains(&game, &loading, &mut uitex).await;
                     }
                     fields = smr_game::fields::Fields::new(install, &game.world, &game.net).map_err(|e| eprintln!("grain: {e:#}")).ok();
                     plan_ground = (self::plan_key(&[]), None, 0.0);
@@ -2232,6 +2256,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         if opts.trees != trees {
             (trees, clutter_stale) = (opts.trees, Some(0.0));
+            if let Some(scene) = &mut scenery {
+                scene.scan = None;
+            }
         }
         let gains = opts.gains();
         if let Some(s) = sfx.as_mut() {
@@ -3578,7 +3605,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // ---------- 3D ----------
         terrain.free_replaced();
         if opts.zoom_out > 1
-            && let Err(e) = terrain.from_far(&game.world)
+            && let Err(e) = terrain.extend_far(&game.world, if cfg!(target_os = "ios") { 2 } else { usize::MAX })
         {
             eprintln!("the ground from far out: {e:#}");
         }
@@ -3593,6 +3620,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
             eprintln!("terrain refresh {:?}: {:?}", r, t0.elapsed());
             clutter_stale = Some(get_time());
+            if let Some(scene) = &mut scenery {
+                scene.scan = None;
+            }
             if let Some(f) = &mut fields {
                 f.tend(&game.world, &game.net);
             }
@@ -3610,14 +3640,17 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 (plan_key, now, get_time())
             });
         }
-        if clutter_stale.is_some_and(|t| get_time() - t > 1.0) {
-            clutter_stale = None;
-            let t0 = std::time::Instant::now();
-            if let Some(m) = models.as_mut() {
-                clutter = build_clutter(m, install, &game.world, trees);
+        if let (Some(at), Some(scene), Some(m)) = (clutter_stale, &mut scenery, &mut models)
+            && (at == 0. || get_time() - at > 1.0)
+        {
+            // Keep the old buffers visible until the replacement is whole.
+            let rows = if cfg!(target_os = "ios") && clutter.is_some() { 32 } else { game.world.grid };
+            let next = scene.advance(m, &game.world, trees, rows);
+            if scene.scan.is_none() {
+                clutter = next;
                 clutter_built += 1;
+                clutter_stale = None;
             }
-            eprintln!("clutter rebuild: {:?}", t0.elapsed());
         }
         if let Some(m) = models.as_mut() {
             m.sync_buildings(&mut game, &plan, ghost_station);
@@ -4662,6 +4695,18 @@ impl Models {
         self.vehicles[&key].clone()
     }
 
+    /// Load each existing consist once before the first animated frame.
+    #[cfg(target_os = "ios")]
+    async fn prepare_trains(&mut self, game: &Game, loading: &loading::Loading, tex: &mut ui::UiTex) {
+        self.cache.get(&self.assets, "trackendblock.nif");
+        for trains in game.trains.chunks(8) {
+            for train in trains {
+                self.whole(train);
+            }
+            loading.step(tex, 8).await;
+        }
+    }
+
     /// May another model of this train be read now? Of a new one it is one in a frame, so that it
     /// does not hold the game up; those that were there when the game began, and what changes on a
     /// train that has been seen, are read at once.
@@ -5613,35 +5658,54 @@ fn answer(line: &str, game: &mut Game, cam: &mut Cam) {
 }
 
 /// Trees, rocks and shrubs from the atlas, instanced on the GPU.
-fn build_clutter(
-    m: &mut Models,
-    install: &std::path::Path,
-    world: &smr_game::world::World,
-    density: u8,
-) -> Option<smr_game::render_model::Instanced> {
-    use smr_game::clutter::{ClutterSets, place};
-    let sets = ClutterSets::load(install).map_err(|e| eprintln!("clutter: {e:#}")).ok()?;
-    // none beside an industry in the country
-    let keep_out: Vec<([f32; 2], f32)> =
-        world.industries.iter().filter(|i| i.city.is_none()).map(|i| (i.at(), world.industry_types[i.ty].half_diag)).collect();
-    let groups: Vec<InstGroup> = place(world, &sets, density.into(), &keep_out)
-        .into_iter()
-        .map(|((kind, k), instances)| {
-            let list = match kind {
-                0 => &sets.trees,
-                1 => &sets.rocks,
-                _ => &sets.shrubs,
-            };
-            InstGroup {
-                nif: list[k].nif.clone(),
-                instances,
-                shading: InstShading::Clutter { textures: sets.textures[kind as usize].clone(), weights: list[k].weights },
-            }
-        })
-        .collect();
-    let inst = m.cache.instanced(&m.assets, &groups)?;
-    eprintln!("clutter: {} instances", inst.instance_count());
-    Some(inst)
+struct Scenery {
+    sets: smr_game::clutter::ClutterSets,
+    scan: Option<SceneryScan>,
+}
+
+struct SceneryScan {
+    job: smr_game::clutter::Scatter,
+    keep_out: Vec<([f32; 2], f32)>,
+}
+
+impl Scenery {
+    fn load(install: &std::path::Path) -> Option<Self> {
+        let sets = smr_game::clutter::ClutterSets::load(install).map_err(|e| eprintln!("clutter: {e:#}")).ok()?;
+        Some(Self { sets, scan: None })
+    }
+
+    fn advance(&mut self, m: &mut Models, world: &World, density: u8, rows: usize) -> Option<smr_game::render_model::Instanced> {
+        let sets = &self.sets;
+        let SceneryScan { job, keep_out } = self.scan.get_or_insert_with(|| {
+            let keep_out: Vec<([f32; 2], f32)> =
+                world.industries.iter().filter(|i| i.city.is_none()).map(|i| (i.at(), world.industry_types[i.ty].half_diag)).collect();
+            SceneryScan { job: Default::default(), keep_out }
+        });
+        if !job.advance(world, sets, density.into(), keep_out, rows) {
+            return None;
+        }
+        let groups: Vec<InstGroup> = self
+            .scan
+            .take()
+            .unwrap()
+            .job
+            .finish()
+            .into_iter()
+            .map(|((kind, k), instances)| {
+                let list = match kind {
+                    0 => &sets.trees,
+                    1 => &sets.rocks,
+                    _ => &sets.shrubs,
+                };
+                InstGroup {
+                    nif: list[k].nif.clone(),
+                    instances,
+                    shading: InstShading::Clutter { textures: sets.textures[kind as usize].clone(), weights: list[k].weights },
+                }
+            })
+            .collect();
+        m.cache.instanced(&m.assets, &groups)
+    }
 }
 
 /// Top of the rails at arc length `s` of a piece.
