@@ -1,11 +1,15 @@
 //! Single-window UIKit host. UIKit calls these functions on its main thread.
-//! UIKit calls draw on a paused MTKView from one display link.
-use super::{Clipboard, NativeDisplayData, Request};
+//! One display link drives either an MTKView or a GL layer for the life of the app.
+use super::{angle::Surface, Clipboard, NativeDisplayData, Request};
 use crate::{
-    conf::Conf,
+    conf::{AppleGfxApi, Conf},
     event::{EventHandler, TouchPhase},
 };
-use std::{cell::RefCell, ffi::c_void, sync::mpsc};
+use std::{
+    cell::RefCell,
+    ffi::{c_char, c_void, CString},
+    sync::mpsc,
+};
 
 struct Empty;
 impl Clipboard for Empty {
@@ -18,28 +22,30 @@ impl Clipboard for Empty {
 type Factory = Box<dyn FnOnce() -> Box<dyn EventHandler>>;
 struct Window {
     handler: Box<dyn EventHandler>,
+    surface: Option<Surface>,
     requests: mpsc::Receiver<Request>,
 }
 
 thread_local! {
-    static START: RefCell<Option<Factory>> = const { RefCell::new(None) };
+    static START: RefCell<Option<(AppleGfxApi, Factory)>> = const { RefCell::new(None) };
     static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
 }
 
 extern "C" {
-    fn ipad_main();
+    fn ipad_main(metal: bool, angle: bool);
+    fn ipad_gl_proc(name: *const c_char) -> Option<unsafe extern "C" fn()>;
 }
 
-pub unsafe fn run<F>(_: Conf, f: F)
+pub unsafe fn run<F>(conf: Conf, f: F)
 where
     F: 'static + FnOnce() -> Box<dyn EventHandler>,
 {
-    START.with(|slot| *slot.borrow_mut() = Some(Box::new(f)));
-    ipad_main();
+    START.with(|slot| *slot.borrow_mut() = Some((conf.platform.apple_gfx_api, Box::new(f))));
+    ipad_main(conf.platform.apple_gfx_api == AppleGfxApi::Metal, conf.platform.apple_angle);
 }
 
 #[no_mangle]
-unsafe extern "C" fn ipad_frame(view: *mut c_void, width: i32, height: i32, scale: f32) {
+unsafe extern "C" fn ipad_frame(layer: *mut c_void, width: i32, height: i32, scale: f32) {
     if width <= 0 || height <= 0 {
         return;
     }
@@ -47,15 +53,25 @@ unsafe extern "C" fn ipad_frame(view: *mut c_void, width: i32, height: i32, scal
         let mut slot = slot.borrow_mut();
         let window = slot.get_or_insert_with(|| {
             let (sender, requests) = mpsc::channel();
+            let (gfx_api, factory) = START.with(|slot| slot.take().unwrap());
             crate::set_display(NativeDisplayData {
-                gfx_api: crate::conf::AppleGfxApi::Metal,
-                view: view.cast(),
+                gfx_api,
+                view: layer.cast(),
                 high_dpi: true,
                 dpi_scale: scale,
                 ..NativeDisplayData::new(width, height, sender, Box::new(Empty))
             });
-            let factory = START.with(|slot| slot.take().unwrap());
-            Window { handler: factory(), requests }
+            // Metal passes its MTKView, ANGLE passes a CAMetalLayer, and
+            // system GL arrives with a current EAGLContext and no layer pointer.
+            let surface = if gfx_api == AppleGfxApi::Metal {
+                None
+            } else if layer.is_null() {
+                super::gl::load_gl_funcs(|name| ipad_gl_proc(CString::new(name).unwrap().as_ptr()));
+                None
+            } else {
+                Some(Surface::new(&super::angle_dir().expect("ANGLE frameworks"), layer, 1, 1))
+            };
+            Window { handler: factory(), surface, requests }
         });
         let resized = {
             let mut d = crate::native_display().lock().unwrap();
@@ -71,6 +87,9 @@ unsafe extern "C" fn ipad_frame(view: *mut c_void, width: i32, height: i32, scal
         while window.requests.try_recv().is_ok() {}
         window.handler.update();
         window.handler.draw();
+        if let Some(surface) = &window.surface {
+            surface.present();
+        }
     });
 }
 

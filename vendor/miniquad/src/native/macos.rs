@@ -27,6 +27,7 @@ pub struct MacosDisplay {
     window: ObjcId,
     view: ObjcId,
     gl_context: ObjcId,
+    angle: Option<super::angle::Surface>,
     display_link: ObjcId,
 
     fullscreen: bool,
@@ -249,7 +250,10 @@ impl MacosDisplay {
         if d.high_dpi {
             let dpi_scale: f64 = msg_send![self.window, backingScaleFactor];
             d.dpi_scale = dpi_scale as f32;
-
+            if self.angle.is_some() {
+                let layer: ObjcId = msg_send![self.view, layer];
+                let () = msg_send![layer, setContentsScale: dpi_scale];
+            }
         } else {
             let bounds: NSRect = msg_send![self.view, bounds];
             let backing_size: NSSize = msg_send![self.view, convertSizeToBacking: NSSize {width: bounds.size.width, height: bounds.size.height}];
@@ -1377,7 +1381,9 @@ unsafe fn perform_redraw(
         }
         match apple_gfx_api {
             AppleGfxApi::OpenGl => {
-                if display.hidden {
+                if let Some(angle) = &display.angle {
+                    angle.present();
+                } else if display.hidden {
                     gl::glFlush();
                 } else {
                     msg_send_!(display.gl_context, flushBuffer);
@@ -1407,6 +1413,7 @@ where
         view: std::ptr::null_mut(),
         window: std::ptr::null_mut(),
         gl_context: std::ptr::null_mut(),
+        angle: None,
         display_link: nil,
 
         fullscreen: false,
@@ -1484,7 +1491,14 @@ where
     //let () = msg_send![window, setReleasedWhenClosed: NO];
     let () = msg_send![window, setTitle: title];
 
+    let angle_dir = conf.platform.apple_angle.then(|| super::angle_dir().expect("ANGLE libraries"));
     let view = match conf.platform.apple_gfx_api {
+        AppleGfxApi::OpenGl if angle_dir.is_some() => {
+            let view: ObjcId = msg_send![define_opengl_view_class(), alloc];
+            let view: ObjcId = msg_send![view, init];
+            let () = msg_send![view, setWantsLayer: YES];
+            view
+        }
         AppleGfxApi::OpenGl => create_opengl_view(&mut display, conf.sample_count, conf.high_dpi && !conf.hidden),
         AppleGfxApi::Metal => create_metal_view(&mut display, conf.sample_count, conf.high_dpi),
     };
@@ -1505,7 +1519,7 @@ where
     display.view = view;
 
     // cannot place it to create_opengl_view, because it should be called after setContentView
-    if conf.platform.apple_gfx_api == AppleGfxApi::OpenGl {
+    if conf.platform.apple_gfx_api == AppleGfxApi::OpenGl && angle_dir.is_none() {
         msg_send_![display.gl_context, setView:view];
         msg_send_![display.gl_context, makeCurrentContext];
 
@@ -1518,6 +1532,14 @@ where
 
     let () = msg_send![window, setContentView: view];
 
+    if let (AppleGfxApi::OpenGl, Some(dir)) = (conf.platform.apple_gfx_api, angle_dir) {
+        let layer: ObjcId = msg_send![view, layer];
+        let scale: f64 = if conf.hidden { 1.0 } else { msg_send![window, backingScaleFactor] };
+        let () = msg_send![layer, setContentsScale: scale];
+        display.angle = Some(super::angle::Surface::new(
+            dir.as_ref(), layer.cast(), conf.sample_count, conf.platform.swap_interval.unwrap_or(1),
+        ));
+    }
     assert!(!view.is_null());
 
     if !conf.hidden {

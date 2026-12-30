@@ -31,11 +31,24 @@ For Santa games saved by the early version 3 builds, Super checks town positions
 and levels before restoring stations. The save folder is shared. Open early
 Super saves in Super and save a new copy before switching builds.
 
-## Metal on macOS
+## Graphics drivers on Apple platforms
 
 The Apple builds use native Metal by default. The startup log identifies
 the GPU. The macOS and iPadOS targets share the MSL sources in
 `crates/smr-game/shaders`. Linux and Windows keep their OpenGL paths.
+
+Choose **Options → Graphics → Graphics Driver**, confirm with OK and fully
+restart the app. Native Metal is the default and avoids GL translation.
+Apple OpenGL uses the legacy driver directly. ANGLE translates the GL
+shaders to Metal. Both GL drivers retain the optional depth-based effects.
+For one launch, use `--driver metal`, `--driver opengl` or `--driver angle`.
+
+To include ANGLE, set `SMR_ANGLE_XCFRAMEWORKS` to the directory containing
+the trusted libEGL and libGLESv2 XCFrameworks before packaging. The default
+local directory is `target/ANGLESwiftUI/ANGLESwiftUI`. For macOS development
+you can also set `SMR_ANGLE_DIR` to an absolute directory of matching frameworks
+or dylibs at launch. With no libraries, the list excludes ANGLE and a saved
+ANGLE choice falls back to native Metal for that session.
 
 On macOS 14 and later, continuous Metal rendering follows the window’s
 display link, including during live resize. Move the window between screens

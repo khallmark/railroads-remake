@@ -28,14 +28,7 @@ pub struct Line {
     _program: Rc<Program>,
 }
 
-/// What a shader takes: its pictures, its numbers in the order of the struct they come in (floats
-/// alone), and what a vertex has. Buffers named in `copies` hold a record for every copy drawn.
-pub struct Takes<'a> {
-    pub pictures: &'a [&'a str],
-    pub numbers: &'a [mq::UniformDesc],
-    pub vertex: &'a [mq::VertexAttribute],
-    pub copies: &'a [usize],
-}
+use super::Takes;
 
 impl Line {
     /// A pipeline for each of `params`, all of one shader.
@@ -65,10 +58,6 @@ impl Line {
 
         let program = Rc::new(Program { shader, pipelines: pipelines.to_vec() });
         Ok(pipelines.map(|pipeline| Self { pipeline, _program: program.clone() }))
-    }
-
-    pub fn new(vertex: &str, fragment: &str, takes: &Takes, params: mq::PipelineParams) -> Result<Self> {
-        Ok(Self::all(vertex, fragment, takes, [params])?.into_iter().next().expect("one"))
     }
 }
 
@@ -148,9 +137,12 @@ impl Pen<'_> {
             self.pictures.clear();
         }
     }
-    pub fn pictures(&mut self, all: &[Picture], _: usize) {
+    pub fn pictures(&mut self, all: &[super::Picture]) {
         self.pictures.clear();
-        self.pictures.extend_from_slice(all);
+        self.pictures.extend(all.iter().map(|&p| match p {
+            super::Picture::Metal(id) => id,
+            _ => unreachable!(),
+        }));
     }
     pub fn numbers<T: Copy>(&mut self, all: &T) {
         self.ctx.apply_uniforms(mq::UniformsSource::table(all));

@@ -8,6 +8,10 @@ extern bool ipad_valid(const char *);
 extern void ipad_frame(void *, int, int, float);
 extern void ipad_touch(uint64_t, int, float, float);
 
+#import "GLView.h"
+
+static BOOL useMetal;
+
 // Optional on-device A/B test. Use actual presentation times, since display
 // link callbacks include frames the compositor may not have shown.
 @interface RailView : MTKView
@@ -115,11 +119,26 @@ extern void ipad_touch(uint64_t, int, float, float);
         self.currentSample = nil;
     }
 }
+@end
+
+// A scene may reconnect in the same process. The renderer still owns the original layer.
+static UIView *activeView;
+
+void ipad_status(const char *value) {
+    activeView.accessibilityValue = [NSString stringWithUTF8String:value];
+    activeView.accessibilityIdentifier = @"railroad";
+}
+
+@interface RailController : UIViewController
+@property(nonatomic, weak) UIView *game;
+@end
+@implementation RailController
 - (void)forward:(NSSet<UITouch *> *)changed {
     for (UITouch *t in changed) {
-        CGPoint p = [t locationInView:self];
+        if (t.view != self.game) continue;
+        CGPoint p = [t locationInView:self.game];
         ipad_touch((uintptr_t)(__bridge void *)t, (int)t.phase,
-                   p.x * self.contentScaleFactor, p.y * self.contentScaleFactor);
+                   p.x * self.game.contentScaleFactor, p.y * self.game.contentScaleFactor);
     }
 }
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event { [self forward:touches]; }
@@ -128,33 +147,33 @@ extern void ipad_touch(uint64_t, int, float, float);
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event { [self forward:touches]; }
 @end
 
-// A scene may reconnect in the same process. The renderer still owns the original layer.
-static RailView *activeView;
-
-void ipad_status(const char *value) {
-    activeView.accessibilityValue = [NSString stringWithUTF8String:value];
-    activeView.accessibilityIdentifier = @"railroad";
-}
-
 @interface RailScene : UIResponder <UIWindowSceneDelegate, UIDocumentPickerDelegate>
 @property(nonatomic, strong) UIButton *importButton;
 @property(nonatomic, strong) NSURL *data;
 @property(nonatomic, strong) UIWindow *window;
 @property(nonatomic, strong) CADisplayLink *display;
-@property(nonatomic, strong) RailView *game;
+@property(nonatomic, strong) UIView *game;
 @end
 
 @implementation RailScene
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-    UIViewController *root = [UIViewController new];
+    RailController *root = [RailController new];
     self.window.rootViewController = root;
-    self.game = activeView ?: [[RailView alloc] initWithFrame:CGRectZero device:MTLCreateSystemDefaultDevice()];
-    self.game.paused = YES;
-    self.game.enableSetNeedsDisplay = NO;
-    self.game.depthStencilPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
-    self.game.framebufferOnly = NO;
+    if (activeView) {
+        self.game = activeView;
+    } else if (useMetal) {
+        RailView *view = [[RailView alloc] initWithFrame:CGRectZero device:MTLCreateSystemDefaultDevice()];
+        view.paused = YES;
+        view.enableSetNeedsDisplay = NO;
+        view.depthStencilPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+        view.framebufferOnly = NO;
+        self.game = view;
+    } else {
+        self.game = [RailGLView new];
+    }
     activeView = self.game;
+    root.game = self.game;
     self.game.isAccessibilityElement = YES;
     self.game.accessibilityLabel = @"Railroad map";
     self.game.multipleTouchEnabled = YES;
@@ -185,16 +204,17 @@ void ipad_status(const char *value) {
     }
     self.display = [CADisplayLink displayLinkWithTarget:self selector:@selector(draw:)];
     self.display.paused = YES;
-    self.game.clock = self.display;
+    RailView *metal = useMetal ? (RailView *)self.game : nil;
+    metal.clock = self.display;
 #if !TARGET_OS_SIMULATOR
     if ([NSProcessInfo.processInfo.environment[@"SMR_FRAME_TRACE"] isEqualToString:@"1"]) {
-        self.game.trace = [NSMutableArray arrayWithCapacity:720];
+        metal.trace = [NSMutableArray arrayWithCapacity:720];
     } else if ([NSProcessInfo.processInfo.environment[@"SMR_REFRESH_TEST"] isEqualToString:@"1"]) {
-        self.game.times = [NSMutableArray array];
-        self.game.warmup = 90;
+        metal.times = [NSMutableArray array];
+        metal.warmup = 90;
     }
 #endif
-    [self.game matchScreen];
+    [self matchScreen];
     [self.display addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 - (void)chooseFolder {
@@ -250,10 +270,19 @@ void ipad_status(const char *value) {
 }
 
 - (void)draw:(CADisplayLink *)sender {
-    [self.game draw];
+    if (useMetal) [(RailView *)self.game draw];
+    else [(RailGLView *)self.game drawFrame];
+}
+- (void)matchScreen {
+    if (useMetal) {
+        [(RailView *)self.game matchScreen];
+    } else {
+        float rate = self.window.windowScene.screen.maximumFramesPerSecond;
+        if (rate > 0) self.display.preferredFrameRateRange = CAFrameRateRangeMake(rate, rate, rate);
+    }
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
-    [self.game matchScreen];
+    [self matchScreen];
     self.display.paused = self.importButton != nil;
 }
 - (void)sceneWillResignActive:(UIScene *)scene { self.display.paused = YES; ipad_touch(0, 4, 0, 0); }
@@ -265,8 +294,14 @@ void ipad_status(const char *value) {
 @implementation RailApplication
 @end
 
-void ipad_main(void) {
+void ipad_main(bool metal, bool angle) {
     @autoreleasepool {
+        useMetal = metal;
+        useAngle = angle;
+        if (!metal && !angle) {
+            esContext = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
+            if (!esContext) useAngle = YES;
+        }
         UIApplicationMain(0, NULL, nil, NSStringFromClass(RailApplication.class));
     }
 }

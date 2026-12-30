@@ -53,6 +53,7 @@ for n in 16 32 128 256; do
 done
 iconutil -c icns "$target/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 cp LICENSE THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
+sh packaging/macos/embed-angle.sh "$app"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 if [ "${1:-}" = --super ]; then

@@ -1,7 +1,7 @@
 # Play Extended on iPad
 
 This is a landscape, single-window development build for arm64 iPads. The UIKit
-host drives an MTKView. Both Apple platforms use the same Metal shaders,
+host drives an MTKView or a GL surface. Both Apple platforms use the same Metal shaders,
 Rust simulation and JSON save format.
 The iPad app contains no game data. Use the files from your own installation.
 
@@ -48,6 +48,17 @@ A finger lifting after a pinch cannot issue a tap. The initial pick of a track
 end uses a tap. Aiming begins after that pick. Desktop dialogs outside the
 first route still have small controls and keyboard-oriented interactions.
 
+## Graphics driver
+
+In **Options → Graphics**, the default **Native Metal** path avoids translation
+but skips MSAA and optional depth-based effects. **ANGLE (Metal)** translates
+GL calls to Metal. **OpenGL ES 3** uses the legacy system driver directly.
+To enable ANGLE, set the Xcode build setting `SMR_ANGLE_XCFRAMEWORKS` to a
+trusted directory containing matching libEGL and libGLESv2 XCFrameworks with
+device and simulator slices. Without them only the system drivers are listed.
+Press OK to save, close the app from the app switcher, then reopen it. Cancel
+leaves the saved driver alone. This setting does not change saved railways.
+
 ## Build
 
 Use an Apple silicon Mac with Xcode, the iOS SDK, XcodeGen and the project's
@@ -80,6 +91,8 @@ to the xcodebuild invocation. This opts into Cargo's unstable build-std for
 that invocation only.
 
 ## Check ProMotion on a device
+
+The presentation probes below require Native Metal.
 
 The game requests the current screen’s maximum refresh rate on launch and
 when the scene becomes active. The display link pauses in the background

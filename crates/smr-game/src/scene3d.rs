@@ -44,8 +44,8 @@ pub(crate) fn upload(width: usize, height: usize, rgba: &[u8], repeat: bool, mip
 pub(crate) fn upload_levels(levels: &[dds::Rgba], repeat: bool) -> Texture2D {
     use miniquad::gl::*;
     let first = &levels[0];
-    let t = upload(first.width, first.height, &first.pixels, repeat, levels.len() == 1 || cfg!(target_vendor = "apple"));
-    if levels.len() == 1 || cfg!(target_vendor = "apple") {
+    let t = upload(first.width, first.height, &first.pixels, repeat, levels.len() == 1 || crate::native_metal());
+    if levels.len() == 1 || crate::native_metal() {
         return t;
     }
     // miniquad takes no smaller versions right
@@ -114,7 +114,7 @@ pub(crate) fn upload_dds(bytes: &[u8], repeat: bool) -> Result<Texture2D> {
 
 /// Does the card read pictures packed as in DDS files?
 fn reads_packed() -> bool {
-    if cfg!(target_vendor = "apple") {
+    if crate::native_metal() {
         return false;
     }
     use miniquad::gl::*;
@@ -159,7 +159,7 @@ fn begin_at(t: &Texture2D, level: i32) {
 /// Only advertise filtering the driver can apply to mipmapped textures.
 pub fn anisotropy_levels() -> &'static [u8] {
     use miniquad::gl::*;
-    if cfg!(target_vendor = "apple") {
+    if crate::native_metal() {
         return &[1];
     }
     const LEVELS: &[u8] = &[1, 2, 4, 8, 16];

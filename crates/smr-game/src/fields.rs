@@ -180,7 +180,7 @@ fn pipelines(ctx: &mut dyn mq::RenderingBackend) -> Result<(mq::ShaderId, [mq::P
     };
     let shader = ctx
         .new_shader(
-            if cfg!(target_vendor = "apple") {
+            if crate::native_metal() {
                 mq::ShaderSource::Msl { program: concat!(include_str!("../shaders/common.metal"), include_str!("../shaders/fields.metal")) }
             } else {
                 mq::ShaderSource::Glsl { vertex: VS, fragment: &fs }

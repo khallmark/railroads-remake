@@ -113,6 +113,8 @@ fn conf() -> macroquad::conf::Conf {
     let cli = headless::start();
     monkey::start();
     let opts = options::Options::load();
+    #[cfg(target_vendor = "apple")]
+    let driver = smr_game::driver::Driver::start(opts.driver);
     let (window_width, window_height) = if cli.headless {
         asked_size().unwrap_or(opts.window)
     } else {
@@ -125,7 +127,7 @@ fn conf() -> macroquad::conf::Conf {
             window_height: window_height as i32,
             high_dpi: !cli.headless,
             hidden: cli.headless,
-            sample_count: if cfg!(target_vendor = "apple") { 1 } else { opts.samples.max(1) },
+            sample_count: if smr_game::native_metal() { 1 } else { opts.samples.max(1) },
             window_resizable: !cli.headless,
             icon: (!cli.headless).then_some(macroquad::miniquad::conf::Icon {
                 small: *include_bytes!("../icon/16.rgba"),
@@ -134,7 +136,13 @@ fn conf() -> macroquad::conf::Conf {
             }),
             platform: macroquad::miniquad::conf::Platform {
                 #[cfg(target_vendor = "apple")]
-                apple_gfx_api: macroquad::miniquad::conf::AppleGfxApi::Metal,
+                apple_gfx_api: if smr_game::native_metal() {
+                    macroquad::miniquad::conf::AppleGfxApi::Metal
+                } else {
+                    macroquad::miniquad::conf::AppleGfxApi::OpenGl
+                },
+                #[cfg(target_vendor = "apple")]
+                apple_angle: driver == smr_game::driver::Driver::Angle,
                 swap_interval: if cli.headless { Some(0) } else { pace::SWAP_INTERVAL },
                 ..Default::default()
             },
@@ -5761,12 +5769,14 @@ fn screen_picture() -> Image {
     #[cfg(not(target_vendor = "apple"))]
     let mut picture = get_screen_data();
     #[cfg(target_vendor = "apple")]
-    let mut picture = {
+    let mut picture = if smr_game::native_metal() {
         // SAFETY: render thread, flush all queued batches before the readback.
         let mut gl = unsafe { get_internal_gl() };
         gl.flush();
         let (width, height, bytes) = gl.quad_context.capture_rgba();
         Image { width: width as _, height: height as _, bytes }
+    } else {
+        get_screen_data()
     };
     picture.bytes.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
     picture
@@ -6243,7 +6253,7 @@ fn draw_feature(game: &Game, e: usize, time: f32, models: Option<&mut Models>, t
             0.0,
             0.0,
             WHITE,
-            DrawTextureParams { dest_size: Some(vec2(w, h)), flip_y: !cfg!(target_vendor = "apple"), ..Default::default() },
+            DrawTextureParams { dest_size: Some(vec2(w, h)), flip_y: !smr_game::native_metal(), ..Default::default() },
         ),
         None => draw_rectangle(0.0, 0.0, w, h, Color::from_rgba(24, 20, 16, 255)),
     }
@@ -6613,8 +6623,8 @@ fn draw_customize(game: &Game, c: &Customize, mouse: Vec2, tex: &mut ui::UiTex, 
             WHITE,
             DrawTextureParams {
                 dest_size: Some(vec2(view.w, view.h)),
-                source: Some(Rect::new(0.0, if cfg!(target_vendor = "apple") { top } else { h - top - rows }, w, rows)),
-                flip_y: !cfg!(target_vendor = "apple"),
+                source: Some(Rect::new(0.0, if smr_game::native_metal() { top } else { h - top - rows }, w, rows)),
+                flip_y: !smr_game::native_metal(),
                 ..Default::default()
             },
         );

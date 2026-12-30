@@ -11,6 +11,8 @@ use crate::{enter_pressed, focus, held, hold, is_key_pressed, is_mouse_button_pr
 use crate::{screen, tips, ui};
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
+#[cfg(target_vendor = "apple")]
+use smr_game::driver::Driver;
 use smr_game::files::Mod;
 use smr_game::keys::{self, Chord};
 
@@ -56,6 +58,9 @@ pub struct Options {
     /// Size of the window when it opens, and how many samples make a dot of it (0: one).
     pub window: (u32, u32),
     pub samples: i32,
+    #[cfg(target_vendor = "apple")]
+    #[serde(default, deserialize_with = "Driver::read", skip_serializing_if = "Option::is_none")]
+    pub driver: Option<Driver>,
     /// Texture, Shadow and Shader Quality from 0 to 2, Tree Density from 0 to 3.
     pub textures: u8,
     pub shadows: u8,
@@ -126,6 +131,8 @@ impl Default for Options {
             reflections: true,
             window: (1280, 900),
             samples: 4,
+            #[cfg(target_vendor = "apple")]
+            driver: None,
             textures: 2,
             shadows: 2,
             shaders: 1,
@@ -160,6 +167,11 @@ pub const AUTOSAVE_SECONDS: f64 = 60.0;
 pub const AUTOSAVES: usize = 5;
 
 impl Options {
+    #[cfg(target_vendor = "apple")]
+    fn selected_driver(&self) -> Driver {
+        self.driver.filter(|d| Driver::choices().contains(d)).unwrap_or_else(Driver::active)
+    }
+
     fn path() -> std::path::PathBuf {
         crate::save_dir().join("options.json")
     }
@@ -496,6 +508,22 @@ const SECTIONS: [Section; 9] = [
                 |o, k| o.ui_scale = screen::SCALES[k],
             ),
             Row::Check("Water Reflections", "Mirror the shoreline in water with Medium or High shader quality.", |o| &mut o.reflections),
+            #[cfg(target_vendor = "apple")]
+            Row::Choice(
+                "Graphics Driver",
+                "Save your choice and fully restart the game. ANGLE requires its bundled libraries.",
+                |_| Driver::choices().iter().map(|d| d.name().to_owned()).collect(),
+                |o| Driver::choices().iter().position(|d| *d == o.selected_driver()).unwrap_or(0),
+                |o, k| {
+                    let next = Driver::choices()[k];
+                    if next != o.selected_driver() {
+                        o.driver = Some(next);
+                        if next != Driver::active() {
+                            ask(Ask::Restart);
+                        }
+                    }
+                },
+            ),
         ],
     ),
     (
@@ -732,6 +760,10 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
         "Graphics" => {
             let wide = 300.0 + more(700.0) * 0.5;
             let step = LINE + LIST + 20.0;
+            #[cfg(target_vendor = "apple")]
+            if i == 10 {
+                return list(50.0, 90.0, wide);
+            }
             if i == 9 {
                 return check(100.0 + wide, 46.0, wide);
             }
@@ -1245,6 +1277,25 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
         let (card, driver) = screen::card();
         let scale = screen::ui_scale(opts.ui_scale) * 100.0;
         label(&format!("Current scale {scale:.0}%"), vec2(place(9).1.x, page().y + 34.0));
+        #[cfg(target_vendor = "apple")]
+        let at = {
+            let driver = opts.selected_driver();
+            let pos = vec2(place(9).1.x, page().y + 96.);
+            for (i, line) in driver.description().iter().enumerate() {
+                label(line, pos + vec2(0., LINE * i as f32));
+            }
+            let current = Driver::active();
+            let note = if driver != current {
+                "Restart to switch"
+            } else if !Driver::choices().contains(&Driver::Angle) {
+                "ANGLE unavailable"
+            } else {
+                "Active"
+            };
+            label(&format!("{note}  ·  {}", current.name()), pos + vec2(0., 2. * LINE));
+            vec2(page().x + 50., place(7).1.bottom() + 12.)
+        };
+        #[cfg(not(target_vendor = "apple"))]
         let at = vec2(page().x + 158.0, page().y + 108.0);
         label(&format!("Graphics Card Type: {card}"), at);
         label(&format!("Driver Version: {driver}"), at + vec2(0.0, LINE));
@@ -1294,6 +1345,20 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn graphics_driver_round_trips_without_changing_legacy_settings() {
+        let mut o = Options::read(br#"{"samples":2}"#).unwrap();
+        assert_eq!(o.driver, None);
+        let newer = Options::read(br#"{"driver":"future","samples":8}"#).unwrap();
+        assert_eq!((newer.driver, newer.samples), (None, 8));
+        for &d in Driver::choices() {
+            o.driver = Some(d);
+            let loaded = Options::read(&serde_json::to_vec(&o).unwrap()).unwrap();
+            assert_eq!((loaded.samples, loaded.driver), (2, Some(d)));
+        }
+    }
 
     /// Whether there are mods or not, their page has its place among the others, and what stands on it
     /// has room.

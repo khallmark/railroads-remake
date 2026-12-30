@@ -495,7 +495,7 @@ fn draw_map(game: &Game, d: &BuyDialog, tex: &mut ui::UiTex, map: Option<&Textur
             r.x,
             r.y,
             WHITE,
-            DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), flip_y: !cfg!(target_vendor = "apple"), ..Default::default() },
+            DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), flip_y: !smr_game::native_metal(), ..Default::default() },
         );
     }
     // the track is part of the picture of the ground; without one it is drawn here
@@ -1034,7 +1034,7 @@ fn draw_picker(
             WHITE,
             DrawTextureParams {
                 dest_size: Some(vec2(screen_width(), screen_height())),
-                flip_y: !cfg!(target_vendor = "apple"),
+                flip_y: !smr_game::native_metal(),
                 ..Default::default()
             },
         ),

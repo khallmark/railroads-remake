@@ -432,7 +432,7 @@ pub fn draw_minimap(
             r.x,
             r.y,
             WHITE,
-            DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), flip_y: !cfg!(target_vendor = "apple"), ..Default::default() },
+            DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), flip_y: !smr_game::native_metal(), ..Default::default() },
         );
     }
     // the player's own stations

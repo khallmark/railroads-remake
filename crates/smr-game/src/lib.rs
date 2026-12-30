@@ -15,9 +15,20 @@ mod curve;
 pub mod dds;
 pub mod decor;
 pub mod depots;
-#[cfg_attr(target_vendor = "apple", path = "direct_metal.rs")]
+#[cfg_attr(target_vendor = "apple", path = "direct_apple.rs")]
 pub mod direct;
 pub mod draws;
+#[cfg(target_vendor = "apple")]
+pub mod driver;
+
+/// All render paths use the driver fixed at startup, never a pending preference.
+#[inline]
+pub fn native_metal() -> bool {
+    #[cfg(target_vendor = "apple")]
+    return driver::is_metal();
+    #[cfg(not(target_vendor = "apple"))]
+    false
+}
 pub mod earthworks;
 pub mod economy;
 pub mod events;

@@ -397,7 +397,7 @@ pub fn fill(full: bool, window: (u32, u32), percent: u16) {
 
 /// One of the card's numbers.
 pub fn card_number(which: u32) -> i32 {
-    if cfg!(target_vendor = "apple") {
+    if smr_game::native_metal() {
         return 1;
     }
     let mut n = 0;
@@ -408,7 +408,7 @@ pub fn card_number(which: u32) -> i32 {
 
 /// The graphics card and the version of its driver.
 pub fn card() -> (String, String) {
-    if cfg!(target_vendor = "apple") {
+    if smr_game::native_metal() {
         return ("Apple GPU".into(), "Metal".into());
     }
     const GL_RENDERER: u32 = 0x1F01;
@@ -421,6 +421,14 @@ pub fn card() -> (String, String) {
 }
 
 fn card_details(renderer: String, version: &str) -> (String, String) {
+    // ANGLE wraps the GPU name in vendor and OS build information that
+    // overflows the Graphics panel. The full renderer stays in the startup log.
+    if let Some((_, details)) = renderer.split_once("ANGLE Metal Renderer: ") {
+        let gpu = details.split(',').next().unwrap_or_default().trim_end_matches(')');
+        let angle = version.split_once("ANGLE ").and_then(|(_, v)| v.split_whitespace().next());
+        let driver = angle.map_or_else(|| "ANGLE".into(), |v| format!("ANGLE {}", v.trim_end_matches([')', ','])));
+        return (format!("{gpu} (Metal)"), driver);
+    }
     (renderer, driver(version))
 }
 

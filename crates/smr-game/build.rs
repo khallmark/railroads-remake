@@ -8,6 +8,7 @@ fn main() {
         let host = "../../packaging/ipad/Host.m";
         let object = format!("{}/Host.o", std::env::var("OUT_DIR").unwrap());
         println!("cargo:rerun-if-changed={host}");
+        println!("cargo:rerun-if-changed=../../packaging/ipad/GLView.h");
         assert!(
             std::process::Command::new("xcrun")
                 .args(["--sdk", sdk, "clang", "-target", triple, "-fobjc-arc", "-fmodules", "-c", host, "-o", &object])
@@ -17,7 +18,7 @@ fn main() {
         );
         println!("cargo:rustc-link-arg-bin=smr-game={object}");
         println!("cargo:rustc-link-arg-bin=smr-game=-Wl,-rpath,@executable_path/Frameworks");
-        for framework in ["UIKit", "Foundation", "QuartzCore", "UniformTypeIdentifiers"] {
+        for framework in ["UIKit", "OpenGLES", "Foundation", "QuartzCore", "UniformTypeIdentifiers"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }
