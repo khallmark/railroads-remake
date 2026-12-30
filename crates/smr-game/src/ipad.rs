@@ -1,35 +1,17 @@
 //! Touch is resolved before the shared HUD gets its click. A drag, pinch or
 //! interrupted touch never produces a click, even if fingers lift in separate frames.
 use super::{Cam, Tool};
+use crate::gestures::Motion;
+#[cfg(test)]
+use crate::gestures::{orbit_delta, orient};
 use macroquad::miniquad::{EventHandler, TouchPhase, window};
 use macroquad::prelude::*;
 use std::cell::RefCell;
-
-#[derive(Default, Clone, Copy)]
-struct Motion {
-    pan: Vec2,
-    turn: f32,
-    zoom: f32,
-    tilt: f32,
-    pivot: Option<Vec2>,
-    tap: Option<Vec2>,
-}
 
 #[derive(Clone, Copy)]
 enum TwoFinger {
     Zoom,
     Orbit,
-}
-
-/// Keep full speed on the dominant axis. The other component starts at
-/// zero 10 degrees off-axis and reaches its full speed on a diagonal.
-fn orbit_delta(shift: Vec2) -> Vec2 {
-    let slope = 10f32.to_radians().tan();
-    let along = |a: f32, b: f32| {
-        let minor = (a.abs() - b.abs() * slope) / (1. - slope);
-        minor.clamp(0., a.abs()).copysign(a)
-    };
-    vec2(along(shift.x, shift.y), along(shift.y, shift.x))
 }
 
 struct Pair {
@@ -72,9 +54,7 @@ impl Pair {
                 motion.zoom += (after.max(16.) / before.max(16.)).ln();
             }
             TwoFinger::Orbit => {
-                let delta = orbit_delta(shift);
-                motion.turn += delta.x * 0.5f32.to_radians();
-                motion.tilt += delta.y * 0.004;
+                motion.orbit(shift);
             }
         }
         self.last = now;
@@ -153,6 +133,7 @@ enum Action {
     Key(KeyCode),
     Build,
     North,
+    Meter,
 }
 
 #[derive(Default)]
@@ -161,6 +142,8 @@ struct Touch {
     gesture: Gesture,
     buttons: Vec<(Rect, Action)>,
     pointer: Vec2,
+    hover: Option<Vec2>,
+    indirect: Motion,
     click: bool,
     command: Option<Action>,
     pin: Option<Vec3>,
@@ -178,27 +161,67 @@ pub fn start() {
     INPUT.with_borrow_mut(|s| s.subscriber = macroquad::input::utils::register_input_subscriber());
 }
 
+// UIKit gives hover and trackpad deltas in view points. Scale only
+// when projecting to the HUD, just like touches after normalization.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+extern "C" fn ipad_hover(active: bool, x: f32, y: f32) {
+    INPUT.with_borrow_mut(|s| {
+        if !active && s.hover.is_some() {
+            s.pointer = Vec2::splat(-1.);
+        }
+        s.hover = active.then_some(vec2(x, y));
+    });
+}
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+extern "C" fn ipad_scroll(x: f32, y: f32) {
+    INPUT.with_borrow_mut(|s| s.indirect.orbit(vec2(x, y)));
+}
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+extern "C" fn ipad_pinch(scale: f32, x: f32, y: f32) {
+    INPUT.with_borrow_mut(|s| s.indirect.pinch(scale, vec2(x, y)));
+}
+pub fn hover() -> bool {
+    INPUT.with_borrow(|s| s.hover.is_some() || s.click)
+}
+
 pub fn next() {
     INPUT.with_borrow_mut(|s| {
         s.gesture.motion = Motion::default();
         macroquad::input::utils::repeat_all_miniquad_input(&mut s.gesture, s.subscriber);
         s.gesture.flush_pair(false);
-        let m = s.gesture.motion;
-        let k = window::native_dpi_scale() / window::dpi_scale();
-        if m.tap.is_some() {
-            s.saved = false;
+        s.resolve(window::native_dpi_scale() / window::dpi_scale());
+    });
+}
+
+impl Touch {
+    fn resolve(&mut self, k: f32) {
+        // A click or direct touch owns its release frame too. Never queue a
+        // competing trackpad gesture for the next frame.
+        let indirect = std::mem::take(&mut self.indirect);
+        if self.gesture.fingers.is_empty() && self.gesture.motion == Motion::default() {
+            self.gesture.motion = indirect;
         }
-        s.command = None;
-        s.click = false;
+        let m = self.gesture.motion;
+        if let Some(at) = self.hover {
+            self.pointer = at * k;
+        }
+        if m.tap.is_some() {
+            self.saved = false;
+        }
+        self.command = None;
+        self.click = false;
         if let Some(p) = m.tap.map(|p| p * k) {
-            s.command = s.buttons.iter().find(|(r, _)| r.contains(p)).map(|b| b.1);
-            if s.command.is_none() {
-                s.pointer = p;
-                s.click = true;
+            self.command = self.buttons.iter().find(|(r, _)| r.contains(p)).map(|b| b.1);
+            if self.command.is_none() {
+                self.pointer = p;
+                self.click = true;
             }
         }
-        s.buttons.clear();
-    });
+        self.buttons.clear();
+    }
 }
 
 pub fn pointer() -> (f32, f32) {
@@ -207,23 +230,14 @@ pub fn pointer() -> (f32, f32) {
 pub fn click() -> bool {
     INPUT.with_borrow(|s| s.click)
 }
+pub fn meter_tapped() -> bool {
+    INPUT.with_borrow(|s| s.command == Some(Action::Meter))
+}
+pub fn meter_button(bounds: Rect) {
+    INPUT.with_borrow_mut(|s| s.buttons.push((bounds, Action::Meter)));
+}
 pub fn key(k: KeyCode) -> bool {
     INPUT.with_borrow(|s| s.command == Some(Action::Key(k)))
-}
-
-fn orient(cam: &mut Cam, motion: Motion, limit: f32) {
-    if motion.turn != 0. {
-        cam.turn(motion.turn);
-    }
-    if motion.tilt != 0. {
-        cam.tilt(motion.tilt);
-    }
-    if motion.zoom != 0. {
-        // Otherwise Cam::glide derives a new pitch from distance next frame.
-        cam.manual_pitch = true;
-        cam.dist = (cam.dist * (-motion.zoom).exp()).clamp(super::DIST[0], limit);
-        cam.goal.1 = cam.dist;
-    }
 }
 
 pub fn camera(cam: &mut Cam, limit: f32, half: f32) {
@@ -233,24 +247,7 @@ pub fn camera(cam: &mut Cam, limit: f32, half: f32) {
             cam.manual_pitch = false;
             return;
         }
-        let m = s.gesture.motion;
-        if m.pan == Vec2::ZERO && m.zoom == 0. {
-            orient(cam, m, limit);
-            return;
-        }
-        let k = window::native_dpi_scale() / window::dpi_scale();
-        let size = vec2(screen_width(), screen_height());
-        let anchor = |cam: &Cam, p: Vec2| {
-            let (a, d) = super::mouse_ray(&cam.camera().matrix(), p, size);
-            (d.z < -0.05).then(|| (a + d * ((cam.target.z - a.z) / d.z)).truncate())
-        };
-        let pivot = m.pivot.map_or(size * 0.5, |p| p * k);
-        let before = anchor(cam, pivot - m.pan * k);
-        orient(cam, m, limit);
-        if let (Some(a), Some(b)) = (before, anchor(cam, pivot)) {
-            cam.goal.0 = (cam.target.truncate() + a - b).clamp(Vec2::splat(-half), Vec2::splat(half));
-            cam.target = cam.goal.0.extend(cam.target.z);
-        }
+        s.gesture.motion.apply(cam, limit, half);
     });
 }
 
@@ -353,6 +350,39 @@ mod tests {
         g.event(Started, 7, vec2(100., 100.));
         g.event(Started, 3, vec2(200., 100.));
         g
+    }
+
+    #[test]
+    fn pointer_hover_scales_without_selecting_and_direct_touch_wins() {
+        let mut s = Touch { hover: Some(vec2(30., 40.)), ..Default::default() };
+        s.indirect.orbit(vec2(24., 24.));
+        s.resolve(2.);
+        assert_eq!(s.pointer, vec2(60., 80.));
+        assert!(!s.click && s.gesture.motion.turn > 0. && s.gesture.motion.tilt > 0.);
+        s.gesture.motion = Motion::default();
+        s.indirect.pinch(1.5, Vec2::Y);
+        s.gesture.event(Started, 1, Vec2::ZERO);
+        s.gesture.event(Moved, 1, vec2(22., 0.));
+        s.resolve(2.);
+        assert_eq!(s.gesture.motion.zoom, 0.);
+        assert_eq!(s.gesture.motion.pan, vec2(22., 0.));
+        assert_eq!(s.indirect.zoom, 0.);
+        s.gesture.motion = Motion::default();
+        s.gesture.event(Ended, 1, vec2(28., 0.));
+        s.indirect.pinch(1.5, Vec2::Y);
+        s.resolve(2.);
+        assert_eq!(s.gesture.motion.pan, vec2(6., 0.));
+        assert_eq!(s.gesture.motion.zoom, 0.);
+    }
+
+    #[test]
+    fn pointer_click_on_the_meter_does_not_click_the_map() {
+        let mut s = Touch::default();
+        s.buttons.push((Rect::new(40., 60., 40., 40.), Action::Meter));
+        s.gesture.event(Started, 1, vec2(30., 40.));
+        s.gesture.event(Ended, 1, vec2(30., 40.));
+        s.resolve(2.);
+        assert!(s.command == Some(Action::Meter) && !s.click);
     }
 
     #[test]

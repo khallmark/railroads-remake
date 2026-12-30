@@ -18,6 +18,7 @@
     <key>LSSupportsOpeningDocumentsInPlace</key><true/>
     <key>UILaunchScreen</key><dict/>
     <key>CADisableMinimumFrameDurationOnPhone</key><true/>
+    <key>UIApplicationSupportsIndirectInputEvents</key><true/>
     <key>UIRequiresFullScreen</key><true/>
     <key>UISupportedInterfaceOrientations</key>
     <array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>

@@ -5,6 +5,16 @@ host drives an MTKView or a GL surface. Both Apple platforms use the same Metal 
 Rust simulation and JSON save format.
 The iPad app contains no game data. Use the files from your own installation.
 
+## Trackpad and pointer
+
+Use a keyboard case with a trackpad, or move the Mac pointer onto the iPad with Universal
+Control. Hover to inspect a town. Click to select, click and drag to pan, slide two fingers
+to rotate and pitch, and pinch to zoom. Diagonal slides blend rotation and pitch outside
+the same ±10° zones as touch. The iPad receives the gestures that iPadOS forwards to the app.
+System gestures stay with iPadOS.
+
+Tap the FPS readout to expand or collapse the [frame pacing graph](controls.md#frame-pacing).
+
 ## First run
 
 Choose **Import game data from Files** and select the **SMRailroadsData** folder

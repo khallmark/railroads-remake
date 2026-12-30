@@ -3,6 +3,8 @@
 
 mod atmosphere;
 mod finder;
+#[cfg(any(target_vendor = "apple", test))]
+mod gestures;
 mod headless;
 #[cfg(any(target_os = "ios", test))]
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
@@ -12,6 +14,8 @@ mod menu;
 mod optics;
 mod options;
 mod sound;
+#[cfg(any(target_os = "macos", test))]
+mod trackpad;
 mod trainsound;
 mod ui;
 mod updates;
@@ -53,6 +57,7 @@ mod enginesui;
 mod fame;
 mod field;
 mod focus;
+mod frame_meter;
 mod gamelist;
 mod hold;
 mod labels;
@@ -1644,6 +1649,8 @@ async fn play(
     let mut tool = Tool::Look;
     // where the left and the right button went down on the map, until they come up
     let mut held_from = [None::<Vec2>; 2];
+    #[cfg(target_os = "macos")]
+    let mut map_drag = trackpad::Drag::default();
     // height chosen for the free end of the track being laid, and when a held key repeats
     let mut raised: Option<f32> = None;
     let mut raise_again = 0.0f64;
@@ -1728,6 +1735,7 @@ async fn play(
             .map(|k| if k == "trains" { gamelist::Kind::Trains } else { gamelist::Kind::Goods }),
     );
     let mut debug = debug::Debug::default();
+    debug.meter.expanded = args.iter().any(|a| a == "--fps");
     if args.iter().any(|a| a == "--debug") {
         debug.level = 2;
     }
@@ -1929,7 +1937,11 @@ async fn play(
         // the painting window lies over these
         let on_paint = free_keys && painting && !on_paused && customize_rects().0.contains(mouse);
         let (on_name, on_cities) = (on_name && !on_paint, on_cities && !on_paint);
-        let on_log = on_paint || on_name || on_cities || on_paused || on_map && log.covers(mouse);
+        let on_meter = on_map && !painting && !choosing && naming.is_none() && debug.level == 0 && debug.meter.bounds().contains(mouse);
+        if !cfg!(target_os = "ios") && on_meter && is_mouse_button_pressed(MouseButton::Left) {
+            debug.meter.toggle();
+        }
+        let on_log = on_meter || on_paint || on_name || on_cities || on_paused || on_map && log.covers(mouse);
         TYPING.store(false, std::sync::atomic::Ordering::Relaxed);
         if on_map && let Some(n) = naming.as_mut() {
             let answer = n.answer(mouse, !on_cities && !on_paint);
@@ -1972,7 +1984,13 @@ async fn play(
         let orbit = map_seen && flying.is_none();
         // (the painting window has it wherever the mouse is)
         let out = farthest(opts.zoom_out, game.world.map_half());
-        if on_ground && !painting && focus::wheel_free() {
+        #[cfg(target_os = "macos")]
+        let trackpad = macroquad::miniquad::native::macos::take_trackpad();
+        #[cfg(target_os = "macos")]
+        let wheel_zoom = !trackpad.scroll;
+        #[cfg(not(target_os = "macos"))]
+        let wheel_zoom = true;
+        if wheel_zoom && on_ground && !on_meter && !painting && focus::wheel_free() {
             let (cam, near) = if riding { (&mut ride, RIDE_DIST[0]) } else { (&mut cam, DIST[0]) };
             cam.goal.1 = (cam.goal.1 - BY_WHEEL * (1.0 + 5.0 * beyond(cam.goal.1)) * pace::wheel()).max(near);
         }
@@ -2071,12 +2089,31 @@ async fn play(
         }
         cam.glide(&game.world, dt);
         #[cfg(target_os = "ios")]
-        if on_map && !riding && flying.is_none() {
+        if camera_keys && !riding && flying.is_none() {
             ipad::camera(&mut cam, out, game.world.map_half());
         }
 
+        #[cfg(target_os = "macos")]
+        {
+            let active = camera_keys && on_ground && !riding;
+            let k = macroquad::miniquad::window::native_dpi_scale() / macroquad::miniquad::window::dpi_scale();
+            let pivot = mouse / k;
+            let pan = map_drag.step(pivot, active && tool == Tool::Look, is_mouse_button_down(MouseButton::Left));
+            if pan != Vec2::ZERO {
+                held_from[0] = None;
+            }
+            if active {
+                let mut motion = gestures::Motion { pan, pivot: Some(pivot), ..Default::default() };
+                if !on_log && !on_alert && focus::wheel_free() && !hud.covers(mouse) && !list.rect(&game).contains(mouse) {
+                    motion.orbit(vec2(trackpad.x, trackpad.y));
+                    motion.pinch(trackpad.magnification.exp(), pivot);
+                }
+                motion.apply(&mut cam, out, game.world.map_half());
+            }
+        }
+
         // the action bar stands for the number keys and M, G, N; with the menu open only its own button works
-        let action = if is_mouse_button_pressed(MouseButton::Left) && (on_map || game_menu && options_open.is_none()) {
+        let action = if !on_meter && is_mouse_button_pressed(MouseButton::Left) && (on_map || game_menu && options_open.is_none()) {
             hud.action_at(mouse)
         } else {
             None
@@ -2322,7 +2359,13 @@ async fn play(
         // F11: debug overlay; F10: our track shaping on/off (off by default = original);
         // not over the options, where a key may be pressed to be a command's
         let ours = options_open.is_none() && !options_closed && no_buy;
-        if ours && (is_key_pressed(KeyCode::F11) || (cmd && !shift && is_own_key_pressed(KeyCode::D))) {
+        #[cfg(target_os = "ios")]
+        if ipad::meter_tapped() {
+            debug.meter.toggle();
+        }
+        if ours && shift && (is_key_pressed(KeyCode::F11) || (cmd && is_own_key_pressed(KeyCode::D))) {
+            debug.meter.toggle();
+        } else if ours && (is_key_pressed(KeyCode::F11) || (cmd && !shift && is_own_key_pressed(KeyCode::D))) {
             debug.level = (debug.level + 1) % 3;
         }
         if ours && is_ctrl_key_pressed(KeyCode::B) {
@@ -3302,6 +3345,11 @@ async fn play(
             || list.rect(&game).contains(mouse)
             || top_buttons.iter().any(|b| b.0.contains(mouse))
             || subject.is_some_and(|what| slide::hit(&game, what, slide_page, mouse).is_some());
+        #[cfg(target_os = "macos")]
+        if clicked && !on_window && !riding && tool == Tool::Look && is_mouse_button_down(MouseButton::Left) {
+            let k = macroquad::miniquad::window::native_dpi_scale() / macroquad::miniquad::window::dpi_scale();
+            map_drag.start(mouse / k);
+        }
         // A left drag turns Free Camera only if it began on the ground, outside the UI.
         // The pointer is never grabbed, so windows can take the next press.
         if can_fly && flying.is_some() && !on_window && !ui_click && is_mouse_button_pressed(MouseButton::Left) {
@@ -3326,7 +3374,7 @@ async fn play(
         // A lifted finger leaves no hover target. Otherwise the last tap
         // opens detail panels as unrelated towns pan underneath it.
         #[cfg(target_os = "ios")]
-        let hover = ipad::click();
+        let hover = ipad::hover();
         #[cfg(not(target_os = "ios"))]
         let hover = true;
         pointed = works.or(city).filter(|_| hover).map(|p| p.0).map(|p| pointed.filter(|q| q.0 == p).unwrap_or((p, get_time())));
@@ -4059,6 +4107,9 @@ async fn play(
         panels.push(list.rect(&game));
         #[cfg(target_os = "ios")]
         panels.push(ipad::toolbar_bounds(tool));
+        if debug.level == 0 {
+            panels.push(debug.meter.bounds());
+        }
         panels.extend(
             top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window | TopButton::North).then_some(rect)),
         );
@@ -4505,6 +4556,9 @@ async fn play(
         #[cfg(target_os = "ios")]
         if on_map && buy.is_none() && !game_menu && !others && !choosing && naming.is_none() && !painting && reports.open.is_none() {
             ipad::bar(tool, &matrix, paused);
+            if debug.level == 0 {
+                ipad::meter_button(debug.meter.bounds());
+            }
         }
         #[cfg(target_os = "ios")]
         if let Some(d) = buy

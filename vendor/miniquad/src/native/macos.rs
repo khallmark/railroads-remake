@@ -587,7 +587,52 @@ unsafe fn get_proc_address(name: *const u8) -> Option<unsafe extern "C" fn()> {
     Some(unsafe { std::mem::transmute_copy(&symbol) })
 }
 
-// methods for both metal or OPENGL view
+// Preserve ordinary wheel input for lists and non-game users. The map
+// consumes these point deltas separately, suppressing wheel zoom on the
+// same frame. Momentum has no counterpart on the touch screen.
+#[derive(Default, Copy, Clone)]
+pub struct Trackpad {
+    pub scroll: bool,
+    pub x: f32,
+    pub y: f32,
+    pub magnification: f32,
+}
+impl Trackpad {
+    fn precise_scroll(&mut self, dx: f32, dy: f32, phase: u64, momentum: u64, inverted: bool) {
+        // Some high-resolution mouse wheels are precise but have no gesture phases.
+        if phase == 0 && momentum == 0 {
+            return;
+        }
+        self.scroll = true;
+        if momentum == 0 {
+            // Match finger travel with either Natural Scrolling preference.
+            let sign = if inverted { 1.0 } else { -1.0 };
+            self.x += dx * sign;
+            self.y -= dy * sign;
+        }
+    }
+}
+
+#[test]
+fn precise_mouse_wheel_and_trackpad_momentum_do_not_orbit() {
+    let mut pad = Trackpad::default();
+    pad.precise_scroll(0., 15., 0, 0, true);
+    assert!(!pad.scroll);
+    pad.precise_scroll(2., -3., 4, 0, true);
+    pad.precise_scroll(-2., 3., 4, 0, false);
+    pad.precise_scroll(5., 9., 0, 4, true);
+    assert!(pad.scroll);
+    assert_eq!((pad.x, pad.y), (4., 6.));
+}
+
+thread_local! {
+    static TRACKPAD: std::cell::Cell<Trackpad> = std::cell::Cell::new(Trackpad::default());
+}
+pub fn take_trackpad() -> Trackpad {
+    TRACKPAD.take()
+}
+
+// Methods shared by Metal and OpenGL views.
 unsafe fn view_base_decl(decl: &mut ClassDecl) {
     extern "C" fn mouse_moved(this: &Object, _sel: Sel, event: ObjcId) {
         let payload = get_window_payload(this);
@@ -651,10 +696,25 @@ unsafe fn view_base_decl(decl: &mut ClassDecl) {
             if !msg_send![event, hasPreciseScrollingDeltas] {
                 dx *= 10.0;
                 dy *= 10.0;
+            } else {
+                let phase: u64 = msg_send![event, phase];
+                let momentum: u64 = msg_send![event, momentumPhase];
+                let inverted: BOOL = msg_send![event, isDirectionInvertedFromDevice];
+                let mut pad = TRACKPAD.get();
+                pad.precise_scroll(dx as f32, dy as f32, phase, momentum, inverted == YES);
+                TRACKPAD.set(pad);
             }
             if let Some(event_handler) = payload.context() {
                 event_handler.mouse_wheel_event(dx as f32, dy as f32);
             }
+        }
+    }
+    extern "C" fn magnify(_: &Object, _: Sel, event: ObjcId) {
+        let change: f64 = unsafe { msg_send![event, magnification] };
+        let mut pad = TRACKPAD.get();
+        if change.is_finite() && change > -1.0 {
+            pad.magnification += change.ln_1p() as f32;
+            TRACKPAD.set(pad);
         }
     }
     extern "C" fn reset_cursor_rects(this: &Object, _sel: Sel) {
@@ -914,6 +974,10 @@ unsafe fn view_base_decl(decl: &mut ClassDecl) {
     decl.add_method(
         sel!(otherMouseUp:),
         other_mouse_up as extern "C" fn(&Object, Sel, ObjcId),
+    );
+    decl.add_method(
+        sel!(magnifyWithEvent:),
+        magnify as extern "C" fn(&Object, Sel, ObjcId),
     );
     decl.add_method(
         sel!(scrollWheel:),

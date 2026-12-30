@@ -4,9 +4,13 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 extern uint64_t ipad_take_asset_reads(void);
+extern void ipad_presented(double);
 extern bool ipad_valid(const char *);
 extern void ipad_finish_frame(void);
 extern void ipad_frame(void *, int, int, float);
+extern void ipad_hover(bool active, float x, float y);
+extern void ipad_scroll(float x, float y);
+extern void ipad_pinch(float scale, float x, float y);
 extern void ipad_touch(uint64_t, int, float, float);
 
 #import "GLView.h"
@@ -134,6 +138,7 @@ static BOOL useMetal, useRetina;
         [trace.rows addObject:row];
         [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
             double presented = frame.presentedTime;
+            ipad_presented(presented);
             dispatch_async(dispatch_get_main_queue(), ^{
                 row[@"presented"] = @(presented);
                 [trace completed];
@@ -144,6 +149,11 @@ static BOOL useMetal, useRetina;
         [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
             CFTimeInterval time = frame.presentedTime;
             dispatch_async(dispatch_get_main_queue(), ^{ [self sample:time]; });
+        }];
+    }
+    if (!self.currentSample && self.accessibilityIdentifier) {
+        [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
+            ipad_presented(frame.presentedTime);
         }];
     }
 #endif
@@ -169,13 +179,54 @@ void ipad_status(const char *value) {
 }
 
 @interface RailController : UIViewController
+- (void)installPointer;
 @property(nonatomic, weak) UIView *game;
 @end
 @implementation RailController
+// Indirect gestures have no UITouches. Leave finger and pencil input on
+// the existing touch path. A pointer click still arrives as a real touch.
+- (void)hover:(UIHoverGestureRecognizer *)gesture {
+    CGPoint p = [gesture locationInView:self.game];
+    BOOL inside = gesture.state == UIGestureRecognizerStateBegan ||
+                  gesture.state == UIGestureRecognizerStateChanged;
+    ipad_hover(inside, p.x, p.y);
+}
+- (void)scroll:(UIPanGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateCancelled) return;
+    CGPoint delta = [gesture translationInView:self.game];
+    [gesture setTranslation:CGPointZero inView:self.game];
+    ipad_scroll(delta.x, delta.y);
+}
+- (void)pinch:(UIPinchGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateCancelled) return;
+    CGPoint p = [gesture locationInView:self.game];
+    ipad_pinch(gesture.scale, p.x, p.y);
+    gesture.scale = 1;
+}
+- (void)installPointer {
+    UIHoverGestureRecognizer *hover = [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(hover:)];
+    UIPanGestureRecognizer *scroll = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(scroll:)];
+    scroll.allowedScrollTypesMask = UIScrollTypeMaskContinuous;
+    scroll.allowedTouchTypes = @[];
+    UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(pinch:)];
+    pinch.allowedTouchTypes = @[];
+    NSString *name = @"RailroadsPointer";
+    for (UIGestureRecognizer *g in self.game.gestureRecognizers.copy) {
+        if ([g.name isEqualToString:name]) [self.game removeGestureRecognizer:g];
+    }
+    for (UIGestureRecognizer *g in @[hover, scroll, pinch]) {
+        g.name = name;
+        g.cancelsTouchesInView = NO;
+        [self.game addGestureRecognizer:g];
+    }
+}
 - (void)forward:(NSSet<UITouch *> *)changed {
     for (UITouch *t in changed) {
         if (t.view != self.game) continue;
         CGPoint p = [t locationInView:self.game];
+        if (t.phase == UITouchPhaseBegan && t.type != UITouchTypeIndirectPointer) {
+            ipad_hover(false, 0, 0);
+        }
         ipad_touch((uintptr_t)(__bridge void *)t, (int)t.phase,
                    p.x * self.game.contentScaleFactor, p.y * self.game.contentScaleFactor);
     }
@@ -214,6 +265,7 @@ void ipad_status(const char *value) {
     self.game.layer.contentsScale = scale;
     activeView = self.game;
     root.game = self.game;
+    [root installPointer];
     self.game.isAccessibilityElement = YES;
     self.game.accessibilityLabel = @"Railroad map";
     self.game.multipleTouchEnabled = YES;

@@ -20,6 +20,7 @@ pub const BUILD: &str = env!("SMR_BUILD");
 pub struct Debug {
     /// 0 off (a small FPS counter), 1 the panel, 2 the panel and the map markers.
     pub level: u8,
+    pub meter: crate::frame_meter::Meter,
     seen: u64,
     frames: VecDeque<f32>,
     problems: Vec<Problem>,
@@ -121,6 +122,7 @@ impl Debug {
     pub fn watch(&mut self, game: &Game, message: &str) -> Option<String> {
         // the first frames are the loading
         self.seen += 1;
+        self.meter.tick(self.seen > 3);
         if self.seen > 3 {
             self.frames.push_back(get_frame_time() * 1000.0);
         }
@@ -388,7 +390,7 @@ impl Debug {
 
     pub fn draw(&self, game: &Game, matrix: &Mat4, mouse: Vec2, screen: &Screen) {
         if self.level == 0 {
-            ui::text_shadow(&format!("{} FPS", get_fps()), screen_width() - 64.0, screen_height() - 8.0, 16.0, WHITE);
+            self.meter.draw();
             return;
         }
         if self.level > 1 {
@@ -397,7 +399,11 @@ impl Debug {
         let (avg, worst) = self.times();
         let waiting = health::stuck(game).len();
         let mut lines = vec![
-            format!("FPS {}  frame {:.1} ms (avg {avg:.1}, worst {worst:.1})  build {BUILD}", get_fps(), get_frame_time() * 1000.0),
+            format!(
+                "FPS {:.1}  loop {:.1} ms (avg {avg:.1}, worst {worst:.1})  build {BUILD}",
+                self.meter.fps(),
+                get_frame_time() * 1000.0
+            ),
             format!(
                 "ticks {}  speed {:.2}x {}  tool {}",
                 game.ticks,
