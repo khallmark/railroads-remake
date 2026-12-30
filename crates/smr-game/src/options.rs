@@ -23,6 +23,7 @@ pub struct Options {
     /// Name in the Hall of Fame; at first the computer's, as in the original.
     pub player_name: String,
     pub auto_save: bool,
+    pub check_updates: bool,
     pub all_floats: bool,
     pub metric: bool,
     pub mouse_scroll: f32,
@@ -98,6 +99,7 @@ impl Default for Options {
             defaults: 1,
             player_name: "Player".into(),
             auto_save: true,
+            check_updates: true,
             all_floats: false,
             metric: false,
             mouse_scroll: 1.0 / 3.0,
@@ -272,7 +274,7 @@ const QUALITY: [&str; 3] = ["Low", "Medium", "High"];
 /// Sizes for the window: those of common screens that are no larger than this one, from the
 /// original's least on, and what it has now.
 fn sizes(o: &Options) -> Vec<(u32, u32)> {
-    let screen = screen::size();
+    let screen = screen::for_list();
     // the game takes the whole screen as it is
     if o.full_screen {
         return vec![screen::pixels()];
@@ -391,6 +393,7 @@ const SECTIONS: [Section; 9] = [
                 "If selected, you will see information about other player's shipments and expenses on your screen.",
                 |o| &mut o.all_floats,
             ),
+            Row::Check("Check for Updates", "Asks GitHub once a day. Nothing is downloaded.", |o| &mut o.check_updates),
         ],
     ),
     (
@@ -614,7 +617,7 @@ pub const OPEN_FOLDER: &str = "Open Mods Folder";
 /// Opens the folder for the player's own mods and maps in the system's window for files; false when
 /// that fails.
 pub fn open_folder() -> bool {
-    if crate::monkey::on() {
+    if crate::monkey::on() || crate::headless::on() {
         return true;
     }
     let opened = smr_game::files::own_folder(&smr_game::health::documents()).and_then(|dir| {
@@ -1325,11 +1328,28 @@ mod tests {
     }
 
     #[test]
+    fn update_checks_can_be_turned_off() {
+        let mut opts = Options::read(b"{}").unwrap();
+        assert!(opts.check_updates);
+        opts.check_updates = false;
+        assert!(!Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().check_updates);
+    }
+
+    #[test]
     fn our_old_defaults_become_those_of_the_original() {
         let read = |text: &str| Options::read(text.as_bytes()).unwrap();
         let o = read(r#"{"sfx":0.8,"music":0.3,"key_scroll":0.5}"#);
         assert_eq!((o.sfx, o.music, o.key_scroll, o.defaults), (1.0, 0.3, 1.0 / 7.0, 1));
         // chosen since
         assert_eq!(read(r#"{"key_scroll":0.5,"defaults":1}"#).key_scroll, 0.5);
+    }
+
+    #[test]
+    fn old_options_keep_the_level_with_or_without_rules() {
+        let plain = Options::read(br#"{"last_difficulty":0}"#).unwrap();
+        assert_eq!((plain.last_difficulty, plain.last_rules), (0, Default::default()));
+        let old = Options::read(br#"{"last_difficulty":7,"last_rules":{"any_year":true},"last_routing":0}"#).unwrap();
+        let again = Options::read(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!((again.last_difficulty, again.last_rules.any_year, again.last_routing), (7, true, 0));
     }
 }

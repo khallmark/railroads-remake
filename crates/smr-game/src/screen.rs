@@ -11,6 +11,33 @@ pub const SAMPLES: u32 = 0x80A9;
 
 /// Size of the whole screen, in what windows are measured in: dots, on a Mac points.
 pub fn size() -> (u32, u32) {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        found().unwrap_or(SMALL)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        chosen(found())
+    }
+}
+
+/// The screen the options compare window sizes with. When Linux cannot ask the display,
+/// a large one, so a big screen does not lose sizes from the list.
+pub fn for_list() -> (u32, u32) {
+    listed(found())
+}
+
+/// What the options use: the screen that was found, or 3840x2160 when it was not.
+fn listed(found: Option<(u32, u32)>) -> (u32, u32) {
+    found.filter(|&(w, h)| w > 0 && h > 0).unwrap_or((3840, 2160))
+}
+
+/// A small common screen, used when the display cannot be asked: a first window of 1280x900
+/// would be taller than 1366x768.
+const SMALL: (u32, u32) = (1366, 768);
+
+/// What the display reports, if it can be asked.
+fn found() -> Option<(u32, u32)> {
     #[cfg(windows)]
     {
         #[link(name = "user32")]
@@ -19,7 +46,7 @@ pub fn size() -> (u32, u32) {
         }
         // SAFETY: asks for two numbers
         let [w, h] = [0, 1].map(|k| unsafe { GetSystemMetrics(k) } as u32);
-        (w, h)
+        Some((w, h))
     }
     #[cfg(target_os = "macos")]
     {
@@ -32,11 +59,23 @@ pub fn size() -> (u32, u32) {
         // SAFETY: asks for two numbers of the display there always is
         unsafe {
             let display = CGMainDisplayID();
-            (CGDisplayPixelsWide(display) as u32, CGDisplayPixelsHigh(display) as u32)
+            Some((CGDisplayPixelsWide(display) as u32, CGDisplayPixelsHigh(display) as u32))
         }
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    (3840, 2160)
+    #[cfg(target_os = "linux")]
+    {
+        linux::found()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// The size to use: what was found, or [`SMALL`] when nothing usable was.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn chosen(found: Option<(u32, u32)>) -> (u32, u32) {
+    found.filter(|&(w, h)| w > 0 && h > 0).unwrap_or(SMALL)
 }
 
 /// Sizes of common screens, for the window.
@@ -76,6 +115,9 @@ pub fn window_size() -> (u32, u32) {
 }
 
 pub fn set_window_size((w, h): (u32, u32)) {
+    if crate::headless::on() {
+        return;
+    }
     // a Mac counts the title in
     window::set_window_size(w, h + if cfg!(target_os = "macos") { 28 } else { 0 });
 }
@@ -83,6 +125,9 @@ pub fn set_window_size((w, h): (u32, u32)) {
 /// The window with an inside that big, even beyond the edges of the screen, where Windows would stop it:
 /// for pictures to set beside the original's (`--size`).
 pub fn stretch((w, h): (u32, u32)) {
+    if crate::headless::on() {
+        return;
+    }
     #[cfg(windows)]
     {
         #[link(name = "opengl32")]
@@ -170,6 +215,9 @@ pub fn in_front() -> bool {
 
 /// Out of the task bar or the Dock, with the window in front; `false`: it was not there.
 pub fn restore() -> bool {
+    if crate::headless::on() {
+        return false;
+    }
     #[cfg(windows)]
     {
         #[link(name = "opengl32")]
@@ -212,6 +260,9 @@ pub fn restore() -> bool {
 /// Where the pointer is in the window, right and down, and how large the window's inside is. It may
 /// be outside; nothing while the window is not in front.
 pub fn pointer() -> Option<([f32; 2], [f32; 2])> {
+    if crate::headless::on() {
+        return None;
+    }
     if crate::monkey::on() {
         return crate::monkey::pointer();
     }
@@ -278,6 +329,9 @@ fn place() -> Option<(isize, [i32; 2], [i32; 2])> {
 
 /// In full screen the pointer does not go on to another screen.
 pub fn hold_pointer() {
+    if crate::headless::on() {
+        return;
+    }
     #[cfg(windows)]
     if FULL.get()
         && let Some((window, at, size)) = place()
@@ -328,6 +382,9 @@ pub fn ui_scale(percent: u16) -> f32 {
 
 /// Apply settings each frame so resizes and display changes update layout.
 pub fn fill(full: bool, window: (u32, u32), percent: u16) {
+    if crate::headless::on() {
+        return;
+    }
     window::set_ui_scale(if crate::monkey::on() { 1.0 } else { ui_scale(percent) });
     if FULL.replace(full) != full {
         window::set_fullscreen(full);
@@ -374,19 +431,36 @@ fn driver(version: &str) -> String {
     version.split_whitespace().rfind(|w| w.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(version).into()
 }
 
+/// Linux: the default X screen, loaded the way miniquad loads libX11. None if there is no display.
+#[cfg(target_os = "linux")]
+mod linux {
+    use macroquad::miniquad::native::module::Module;
+    use std::ffi::{c_char, c_int, c_void};
+
+    pub fn found() -> Option<(u32, u32)> {
+        let lib = Module::load("libX11.so").or_else(|_| Module::load("libX11.so.6")).ok()?;
+        // SAFETY: these are the Xlib functions of those names; a missing display returns null
+        unsafe {
+            let open: unsafe extern "C" fn(*const c_char) -> *mut c_void = lib.get_symbol("XOpenDisplay").ok()?;
+            let close: unsafe extern "C" fn(*mut c_void) -> c_int = lib.get_symbol("XCloseDisplay").ok()?;
+            let default_screen: unsafe extern "C" fn(*mut c_void) -> c_int = lib.get_symbol("XDefaultScreen").ok()?;
+            let width: unsafe extern "C" fn(*mut c_void, c_int) -> c_int = lib.get_symbol("XDisplayWidth").ok()?;
+            let height: unsafe extern "C" fn(*mut c_void, c_int) -> c_int = lib.get_symbol("XDisplayHeight").ok()?;
+            let display = open(std::ptr::null());
+            if display.is_null() {
+                return None;
+            }
+            let screen = default_screen(display);
+            let (w, h) = (width(display, screen), height(display, screen));
+            close(display);
+            (w > 0 && h > 0).then_some((w as u32, h as u32))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::fitting;
-
-    #[test]
-    fn angle_metal_fits_the_graphics_panel() {
-        let card = "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Max, Version 27.4 (Build 26D5036g))";
-        assert_eq!(
-            super::card_details(card.into(), "OpenGL ES 3.0 (ANGLE 2.1 git hash: abc)"),
-            ("Apple M2 Max (Metal)".into(), "ANGLE 2.1".into())
-        );
-        assert_eq!(super::card_details("Apple M2 Max".into(), "4.1 Metal - 88"), ("Apple M2 Max".into(), "88".into()));
-    }
 
     #[test]
     fn drivers_tell_their_version_last() {
@@ -401,6 +475,16 @@ mod tests {
     }
 
     #[test]
+    fn angle_metal_fits_the_graphics_panel() {
+        let card = "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Max, Version 27.4 (Build 26D5036g))";
+        assert_eq!(
+            super::card_details(card.into(), "OpenGL ES 3.0 (ANGLE 2.1 git hash: abc)"),
+            ("Apple M2 Max (Metal)".into(), "ANGLE 2.1".into())
+        );
+        assert_eq!(super::card_details("Apple M2 Max".into(), "4.1 Metal - 88"), ("Apple M2 Max".into(), "88".into()));
+    }
+
+    #[test]
     fn a_window_fits_the_screen() {
         // the first one, on a large screen and on small ones
         assert_eq!(fitting((1280, 900), (1920, 1080)), (1280, 900));
@@ -412,5 +496,28 @@ mod tests {
         // one that was picked stays, but not on a smaller screen
         assert_eq!(fitting((1920, 1080), (1920, 1080)), (1920, 1080));
         assert!(fitting((1920, 1080), (1366, 768)).0 < 1366);
+    }
+
+    #[test]
+    fn a_screen_that_cannot_be_asked_is_a_small_one() {
+        assert_eq!(super::chosen(None), (1366, 768));
+        assert_eq!(super::chosen(Some((0, 0))), (1366, 768));
+        assert_eq!(super::chosen(Some((1920, 1080))), (1920, 1080));
+        assert_eq!(super::chosen(Some((1366, 768))), (1366, 768));
+        // the first window on that fallback is no taller than a 1366x768 screen
+        let first = fitting((1280, 900), super::chosen(None));
+        assert!(first.0 <= 1366 && first.1 <= 768, "{first:?}");
+        // the options keep large sizes when the display is unknown
+        let listed = super::listed(None);
+        assert_eq!(listed, (3840, 2160));
+        assert!(super::COMMON.iter().any(|&s| s == (1920, 1080) && s.0 <= listed.0 && s.1 <= listed.1));
+        assert_eq!(super::listed(Some((1366, 768))), (1366, 768));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn asking_linux_for_the_screen_does_not_crash() {
+        let _ = super::size();
+        let _ = super::for_list();
     }
 }

@@ -278,6 +278,7 @@ impl Game {
         }
         for i in self.trains_in_order().into_iter().filter(|&i| self.trains[i].owner == victim).collect::<Vec<_>>() {
             self.trains[i].slot = self.free_slot(buyer);
+            self.trains[i].chooses |= victim != 0;
             self.trains[i].owner = buyer;
         }
         for pr in &mut self.producers {

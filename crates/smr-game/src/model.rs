@@ -118,6 +118,8 @@ pub struct SubMesh {
     pub(crate) rest: Vec<[f32; 3]>,
     pub(crate) rest_normals: Vec<[f32; 3]>,
     pub(crate) binding: Binding,
+    /// Our cars: how far along the car each bone stands from where the model has it.
+    pub(crate) spread: Vec<f32>,
     /// The node of the shape itself, whatever bones move it.
     pub(crate) node: usize,
 }
@@ -137,6 +139,16 @@ pub(crate) struct Own {
     shape: usize,
     root: usize,
     skin: Xf,
+}
+
+impl SubMesh {
+    pub(crate) fn bones(&self, world: &[Xf]) -> Vec<Xf> {
+        let mut all = self.binding.bones(world);
+        for (b, d) in all.iter_mut().zip(&self.spread) {
+            b.trans[1] += d;
+        }
+        all
+    }
 }
 
 impl Binding {
@@ -202,7 +214,7 @@ impl Xf {
         macroquad::prelude::Mat4::from_cols(col(0), col(1), col(2), macroquad::prelude::Vec3::from(self.trans).extend(1.0))
     }
     /// What undoes it.
-    fn back(&self) -> Xf {
+    pub(crate) fn back(&self) -> Xf {
         let rot = std::array::from_fn(|i| std::array::from_fn(|j| self.rot[j][i]));
         let mut back = Xf { rot, trans: [0.0; 3], scale: 1.0 / self.scale };
         back.trans = back.apply(self.trans).map(|c| -c);
@@ -672,6 +684,7 @@ fn shape(
         rest: raw,
         rest_normals: raw_n,
         binding,
+        spread: Vec::new(),
         node,
     }
 }
@@ -822,7 +835,6 @@ impl Model {
         let world = self.worlds(locals);
         let part = |p: &SubMesh| {
             let bones = p
-                .binding
                 .bones(&world)
                 .iter()
                 .flat_map(|m| [0, 1, 2].map(|i| [m.rot[i][0] * m.scale, m.rot[i][1] * m.scale, m.rot[i][2] * m.scale, m.trans[i]]))
@@ -842,7 +854,7 @@ impl Model {
     /// Straight up at rest, as the first bone of part `p` has it.
     pub(crate) fn up_of(&self, p: usize) -> [f32; 3] {
         let world = self.worlds(&self.rest_locals());
-        self.parts[p].binding.bones(&world).first().unwrap_or(&Xf::ID).rot[2]
+        self.parts[p].bones(&world).first().unwrap_or(&Xf::ID).rot[2]
     }
 
     /// Where every node is, for the given local transforms.
@@ -858,7 +870,7 @@ impl Model {
     /// Positions and normals of part `p` with the nodes standing so.
     pub(crate) fn shape(&self, p: usize, world: &[Xf]) -> Shape {
         let p = &self.parts[p];
-        let mats = p.binding.bones(world);
+        let mats = p.bones(world);
         match &p.binding {
             Binding::Rigid(_) => {
                 let m = mats[0];

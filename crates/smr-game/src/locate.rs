@@ -3,6 +3,7 @@
 //! and the places that Steam, GOG and the disc version install to. Only known places are looked at,
 //! and nothing is ever written to them.
 
+use crate::files::cased;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -134,14 +135,14 @@ pub fn choose(picked: &Path) -> Result<PathBuf, Fault> {
     Ok(dir)
 }
 
-/// The files of the Mac version. (Its small letters are found only where the disk ignores the case.)
+/// The files of the Mac version.
 pub fn mac_version(dir: &Path) -> bool {
-    dir.join(MAC_UPDATE).is_dir()
+    cased(dir, MAC_UPDATE).is_some_and(|d| d.is_dir())
 }
 
 /// Version of the original's files: the patches add archives.
 pub fn version(dir: &Path) -> &'static str {
-    let has = |name: &str| below(dir, name).is_some();
+    let has = |name: &str| cased(dir, name).is_some();
     if has("Assets/Update_1_1_0_00.FPK") || mac_version(dir) {
         "1.1"
     } else if has("Assets/Update_1_0_1_00.FPK") {
@@ -212,24 +213,12 @@ fn newest(copies: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     best
 }
 
-/// `rel` under `root`; the letter case does not matter, whatever the disk thinks of it.
-fn below(root: &Path, rel: &str) -> Option<PathBuf> {
-    rel.split('/').try_fold(root.to_path_buf(), |at, part| {
-        let exact = at.join(part);
-        if exact.exists() || cfg!(windows) {
-            return exact.exists().then_some(exact);
-        }
-        let same = |e: &std::fs::DirEntry| e.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(part));
-        std::fs::read_dir(&at).ok()?.flatten().find(same).map(|e| e.path())
-    })
-}
-
 fn missing(root: &Path, parts: &[(&'static str, bool)]) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
     for &(rel, folder) in parts {
         // a missing folder stands for all that should be in it
         let said = out.iter().any(|m| rel.strip_prefix(m).is_some_and(|rest| rest.starts_with('/')));
-        if !said && !below(root, rel).is_some_and(|p| p.is_dir() == folder) {
+        if !said && !cased(root, rel).is_some_and(|p| p.is_dir() == folder) {
             out.push(rel);
         }
     }
@@ -255,7 +244,7 @@ fn check(dir: &Path) -> Result<(), Fault> {
 fn as_expected(root: &Path, rel: &str) -> bool {
     use std::io::Read;
     let mut start = Vec::new();
-    let read = below(root, rel).and_then(|p| std::fs::File::open(p).ok()).map(|f| f.take(64).read_to_end(&mut start));
+    let read = cased(root, rel).and_then(|p| std::fs::File::open(p).ok()).map(|f| f.take(64).read_to_end(&mut start));
     matches!(read, Some(Ok(_))) && if rel.ends_with(".FPK") { start.starts_with(ARCHIVE) } else { start.contains(&b'<') }
 }
 
@@ -307,7 +296,7 @@ fn game_in(picked: &Path) -> Result<PathBuf, Fault> {
         }
         level = next;
     }
-    let disc = ["setup.exe", "data1.cab"].iter().all(|f| below(top, f).is_some());
+    let disc = ["setup.exe", "data1.cab"].iter().all(|f| cased(top, f).is_some());
     Err(fault.unwrap_or_else(|| if disc { Fault::Installer } else { Fault::Other(missing(top, &IDENTITY)) }))
 }
 
@@ -346,7 +335,7 @@ fn steam(root: &Path) -> Vec<PathBuf> {
         libraries.extend(found.into_iter().map(PathBuf::from).filter(|p| p.is_absolute()));
     }
     let mut out = Vec::new();
-    for apps in libraries.iter().filter_map(|l| below(l, "steamapps")) {
+    for apps in libraries.iter().filter_map(|l| cased(l, "steamapps")) {
         let named = vdf(&text(apps.join(format!("appmanifest_{STEAM_APP}.acf"))), |k| k == "installdir");
         let folders = named.iter().map(String::as_str).chain(NAMES).map(|name| apps.join("common").join(name));
         out.extend(folders.flat_map(|dir| [dir.clone(), dir.join(MAC_DATA)]));

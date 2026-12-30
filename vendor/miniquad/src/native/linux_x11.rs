@@ -51,6 +51,7 @@ pub struct X11Display {
     cursor_cache: HashMap<CursorIcon, libx11::Cursor>,
     cursor_icon: CursorIcon,
     cursor_visible: bool,
+    hidden: bool,
     update_requested: bool,
     drag_n_drop: drag_n_drop::X11DnD,
 }
@@ -404,6 +405,21 @@ impl X11Display {
 
     fn process_request(&mut self, request: Request) {
         use Request::*;
+        if self.hidden {
+            match request {
+                ScheduleUpdate => self.update_requested = true,
+                SetWindowSize {
+                    new_width,
+                    new_height,
+                } => {
+                    let mut d = crate::native_display().lock().unwrap();
+                    d.screen_width = new_width as i32;
+                    d.screen_height = new_height as i32;
+                }
+                _ => {}
+            }
+            return;
+        }
         unsafe {
             match request {
                 ScheduleUpdate => {
@@ -465,18 +481,24 @@ where
         display.display,
         glx_window,
         glx_context,
-        conf.platform.swap_interval.unwrap_or(1),
+        conf.platform.swap_interval.unwrap_or(if conf.hidden { 0 } else { 1 }),
     );
     gl::load_gl_funcs(|proc| glx.libgl.get_procaddr(proc));
 
-    display.init_drag_n_drop();
-    display.libx11.show_window(display.display, display.window);
+    if !conf.hidden {
+        display.init_drag_n_drop();
+        display.libx11.show_window(display.display, display.window);
+    }
 
     (display.libx11.XFlush)(display.display);
 
-    let (w, h) = display
-        .libx11
-        .query_window_size(display.display, display.window);
+    let (w, h) = if conf.hidden {
+        (conf.window_width, conf.window_height)
+    } else {
+        display
+            .libx11
+            .query_window_size(display.display, display.window)
+    };
 
     let (tx, rx) = std::sync::mpsc::channel();
     let clipboard = Box::new(clipboard::X11Clipboard::new(
@@ -485,12 +507,18 @@ where
         display.window,
     ));
     crate::set_display(NativeDisplayData {
-        high_dpi: conf.high_dpi,
-        dpi_scale: display.libx11.update_system_dpi(display.display),
+        high_dpi: if conf.hidden { false } else { conf.high_dpi },
+        dpi_scale: if conf.hidden {
+            1.0
+        } else {
+            display.libx11.update_system_dpi(display.display)
+        },
+        hidden: conf.hidden,
+        sample_count: conf.sample_count.max(1),
         blocking_event_loop: conf.platform.blocking_event_loop,
         ..NativeDisplayData::new(w, h, tx, clipboard)
     });
-    if conf.fullscreen {
+    if conf.fullscreen && !conf.hidden {
         display.set_fullscreen(display.window, true);
     }
 
@@ -523,13 +551,19 @@ where
             event_handler.update();
             event_handler.draw();
 
-            glx.swap_buffers(display.display, glx_window);
-            (display.libx11.XFlush)(display.display);
+            if conf.hidden {
+                gl::glFlush();
+            } else {
+                glx.swap_buffers(display.display, glx_window);
+                (display.libx11.XFlush)(display.display);
+            }
         }
     }
 
     glx.destroy_context(display.display, glx_window, glx_context);
-    (display.libx11.XUnmapWindow)(display.display, display.window);
+    if !conf.hidden {
+        (display.libx11.XUnmapWindow)(display.display, display.window);
+    }
     (display.libx11.XDestroyWindow)(display.display, display.window);
     (display.libx11.XCloseDisplay)(display.display);
 
@@ -573,7 +607,11 @@ where
         panic!("eglMakeCurrent failed");
     }
 
-    if (egl_lib.eglSwapInterval)(egl_display, conf.platform.swap_interval.unwrap_or(1)) == 0 {
+    if (egl_lib.eglSwapInterval)(
+        egl_display,
+        conf.platform.swap_interval.unwrap_or(if conf.hidden { 0 } else { 1 }),
+    ) == 0
+    {
         eprintln!("eglSwapInterval failed");
     }
 
@@ -582,11 +620,17 @@ where
         (egl_lib.eglGetProcAddress)(name.as_ptr() as _)
     });
 
-    display.init_drag_n_drop();
-    display.libx11.show_window(display.display, display.window);
-    let (w, h) = display
-        .libx11
-        .query_window_size(display.display, display.window);
+    if !conf.hidden {
+        display.init_drag_n_drop();
+        display.libx11.show_window(display.display, display.window);
+    }
+    let (w, h) = if conf.hidden {
+        (conf.window_width, conf.window_height)
+    } else {
+        display
+            .libx11
+            .query_window_size(display.display, display.window)
+    };
 
     let (tx, rx) = std::sync::mpsc::channel();
     let clipboard = Box::new(clipboard::X11Clipboard::new(
@@ -595,12 +639,18 @@ where
         display.window,
     ));
     crate::set_display(NativeDisplayData {
-        high_dpi: conf.high_dpi,
-        dpi_scale: display.libx11.update_system_dpi(display.display),
+        high_dpi: if conf.hidden { false } else { conf.high_dpi },
+        dpi_scale: if conf.hidden {
+            1.0
+        } else {
+            display.libx11.update_system_dpi(display.display)
+        },
+        hidden: conf.hidden,
+        sample_count: conf.sample_count.max(1),
         blocking_event_loop: conf.platform.blocking_event_loop,
         ..NativeDisplayData::new(w, h, tx, clipboard)
     });
-    if conf.fullscreen {
+    if conf.fullscreen && !conf.hidden {
         display.set_fullscreen(display.window, true)
     }
 
@@ -630,12 +680,18 @@ where
             event_handler.update();
             event_handler.draw();
 
-            (egl_lib.eglSwapBuffers)(egl_display, egl_surface);
-            (display.libx11.XFlush)(display.display);
+            if conf.hidden {
+                gl::glFlush();
+            } else {
+                (egl_lib.eglSwapBuffers)(egl_display, egl_surface);
+                (display.libx11.XFlush)(display.display);
+            }
         }
     }
 
-    (display.libx11.XUnmapWindow)(display.display, display.window);
+    if !conf.hidden {
+        (display.libx11.XUnmapWindow)(display.display, display.window);
+    }
     (display.libx11.XDestroyWindow)(display.display, display.window);
     (display.libx11.XCloseDisplay)(display.display);
 
@@ -691,6 +747,7 @@ where
             drag_n_drop: Default::default(),
             cursor_icon: CursorIcon::Default,
             cursor_visible: true,
+            hidden: conf.hidden,
         };
 
         display

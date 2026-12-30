@@ -97,7 +97,18 @@ impl Engine {
         crate::train::Look { color: self.color, skin: 0, logo: 1 }
     }
 
-    /// An empty car for `good` as this engine pulls.
+    /// The passenger and mail cars sold for this engine, by model file.
+    pub(crate) fn passenger_style(&self, year: u32) -> &str {
+        const STYLES: &[(&str, &str)] =
+            &[("EMD_F3_A", crate::steel::STYLE), ("EMD_GP38_2", crate::steel::STYLE), ("4_8_4_GS_2", crate::steel::STYLE)];
+        if self.car != "_v2" || self.year < 1935 || year < 1935 {
+            return &self.car;
+        }
+        let model = crate::assets::stem(&self.kfm).rsplit(['/', '\\']).next().unwrap_or_default();
+        STYLES.iter().find(|(name, _)| model.eq_ignore_ascii_case(name)).map_or(&self.car, |&(_, style)| style)
+    }
+
+    /// An empty car as specified in the engine's data, also for saves without car bodies.
     pub fn new_car(&self, good: usize) -> crate::economy::Car {
         let size = self.car_lens.get(good).zip(self.car_backs.get(good));
         let body = size.map(|(&len, &back)| crate::economy::Body { style: self.car.clone(), len, back });
@@ -199,6 +210,7 @@ impl RecipeDef {
     }
 }
 
+#[cfg_attr(test, derive(Default))]
 #[derive(Clone)]
 pub struct World {
     pub name: String,

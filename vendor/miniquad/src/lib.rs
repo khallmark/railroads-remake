@@ -225,6 +225,9 @@ pub mod window {
     /// TODO: implement window focus events
     pub fn set_cursor_grab(grab: bool) {
         let d = native_display().lock().unwrap();
+        if d.hidden {
+            return;
+        }
         #[cfg(target_os = "android")]
         {
             (d.native_requests)(native::Request::SetCursorGrab(grab));
@@ -267,6 +270,9 @@ pub mod window {
     /// Show or hide the mouse cursor
     pub fn show_mouse(shown: bool) {
         let d = native_display().lock().unwrap();
+        if d.hidden {
+            return;
+        }
         #[cfg(target_os = "android")]
         {
             (d.native_requests)(native::Request::ShowMouse(shown));
@@ -283,6 +289,9 @@ pub mod window {
     /// Set the mouse cursor icon.
     pub fn set_mouse_cursor(cursor_icon: CursorIcon) {
         let d = native_display().lock().unwrap();
+        if d.hidden {
+            return;
+        }
         #[cfg(target_os = "android")]
         {
             (d.native_requests)(native::Request::SetMouseCursor(cursor_icon));
@@ -320,6 +329,9 @@ pub mod window {
 
     pub fn set_window_position(new_x: u32, new_y: u32) {
         let d = native_display().lock().unwrap();
+        if d.hidden {
+            return;
+        }
         #[cfg(target_os = "android")]
         {
             (d.native_requests)(native::Request::SetWindowPosition { new_x, new_y });
@@ -343,6 +355,9 @@ pub mod window {
 
     pub fn set_fullscreen(fullscreen: bool) {
         let d = native_display().lock().unwrap();
+        if d.hidden {
+            return;
+        }
         #[cfg(target_os = "android")]
         {
             (d.native_requests)(native::Request::SetFullscreen(fullscreen));
@@ -359,12 +374,18 @@ pub mod window {
     /// Get current OS clipboard value
     pub fn clipboard_get() -> Option<String> {
         let mut d = native_display().lock().unwrap();
+        if d.hidden {
+            return None;
+        }
         d.clipboard.get()
     }
 
     /// Save value to OS clipboard
     pub fn clipboard_set(data: &str) {
         let mut d = native_display().lock().unwrap();
+        if d.hidden {
+            return;
+        }
         d.clipboard.set(data)
     }
     pub fn dropped_file_count() -> usize {

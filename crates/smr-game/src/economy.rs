@@ -124,11 +124,10 @@ pub struct Car {
     pub body: Option<Body>,
 }
 
-/// The model of a car, chosen by the engine that pulled the train when it was added
-///  and kept when the engine is replaced.
+/// The model chosen when the car was added. A new engine refits passenger and mail cars.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Body {
-    /// Ending of the model's name (the engine's `szCar`), like "_v2".
+    /// Ending of the model's name, like "_v2" or "_steel".
     pub style: String,
     /// Length from hookup to hookup.
     pub len: f32,

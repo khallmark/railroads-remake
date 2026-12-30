@@ -27,6 +27,10 @@ pub struct Layout {
     /// in the original. Older saves stand on a map drawn one try short for each that found none.
     #[serde(default)]
     pub last_try: bool,
+    /// Rural industries stand only on the part of the terrain that is played on. In older saves some
+    /// may stand beyond its edge, where the camera does not go.
+    #[serde(default)]
+    pub on_map: bool,
     /// Older saves rebuild their stations and industries around the original New Jersey site.
     #[serde(default)]
     pub manhattan: bool,
@@ -66,6 +70,7 @@ impl Layout {
             exact: false,
             apart: false,
             last_try: false,
+            on_map: false,
             manhattan: false,
             regional: false,
             inherit_city_types: false,
@@ -84,6 +89,7 @@ impl Default for Layout {
             exact: true,
             apart: true,
             last_try: true,
+            on_map: true,
             manhattan: true,
             regional: true,
             inherit_city_types: true,

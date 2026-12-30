@@ -25,12 +25,36 @@ const LISTS: &str = "Lists";
 /// industries. That moves the others in it, and games begun before would find another map.
 const NOT_FROM_PATCH: &str = "Assets/XML/RRT_Industries.xml";
 
+/// `rel` under `root`, if it is there. The letter case does not matter, whatever the disk thinks of
+/// it: the game asks for `Grass_Patch01.dds` and ships `Grass_patch01.dds`.
+pub fn cased(root: &Path, rel: &str) -> Option<PathBuf> {
+    let exact = root.join(rel);
+    if exact.exists() {
+        return Some(exact);
+    }
+    // there the disk has already looked
+    if cfg!(windows) {
+        return None;
+    }
+    listed(root, &rel.split(['/', '\\']).filter(|p| !p.is_empty()).collect::<Vec<_>>())
+}
+
+/// The same from the lists of the folders. Of names that differ in case only (`Assets` beside
+/// `assets`) each is looked into, the one that is written the same first.
+fn listed(at: &Path, parts: &[&str]) -> Option<PathBuf> {
+    let Some((part, rest)) = parts.split_first() else { return Some(at.to_path_buf()) };
+    let is = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(part));
+    let mut same: Vec<PathBuf> = std::fs::read_dir(at).ok()?.flatten().map(|e| e.path()).filter(is).collect();
+    same.sort_by_key(|p| (!p.ends_with(part), p.clone()));
+    same.iter().find_map(|p| listed(p, rest))
+}
+
 /// The patch: `SMR_PATCH_DIR` (empty = do without), then the one beside the `Assets`.
 pub fn patch(install: &Path) -> Option<PathBuf> {
-    let found = |p: &PathBuf| p.is_absolute() && p.join("Assets").is_dir();
+    let found = |p: &PathBuf| p.is_absolute() && cased(p, "Assets").is_some_and(|a| a.is_dir());
     match std::env::var_os("SMR_PATCH_DIR") {
         Some(dir) => Some(PathBuf::from(dir)).filter(found),
-        None => Some(install.join(PATCH)).filter(found),
+        None => cased(install, PATCH).filter(found),
     }
 }
 
@@ -106,8 +130,8 @@ impl Map {
 
 /// The install's own version of a file of the patch.
 pub fn unpatched(install: &Path, path: PathBuf) -> PathBuf {
-    let own = patch(install).and_then(|p| path.strip_prefix(p).ok().map(|rest| install.join(rest)));
-    own.filter(|p| p.exists()).unwrap_or(path)
+    let own = patch(install).and_then(|p| cased(install, path.strip_prefix(p).ok()?.to_str()?));
+    own.unwrap_or(path)
 }
 
 /// Whether the install has the patch in it, as the copies sold today have: its table of industries is
@@ -140,7 +164,7 @@ pub fn own_folder(documents: &Path) -> std::io::Result<PathBuf> {
 
 /// The mods beside the game's `Assets`.
 pub fn packs(install: &Path) -> Option<PathBuf> {
-    Some(install.join(PACKS)).filter(|p| p.is_absolute() && p.is_dir())
+    cased(install, PACKS).filter(|p| p.is_absolute() && p.is_dir())
 }
 
 /// The folders a mod is known by.
@@ -210,7 +234,7 @@ impl Mod {
 
     /// What it adds to the common list of that name.
     pub fn list(&self, name: &str) -> Option<PathBuf> {
-        Some(self.root.join(LISTS).join(name)).filter(|p| p.is_file())
+        cased(&self.root, &format!("{LISTS}/{name}")).filter(|p| p.is_file())
     }
 }
 
@@ -282,13 +306,13 @@ pub fn lists(install: &Path, name: &str) -> Vec<PathBuf> {
         return Vec::new();
     }
     let laid = laid(&base(install));
-    laid.all[..laid.mods].iter().rev().map(|root| root.join(LISTS).join(name)).filter(|p| p.is_file()).collect()
+    laid.all[..laid.mods].iter().rev().filter_map(|root| cased(root, &format!("{LISTS}/{name}"))).filter(|p| p.is_file()).collect()
 }
 
 /// The folders with maps of the mods in use.
 pub fn maps_of_mods(install: &Path) -> Vec<PathBuf> {
     let laid = laid(&base(install));
-    laid.all[..laid.mods].iter().map(|root| root.join("UserMaps")).filter(|p| p.is_dir()).collect()
+    laid.all[..laid.mods].iter().filter_map(|root| cased(root, "UserMaps")).filter(|p| p.is_dir()).collect()
 }
 
 #[cfg(not(test))]
@@ -359,18 +383,19 @@ impl Drop for First {
     }
 }
 
-/// Where `path` may be in the game, the strongest first; the install last.
-fn places(install: &Path, path: &str) -> Vec<PathBuf> {
+/// Where `path` may be in the game, each a folder and the way from it, the strongest first; the
+/// install last.
+fn places(install: &Path, path: &str) -> Vec<(PathBuf, String)> {
     let mut all = Vec::new();
     if !bare() {
         let laid = laid(install);
         let over = if path == NOT_FROM_PATCH { laid.mods } else { laid.all.len() };
         for root in &laid.all[..over] {
-            all.extend(path.strip_prefix("Assets").map(|rest| root.join(format!("CustomAssets{rest}"))));
-            all.push(root.join(path));
+            all.extend(path.strip_prefix("Assets").map(|rest| (root.clone(), format!("CustomAssets{rest}"))));
+            all.push((root.clone(), path.to_string()));
         }
     }
-    all.push(install.join(path));
+    all.push((install.to_path_buf(), path.to_string()));
     all
 }
 
@@ -381,7 +406,7 @@ pub fn file(install: &Path, path: &str) -> PathBuf {
         return own.to_path_buf();
     }
     let install = map.as_ref().map_or(install, |m| m.install.as_path());
-    places(install, path).into_iter().find(|p| p.exists()).unwrap_or_else(|| install.join(path))
+    places(install, path).iter().find_map(|(root, rel)| cased(root, rel)).unwrap_or_else(|| install.join(path))
 }
 
 /// A folder of the game with all that is laid over it, the strongest first. On a player's map its
@@ -396,7 +421,8 @@ impl Folder {
     pub fn new(install: &Path, path: &str) -> Self {
         let map = map(install);
         let install = map.as_ref().map_or(install, |m| m.install.as_path());
-        Self { all: places(install, path).into_iter().filter(|p| p.is_dir()).collect(), map: map.clone() }
+        let all = places(install, path).iter().filter_map(|(root, rel)| cased(root, rel)).filter(|p| p.is_dir()).collect();
+        Self { all, map: map.clone() }
     }
 
     pub fn all(&self) -> &[PathBuf] {
@@ -409,11 +435,12 @@ impl Folder {
 
     /// The file of that name.
     pub fn join(&self, name: impl AsRef<Path>) -> PathBuf {
-        if let Some(own) = self.map.as_ref().and_then(|m| m.file(name.as_ref().to_str()?)) {
+        let name = name.as_ref();
+        if let Some(own) = self.map.as_ref().and_then(|m| m.file(name.to_str()?)) {
             return own.to_path_buf();
         }
-        let at = |d: &PathBuf| d.join(&name);
-        self.all.iter().map(at).find(|p| p.exists()).or_else(|| self.all.last().map(at)).unwrap_or_default()
+        let there = |d: &PathBuf| name.to_str().and_then(|n| cased(d, n));
+        self.all.iter().find_map(there).or_else(|| self.all.last().map(|d| d.join(name))).unwrap_or_default()
     }
 
     /// Everything in it but what a map brings, a name that is there more than once from the
@@ -428,6 +455,38 @@ impl Folder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_letter_case_of_names_does_not_matter() {
+        let _alone = First::version();
+        let top = std::env::temp_dir().join(format!("smr-case-{}", std::process::id()));
+        std::fs::create_dir_all(top.join("Assets/Terrain")).unwrap();
+        std::fs::write(top.join("Assets/Terrain/Grass_patch01.dds"), "").unwrap();
+        let there = Some(top.join("Assets/Terrain/Grass_patch01.dds"));
+        assert_eq!(listed(&top, &["assets", "TERRAIN", "Grass_Patch01.dds"]), there);
+        assert_eq!(listed(&top, &["Assets", "Terrain", "Grass_patch02.dds"]), None);
+        for asked in ["Assets/Terrain/Grass_patch01.dds", "Assets/Terrain/Grass_Patch01.dds", "assets/terrain/grass_patch01.DDS"] {
+            assert!(cased(&top, asked).is_some_and(|p| p.is_file()), "{asked}");
+            assert!(file(&top, asked).is_file(), "{asked}");
+        }
+        assert!(Folder::new(&top, "Assets/terrain").join("GRASS_patch01.dds").is_file());
+        assert_eq!(cased(&top, "Assets/Grass_patch01.dds"), None);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    // Only where the disk tells the case apart can both be there.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn of_two_folders_with_one_name_both_are_looked_into() {
+        let top = std::env::temp_dir().join(format!("smr-twins-{}", std::process::id()));
+        for f in ["Assets/XML/a.xml", "assets/xml/b.xml", "assets/xml/A.xml"] {
+            std::fs::create_dir_all(top.join(f).parent().unwrap()).unwrap();
+            std::fs::write(top.join(f), "").unwrap();
+        }
+        assert_eq!(cased(&top, "Assets/XML/B.xml"), Some(top.join("assets/xml/b.xml")));
+        assert_eq!(cased(&top, "Assets/XML/A.XML"), Some(top.join("Assets/XML/a.xml")));
+        std::fs::remove_dir_all(&top).unwrap();
+    }
 
     #[test]
     fn mods_are_found_below_their_folder() {

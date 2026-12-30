@@ -53,19 +53,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event.repository.private && !inputs.macos) && '["windows-latest"]' || '["windows-latest","macos-latest"]') }}
+        os: ${{ fromJSON((github.event.repository.private && !inputs.macos) && '["windows-latest","ubuntu-latest"]' || '["windows-latest","ubuntu-latest","macos-latest","ubuntu-22.04-arm"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Sound library, and a screen to draw on
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev xvfb xauth xdotool libgl1 libgl1-mesa-dri libxi6 libxkbcommon0
       - run: rustup toolchain install stable --profile minimal --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo clippy --locked --workspace --lib --bins
       - run: cargo test --locked --workspace --lib --bins
+      - run: cargo test --locked -p miniquad --lib
+      # (on macOS the tests that came with its list of system functions do not build)
+      - if: runner.os != 'macOS'
+        run: cargo test --locked -p quad-snd --lib
+      # there is no game here: the window that asks for its folder opens, and Escape closes it
+      - name: The program starts and ends
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --bin smr-game
+          xvfb-run -a sh .github/scripts/start-and-quit.sh target/debug/smr-game
 
   msrv:
     name: oldest supported Rust

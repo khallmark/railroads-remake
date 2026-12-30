@@ -530,7 +530,6 @@ version = "0.2.8"
 dependencies = [
  "audir-sles",
  "audrey",
- "libc",
  "quad-alsa-sys",
  "winapi",
 ]

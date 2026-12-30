@@ -16,7 +16,7 @@ Keys marked *(new)* are not in the original game.
 | Mouse wheel, `Shift`+`X` / `Shift`+`Z` | Zoom |
 | Right or middle button drag, `Ctrl` + left / right | Turn the view |
 | `Scroll Lock` | Centre the view |
-| `Ctrl`+`F` while paused | Free camera |
+| `Ctrl`+`F` | Toggle Free Camera without changing the pause or speed |
 | `T`, `Alt`+`D` | Lay track, lay double track |
 | `B`, `Alt`+`R` | Build a station, buy a train |
 | `1` `2` `3` `4` | Station, track, train, signal *(new)* |
@@ -32,6 +32,9 @@ Centring on your first station restores automatic tilt. While following a train,
 
 Click a station, city or industry to see supply, demand, production, upgrades and auctions. Click track to see who owns
 it, how long and steep it is and its top speed. You can also sell your own track there.
+
+In Free Camera, use the arrows to fly (`Shift` or `Ctrl` to go faster) and left-drag over the map to turn.
+Map clicks do not select or build, but the panels still work. Choosing a building tool or jumping to a place returns to the map view.
 
 ## Trains
 

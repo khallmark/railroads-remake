@@ -80,9 +80,38 @@ jobs:
           path: Railroads-RE*-macos.zip
           if-no-files-found: error
 
+  linux:
+    needs: version
+    # Keep the GLIBC requirement down on both architectures.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            suffix: ""
+          - os: ubuntu-22.04-arm
+            suffix: -arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and pack
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev
+          rustup toolchain install stable --profile minimal
+          sh packaging/build-linux.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux${{ matrix.suffix }}
+          path: Railroads-RE*-linux${{ matrix.suffix }}.tar.gz
+          if-no-files-found: error
+
   packages:
-    if: ${{ !cancelled() && needs.windows.result == 'success' && needs.macos.result != 'failure' }}
-    needs: [windows, macos]
+    if: ${{ !cancelled() && needs.windows.result == 'success' && needs.macos.result != 'failure' && needs.linux.result == 'success' }}
+    needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -98,8 +127,10 @@ jobs:
           merge-multiple: true
       - name: Only the program may be inside, and no path of the computer that built it
         run: |
-          sh .github/scripts/check-packages.sh dist/*.zip
-          cd dist && sha256sum *.zip | tee SHA256SUMS.txt
+          sh .github/scripts/check-packages.sh dist/*.zip dist/*-linux.tar.gz dist/*-linux-arm64.tar.gz
+          cd dist
+          sha256sum *.zip *-linux.tar.gz *-linux-arm64.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release

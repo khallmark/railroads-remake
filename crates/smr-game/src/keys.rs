@@ -40,6 +40,8 @@ pub fn list(mac: bool) -> Vec<Line> {
         (k("Option + A", "Alt + A"), "Follow the selected train"),
         (k("Cmd + G", "Ctrl + G"), "List of cities"),
         (k("Cmd + 0", "Scroll Lock"), "Center the view"),
+        (k("Cmd + F", "Ctrl + F"), "Toggle Free Camera"),
+        ("Arrows, left button drag", "Move / turn in Free Camera"),
         ("", "Building"),
         (k("T / Option + D / B", "T / Alt + D / B"), "Track / double track / station"),
         (k("Option + R", "Alt + R"), "Buy a train"),
@@ -82,7 +84,7 @@ pub fn list(mac: bool) -> Vec<Line> {
 }
 
 /// The commands behind the lines of [`list`] that name their keys, by what they do.
-const BEHIND: [(&str, &[(KeyCode, bool)]); 43] = {
+const BEHIND: [(&str, &[(KeyCode, bool)]); 44] = {
     use KeyCode::*;
     [
         ("Move forward / back / left / right", &[(F13, true), (F14, true), (F15, true), (F16, true)]),
@@ -112,6 +114,7 @@ const BEHIND: [(&str, &[(KeyCode, bool)]); 43] = {
         ("Follow the selected train", &[(A, false)]),
         ("List of cities", &[(G, true)]),
         ("Center the view", &[(ScrollLock, false)]),
+        ("Toggle Free Camera", &[(F, true)]),
         ("Track / double track / station", &[(T, false), (D, false), (B, false)]),
         ("Buy a train", &[(R, false)]),
         ("Hide trees and buildings", &[(Space, false)]),
@@ -274,7 +277,7 @@ pub const COMMANDS: [(&str, &str, KeyCode, bool, Place); 93] = {
         ("ToggleBuildTrackScreen", "Toggle Build Track Screen", T, false, Global),
         ("ToggleCompetitionReport", "Toggle Competition Report", F2, false, Global),
         ("ToggleFinancialReport", "Toggle Financial Report", F1, false, Global),
-        ("ToggleFlyingCamera", "Toggle Flying Camera", F, true, Global),
+        ("ToggleFlyingCamera", "Toggle Free Camera", F, true, Global),
         ("ToggleGameMenu", "Toggle Game Menu", MENU, false, Global),
         ("ToggleGoodsReport", "Toggle Goods Report", F5, false, Global),
         ("ToggleIndustriesReport", "Toggle Industries Report", F6, false, Global),
@@ -983,6 +986,19 @@ mod tests {
             assert_eq!(read(&saved), map);
             assert!(read(&saved.replace("<LeftHandCamera>true</LeftHandCamera>", "")).is_empty());
         }
+    }
+
+    #[test]
+    fn free_camera_keeps_its_saved_command_name() {
+        let xml = "<Command><szName>ToggleFlyingCamera</szName><szKey>J</szKey><bCtrl>true</bCtrl></Command>";
+        let map = read(xml);
+        assert_eq!(map[&(KeyCode::F, true)], Chord { key: KeyCode::J, held: [true, false, false] });
+        let xml = write(&map);
+        assert!(xml.contains("<szName>ToggleFlyingCamera</szName>"));
+        assert!(xml.contains("<szDescription>Toggle Free Camera</szDescription>"));
+        assert_eq!(read(&xml), map);
+        assert!(list(false).contains(&("Ctrl + F", "Toggle Free Camera")));
+        assert!(list(true).contains(&("Cmd + F", "Toggle Free Camera")));
     }
 
     #[test]

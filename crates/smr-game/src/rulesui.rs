@@ -11,7 +11,7 @@ use crate::{Behind, enter_pressed, focus, hold, is_key_pressed, is_mouse_button_
 use macroquad::prelude::*;
 use smr_game::game::Game;
 use smr_game::rules::{self, Kind, Row, Rules};
-use smr_game::world::Engine;
+use smr_game::world::{self, Difficulty};
 use std::path::{Path, PathBuf};
 
 const TITLE: &str = "Game Rules";
@@ -43,22 +43,70 @@ pub fn name_of(r: &Rules) -> String {
     known().into_iter().find(|k| k.1 == *r).map_or(OWN.into(), |k| k.0)
 }
 
+/// The level on Scenario Setup, with the name of the rules if it fits.
+pub fn short(level: &str, rules: &Rules, name: &str, fits: impl Fn(&str) -> bool) -> String {
+    if level.is_empty() || *rules == Rules::default() {
+        return level.into();
+    }
+    let named = format!("{name} ({level})");
+    if fits(&named) { named } else { format!("{OWN} ({level})") }
+}
+
+fn note(level: &str, name: &str, changes: usize) -> String {
+    match changes {
+        0 => level.into(),
+        1 => format!("{name} (based on {level}), 1 change"),
+        n => format!("{name} (based on {level}), {n} changes"),
+    }
+}
+
 /// What a drop-down box of the window changes.
 #[derive(Clone, Copy)]
 enum Slot {
+    Level,
     /// All of them at once.
     Known,
     /// The number of a row, that of the player or of the rivals.
     Rule(&'static Row, usize),
 }
 
-/// Takes row `k` of its list for `row`.
-fn put(row: &Row, side: usize, k: usize, rules: &mut Rules) {
-    match row.kind {
-        Kind::Two(s, f) => f(rules)[side] = s.values[k],
-        Kind::One(s, f) => *f(rules) = s.values[k],
-        Kind::Choice(_, f) => *f(rules) = k as u8,
-        Kind::Check(f) => *f(rules) = k > 0,
+/// What waits for OK. The level numbers are the map's, even without Train Table mode.
+struct Draft {
+    levels: Vec<usize>,
+    difficulty: usize,
+    rules: Rules,
+}
+
+impl Draft {
+    fn new(levels: &[Difficulty], (difficulty, rules): (usize, &Rules), playing: bool) -> Self {
+        let table = levels.get(difficulty).is_some_and(|d| d.train_table);
+        let levels = (0..levels.len()).filter(|&k| !playing || k == difficulty || !table && !levels[k].train_table).collect();
+        Self { levels, difficulty, rules: rules.clone() }
+    }
+
+    fn take(&mut self, slot: Slot, k: usize, all: &[Known]) {
+        match slot {
+            Slot::Level => {
+                if let Some(&level) = self.levels.get(k) {
+                    self.difficulty = level;
+                }
+            }
+            Slot::Known => {
+                if let Some(set) = all.get(k) {
+                    self.rules = set.1.clone();
+                }
+            }
+            Slot::Rule(row, side) => match row.kind {
+                Kind::Two(s, f) => f(&mut self.rules)[side] = s.values[k],
+                Kind::One(s, f) => *f(&mut self.rules) = s.values[k],
+                Kind::Choice(_, f) => *f(&mut self.rules) = k as u8,
+                Kind::Check(f) => *f(&mut self.rules) = k > 0,
+            },
+        }
+    }
+
+    fn finish(self, cancel: bool) -> Option<(usize, Rules)> {
+        (!cancel).then_some((self.difficulty, self.rules))
     }
 }
 
@@ -124,21 +172,22 @@ impl Frame<'_> {
     }
 }
 
-/// The window over the screen behind it, with all `engines` there are before any rule. Gives the
-/// rules chosen, None after Cancel; what the page of a running game does is done at once.
+/// Gives the level and rules chosen, None after Cancel. The actions on Right Now take effect at once.
 pub async fn choose(
     tex: &mut UiTex,
     install: &Path,
-    engines: &[Engine],
     metric: bool,
-    start: &Rules,
+    levels: &[Difficulty],
+    start: (usize, &Rules),
     mut game: Option<&mut Game>,
-) -> Option<Rules> {
+) -> Option<(usize, Rules)> {
+    let engines = world::engines(install).unwrap_or_default();
     let _plain = smr_game::lang::plain();
-    let (mut rules, mut f) = (start.clone(), Filter::default());
+    let mut draft = Draft::new(levels, start, game.is_some());
+    let mut f = Filter::default();
     let mut all = known();
     let every: Vec<usize> = (0..engines.len()).collect();
-    let mut list = List::new(engines, &every, |e| (e.cost, e.maintenance), &smr_game::world::brought_engines(install), metric);
+    let mut list = List::new(&engines, &every, |e| (e.cost, e.maintenance), &world::brought_engines(install), metric);
     let mut boxes = Boxes::default();
     let mut now = Now::default();
     let mut tab = 0;
@@ -162,6 +211,7 @@ pub async fn choose(
         let busy = used.busy();
         let press = !busy && is_mouse_button_pressed(MouseButton::Left);
         let mut frame = Frame { tex: &mut *tex, slots: Vec::new(), mouse, idle, press };
+        let rules = &mut draft.rules;
         // the tabs; one with rules that are not those of a plain game has a star
         let page = Rect::new(c.x, c.y + 34.0 + TAB_H - 3.0, c.w, c.h - 34.0 - TAB_H + 3.0 - 32.0);
         ui::tab_page(frame.tex, page);
@@ -169,8 +219,8 @@ pub async fn choose(
         let mut turned = None;
         for (k, name) in names.iter().enumerate() {
             let star = match k {
-                0 => rules::ENGINES.iter().any(|r| r.changed(&rules)) || rules.off.iter().any(|o| !o.is_empty()),
-                k => rules::PAGES.get(k - 1).is_some_and(|p| p.1.iter().any(|r| r.changed(&rules))),
+                0 => rules::ENGINES.iter().any(|r| r.changed(rules)) || rules.off.iter().any(|o| !o.is_empty()),
+                k => rules::PAGES.get(k - 1).is_some_and(|p| p.1.iter().any(|r| r.changed(rules))),
             };
             let name = if star { format!("{name} *") } else { name.to_string() };
             let t = Rect::new(x, c.y + 34.0, ui::said(&name, 14.0, Face::Bold) + 27.0, TAB_H);
@@ -183,7 +233,7 @@ pub async fn choose(
         let p = Rect::new(page.x + 12.0, page.y + 14.0, page.w - 24.0, page.h - 26.0);
         if list_page {
             const LOW: f32 = 62.0;
-            list.show(frame.tex, Rect::new(p.x, p.y, p.w, p.h - LOW), &mut f, Some(&mut rules), idle);
+            list.show(frame.tex, Rect::new(p.x, p.y, p.w, p.h - LOW), &mut f, Some(rules), idle);
             let y = p.y + p.h - LOW + 10.0;
             // for all in sight at once
             let (seen, total) = list.count();
@@ -204,8 +254,8 @@ pub async fn choose(
                 at += 238.0;
             }
             let [every, years] = &rules::ENGINES;
-            frame.rule(&mut list.boxes, every, Rect::new(p.x, y + 26.0, 290.0, 26.0), p.x + 290.0, &mut rules);
-            frame.rule(&mut list.boxes, years, Rect::new(p.x + 330.0, y + 26.0, 440.0, 26.0), p.x + 450.0, &mut rules);
+            frame.rule(&mut list.boxes, every, Rect::new(p.x, y + 26.0, 290.0, 26.0), p.x + 290.0, rules);
+            frame.rule(&mut list.boxes, years, Rect::new(p.x + 330.0, y + 26.0, 440.0, 26.0), p.x + 450.0, rules);
         } else if let Some((_, rows)) = rules::PAGES.get(tab - 1) {
             let x = p.x + 215.0;
             // whose number stands where
@@ -216,23 +266,31 @@ pub async fn choose(
             }
             let top = p.y + if two { 22.0 } else { 6.0 };
             for (k, row) in rows.iter().enumerate() {
-                frame.rule(&mut boxes, row, Rect::new(p.x, top + k as f32 * LINE, p.w, ui::COMBO), x, &mut rules);
+                frame.rule(&mut boxes, row, Rect::new(p.x, top + k as f32 * LINE, p.w, ui::COMBO), x, rules);
             }
         } else if let Some(g) = game.as_deref_mut() {
             now.show(frame.tex, &mut boxes, p, g, idle, mouse, press);
         }
         // all of them by a name
-        let at = all.iter().position(|k| k.1 == rules);
+        let at = all.iter().position(|k| k.1 == *rules);
         let mut rows: Vec<String> = all.iter().map(|k| k.0.clone()).collect();
         if at.is_none() {
             rows.push(OWN.into());
         }
         let used = if list_page { &mut list.boxes } else { &mut boxes };
-        ui::bright("Rules", c.x + 6.0, c.y + 18.0);
-        used.one(frame.tex, Rect::new(c.x + 60.0, c.y + 1.0, 270.0, ui::COMBO), rows, at.unwrap_or(all.len()), true, mouse);
+        ui::bright("Level", c.x + 6.0, c.y + 18.0);
+        let level = levels.get(draft.difficulty);
+        let b = Rect::new(c.x + 54.0, c.y + 1.0, 150.0, ui::COMBO);
+        let labels = draft.levels.iter().map(|&k| levels[k].name.clone()).collect();
+        let selected = draft.levels.iter().position(|&k| k == draft.difficulty).unwrap_or(0);
+        used.one(frame.tex, b, labels, selected, draft.levels.len() > 1, mouse);
+        tips::over(b, idle, level.map_or(tips::NOTHING, tips::difficulty));
+        frame.slots.push(Slot::Level);
+        ui::bright("Rules", c.x + 222.0, c.y + 18.0);
+        used.one(frame.tex, Rect::new(c.x + 270.0, c.y + 1.0, 200.0, ui::COMBO), rows, at.unwrap_or(all.len()), true, mouse);
         frame.slots.push(Slot::Known);
         let own = at.filter(|&k| all[k].2);
-        let button = |k: usize| Rect::new(c.x + 346.0 + k as f32 * 100.0, c.y + 4.0, 92.0, 19.0);
+        let button = |k: usize| Rect::new(c.x + 486.0 + k as f32 * 97.0, c.y + 4.0, 91.0, 19.0);
         let keep = frame.button(button(0), "Save As...", true, "Save these rules to use them in other games.");
         let delete = frame.button(button(1), "Delete", own.is_some(), "Delete these saved rules.");
         let reset = frame.button(button(2), "Reset", at != Some(0), "Go back to the standard rules.");
@@ -241,11 +299,11 @@ pub async fn choose(
         let low = c.y + c.h - 21.0;
         let left = [0, 1].map(|side| engines.iter().any(|e| !rules.off[side].contains(&e.name)));
         let enough = left == [true; 2];
-        let note = match rules.changes() {
-            _ if !enough => "Select at least one engine for you and one for the rivals.".to_string(),
-            0 => "Standard rules".to_string(),
-            1 => "1 rule changed".to_string(),
-            n => format!("{n} rules changed"),
+        let note = if enough {
+            let text = note(level.map_or("", |d| &d.name), at.map_or(OWN, |k| &all[k].0), rules.changes());
+            ui::dotted(&text, c.w - 140.0, 14.0, Face::Bold)
+        } else {
+            "Select at least one engine for you and one for the rivals.".to_string()
         };
         ui::soft(&note, c.x + 6.0, low + 14.0, Face::Bold, if enough { WHITE } else { ui::CHOSEN }, ui::SHADE);
         let [ok, cancel] = [125.0, 61.0].map(|x| Rect::new(c.x + c.w - x, low, 58.0, 19.0));
@@ -254,23 +312,23 @@ pub async fn choose(
         let (done, gone) = (enough && frame.clicked(ok), frame.clicked(cancel));
         let slots = frame.slots;
         let took = if list_page { list.end(tex, &mut f) } else { boxes.end(tex, mouse) };
-        // the page of a running game has its boxes before the one with the names
+        // the page of a running game has its boxes before Level and Rules
         let took = took.and_then(|(k, v)| match game.as_deref_mut().filter(|_| tab > rules::PAGES.len()) {
             Some(g) => now.took(k, v, g),
             None => Some((k, v)),
         });
-        match took.and_then(|(k, v)| Some((*slots.get(k)?, v))) {
-            Some((Slot::Known, k)) if k < all.len() => rules = all[k].1.clone(),
-            Some((Slot::Rule(row, side), k)) => put(row, side, k, &mut rules),
-            _ => {}
+        if let Some((slot, k)) = took
+            && let Some(&slot) = slots.get(slot)
+        {
+            draft.take(slot, k, &all);
         }
         popmenu::show(tex);
         tips::show(mouse, tex);
         if reset {
-            rules = Rules::default();
+            draft.rules = Rules::default();
         }
         if surprise {
-            rules = rules.surprise(|n| crate::monkey::draw().unwrap_or_else(|| macroquad::rand::rand() as usize) % n.max(1));
+            draft.rules = draft.rules.surprise(|n| crate::monkey::draw().unwrap_or_else(|| macroquad::rand::rand() as usize) % n.max(1));
         }
         if let Some(k) = turned {
             (tab, boxes, list.boxes) = (k, Boxes::default(), Boxes::default());
@@ -278,7 +336,7 @@ pub async fn choose(
         if keep {
             let start = own.map_or(String::new(), |k| all[k].0.clone());
             if let Some(name) = name(tex, &start, &all).await {
-                if let Err(e) = rules.write(&rules::file(&folder(), &name)) {
+                if let Err(e) = draft.rules.write(&rules::file(&folder(), &name)) {
                     crate::ask(TITLE, &format!("The rules could not be saved.\n{e}"), &["OK"], true).await;
                 }
                 all = known();
@@ -295,13 +353,10 @@ pub async fn choose(
             back.next().await;
             continue;
         }
-        if !busy && is_key_pressed(KeyCode::Escape) && !field::escaped() || gone {
+        let cancel = gone || !busy && is_key_pressed(KeyCode::Escape) && !field::escaped();
+        if cancel || done || enough && !busy && enter_pressed() {
             back.draw();
-            return None;
-        }
-        if done || enough && !busy && enter_pressed() {
-            back.draw();
-            return Some(rules);
+            return draft.finish(cancel);
         }
         back.next().await;
     }
@@ -362,5 +417,73 @@ async fn name(tex: &mut UiTex, start: &str, all: &[Known]) -> Option<String> {
             return Some(same.map_or(name, |k| k.0.clone()));
         }
         back.next().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn level_and_rules_wait_for_ok() {
+        let levels = [Difficulty::investor(), Difficulty { train_table: true, ..Difficulty::investor() }];
+        let plain = Rules::default();
+        let sets = [("My rules".into(), Rules { any_year: true, ..plain.clone() }, true)];
+        let edit = |cancel| {
+            let mut draft = Draft::new(&levels, (0, &plain), false);
+            draft.take(Slot::Known, 0, &sets);
+            draft.take(Slot::Level, 1, &sets);
+            draft.finish(cancel)
+        };
+        assert_eq!(edit(true), None);
+        assert_eq!(edit(false), Some((1, sets[0].1.clone())));
+        assert_eq!(plain, Rules::default());
+    }
+
+    #[test]
+    fn another_level_keeps_the_rules_and_reset_keeps_the_level() {
+        let levels = [Difficulty::investor(), Difficulty { name: "Mogul".into(), ..Difficulty::investor() }];
+        let changed = Rules { any_year: true, speed: 2.0, ..Rules::default() };
+        let mut draft = Draft::new(&levels, (0, &changed), false);
+        draft.take(Slot::Level, 1, &[]);
+        assert_eq!((draft.difficulty, draft.rules.clone()), (1, changed));
+        // Reset, as the window does it
+        draft.rules = Rules::default();
+        assert_eq!(draft.finish(false), Some((1, Rules::default())));
+    }
+
+    #[test]
+    fn map_levels_keep_their_order_in_play() {
+        let levels = [
+            Difficulty::investor(),
+            Difficulty { train_table: true, ..Difficulty::investor() },
+            Difficulty { name: "Test".into(), ..Difficulty::investor() },
+        ];
+        let rules = Rules::default();
+        assert_eq!(Draft::new(&levels, (1, &rules), false).levels, [0, 1, 2]);
+        assert_eq!(Draft::new(&levels, (1, &rules), true).levels, [1]);
+        let mut draft = Draft::new(&levels, (0, &rules), true);
+        assert_eq!(draft.levels, [0, 2]);
+        draft.take(Slot::Level, 1, &[]);
+        draft.take(Slot::Rule(&rules::ENGINES[1], 0), 1, &[]);
+        assert_eq!(draft.finish(false), Some((2, Rules { sold_for: 10.0, ..rules })));
+    }
+
+    #[test]
+    fn the_closed_list_and_the_foot_of_the_window() {
+        let plain = Rules::default();
+        assert_eq!(short("Mogul", &plain, "Standard", |_| true), "Mogul");
+        assert_eq!(note("Mogul", "Standard", plain.changes()), "Mogul");
+        let mut changed = Rules { any_year: true, ..plain };
+        assert_eq!(note("Mogul", OWN, changed.changes()), "Custom (based on Mogul), 1 change");
+        changed.speed = 2.0;
+        changed.off[0].insert("A".into());
+        assert_eq!(short("Mogul", &changed, OWN, |_| true), "Custom (Mogul)");
+        assert_eq!(note("Mogul", OWN, changed.changes()), "Custom (based on Mogul), 3 changes");
+        assert_eq!(short("Mogul", &changed, "Mine", |_| true), "Mine (Mogul)");
+        assert_eq!(short("Mogul", &changed, "A long name", |_| false), "Custom (Mogul)");
+        assert_eq!(note("Mogul", "Mine", changed.changes()), "Mine (based on Mogul), 3 changes");
+        let (name, preset) = &rules::ready()[1];
+        assert_eq!(note("Mogul", name, preset.changes()), "Easy Money (based on Mogul), 4 changes");
     }
 }

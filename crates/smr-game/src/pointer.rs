@@ -28,6 +28,9 @@ thread_local! {
 
 /// Reads them; those that are not there leave the system's own arrow.
 pub fn load(install: &Path) {
+    if crate::headless::on() {
+        return;
+    }
     let folder = smr_game::files::Folder::new(install, "Assets/Cursors");
     POINTERS.set(Some(system::Pointers::new(FILES.map(|name| folder.join(name)))));
 }
@@ -40,6 +43,9 @@ pub fn want(kind: Kind) {
 /// At the end of a frame.
 pub fn show() {
     let kind = WANTED.replace(Kind::Arrow);
+    if crate::headless::on() {
+        return;
+    }
     POINTERS.with_borrow_mut(|p| p.iter_mut().for_each(|p| p.show(kind)));
     crate::screen::hold_pointer();
 }

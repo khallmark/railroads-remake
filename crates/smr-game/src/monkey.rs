@@ -334,12 +334,22 @@ pub fn may(path: &Path) -> bool {
 }
 
 pub fn clipboard_get() -> Option<String> {
-    if on() { with(|m| m.clipboard.clone()).flatten() } else { macroquad::miniquad::window::clipboard_get() }
+    if on() {
+        with(|m| m.clipboard.clone()).flatten()
+    } else if crate::headless::on() {
+        crate::headless::clipboard_get()
+    } else {
+        macroquad::miniquad::window::clipboard_get()
+    }
 }
 
 pub fn clipboard_set(text: &str) {
     if with(|m| m.clipboard = Some(text.into())).is_none() {
-        macroquad::miniquad::window::clipboard_set(text);
+        if crate::headless::on() {
+            crate::headless::clipboard_set(text);
+        } else {
+            macroquad::miniquad::window::clipboard_set(text);
+        }
     }
 }
 

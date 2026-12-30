@@ -200,6 +200,8 @@ impl Lcg {
 pub struct CityPlan {
     /// Per cell (r-major): model picks for large, medium, small, and rotation 0..3.
     pub cells: Vec<[usize; 4]>,
+    /// Where the last draw of large buildings began.
+    pub large_seed: u32,
     /// The large models, one after another.
     pub large: Vec<usize>,
 }
@@ -219,7 +221,7 @@ impl CityPlan {
                 [l, m, s, rot]
             })
             .collect();
-        let mut plan = Self { cells, large: Vec::new() };
+        let mut plan = Self { cells, ..Default::default() };
         plan.draw_large(models, counts, rng);
         plan
     }
@@ -227,6 +229,7 @@ impl CityPlan {
     /// The large models are drawn again whenever the city grows or shrinks, with
     /// what the generator has come to by then.
     pub fn draw_large(&mut self, models: &CityModels, counts: [usize; 3], rng: &mut Lcg) {
+        self.large_seed = rng.0;
         let n = models.large.len();
         self.large = (0..if n > 0 { counts[0] } else { 0 }).map(|_| models.large[rng.pick(n) % n]).collect();
     }

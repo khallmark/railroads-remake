@@ -56,7 +56,7 @@ pub struct MixerBuilder {
 }
 
 pub struct MixerControl {
-    tx: mpsc::Sender<AudioMessage>,
+    tx: Option<mpsc::Sender<AudioMessage>>,
     sound_id: Cell<u32>,
     play_id: Cell<u32>,
 }
@@ -77,14 +77,23 @@ impl Playback {
 }
 
 impl MixerControl {
+    pub fn disabled() -> Self {
+        Self {
+            tx: None,
+            sound_id: Cell::new(0),
+            play_id: Cell::new(0),
+        }
+    }
+
     pub fn load(&self, data: &[u8]) -> u32 {
         let sound_id = self.sound_id.get();
 
-        let samples = load_samples_from_file(data).unwrap();
+        if let Some(tx) = &self.tx {
+            let samples = load_samples_from_file(data).unwrap();
 
-        self.tx
-            .send(crate::mixer::AudioMessage::AddSound(sound_id, samples))
-            .unwrap_or_else(|_| println!("Audio thread died"));
+            tx.send(crate::mixer::AudioMessage::AddSound(sound_id, samples))
+                .unwrap_or_else(|_| println!("Audio thread died"));
+        }
         self.sound_id.set(sound_id + 1);
 
         sound_id
@@ -122,9 +131,10 @@ impl MixerControl {
     }
 
     fn send(&self, message: AudioMessage) {
-        self.tx
-            .send(message)
-            .unwrap_or_else(|_| println!("Audio thread died"))
+        if let Some(tx) = &self.tx {
+            tx.send(message)
+                .unwrap_or_else(|_| println!("Audio thread died"))
+        }
     }
 }
 
@@ -146,7 +156,7 @@ impl Mixer {
         (
             MixerBuilder { voices: Voices::open(), rx },
             MixerControl {
-                tx,
+                tx: Some(tx),
                 sound_id: Cell::new(0),
                 play_id: Cell::new(0),
             },
