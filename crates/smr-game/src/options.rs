@@ -80,6 +80,7 @@ pub struct Options {
     pub last_land: bool,
     pub last_cities: bool,
     pub last_size: u8,
+    pub last_original_sites: bool,
     /// The rules of the game begun last (ours).
     pub last_rules: smr_game::rules::Rules,
     /// What the list of engines shows (ours).
@@ -143,6 +144,7 @@ impl Default for Options {
             last_land: false,
             last_cities: false,
             last_size: 0,
+            last_original_sites: false,
             last_rules: Default::default(),
             engines: Default::default(),
             mods_turned: Vec::new(),

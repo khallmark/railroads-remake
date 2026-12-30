@@ -948,6 +948,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             Some(menu::Choice::Exit) => return After::Quit,
             Some(menu::Choice::Tutorial) => Some(menu::Setup {
                 folder: "Tutorial".into(),
+                original_sites: false,
                 difficulty: 1,
                 routing: 1,
                 rivals: 0,
@@ -1034,7 +1035,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let fresh = if setup.is_some() { seed as u32 } else { Layout::default().seed };
     let cli_size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
     let size = setup.as_ref().map_or(cli_size, |s| s.size);
-    let mut layout = Layout { seed: map_seed.unwrap_or(fresh), land: random[0], cities: random[1], size, ..Layout::default() };
+    let original = setup.as_ref().map_or(has("--original-city-placement"), |s| s.original_sites);
+    let mut layout = Layout { seed: map_seed.unwrap_or(fresh), land: random[0], cities: random[1], size, ..Layout::default() }
+        .with_original_sites(&folder, original);
     if let Some((_, l)) = saved {
         layout = l;
     }
@@ -3701,7 +3704,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // (the free camera has no interface: the original of version 1.1)
         let bare = flying.is_some();
         if !bare {
-            labels::names(&game, &mut uitex, &eye, focus, chosen);
+            let mut panels = hud.panels().to_vec();
+            panels.push(list.rect(&game));
+            panels.extend(
+                top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window | TopButton::North).then_some(rect)),
+            );
+            labels::names(&game, &mut uitex, &eye, focus, chosen, &panels);
         }
         // the places it trades with, after a moment of pointing
         let trade = chosen
