@@ -5,6 +5,17 @@ use smr_assets::FpkArchive;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "ios")]
+thread_local! {
+    static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Indexed asset reads on the render thread since the preceding frame.
+#[cfg(target_os = "ios")]
+pub fn take_read_count() -> u64 {
+    READS.take()
+}
+
 enum Source {
     Loose(PathBuf),
     Packed(usize, usize),
@@ -102,6 +113,8 @@ impl Assets {
     }
 
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
+        #[cfg(target_os = "ios")]
+        READS.set(READS.get() + 1);
         match self.index.get(&base_name(name)).with_context(|| format!("asset {name} not found"))? {
             Source::Loose(p) => Ok(std::fs::read(p)?),
             Source::Packed(a, k) => self.archives[*a].read_entry(*k),
@@ -152,6 +165,18 @@ pub fn kfm_model(kfm: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::world::install_dir;
+
+    #[test]
+    fn an_unknown_car_style_uses_the_second_model_and_its_hookups() {
+        let files = ["Mail_Car_v2.kfm", "Mail_Car_dummies_v2.nif", "Mail_Car_local.kfm"];
+        let index = files.map(|file| (base_name(file), Source::Loose(file.into()))).into();
+        let assets = Assets { archives: vec![], index };
+        let car = |style| crate::world::car_variant(&assets, "Mail_Car.kfm", "Mail_Car_dummies.nif", style);
+        for style in ["_steel", "_unknown"] {
+            assert_eq!(car(style), (files[0].into(), files[1].into()));
+        }
+        assert_eq!(car("_local"), (files[2].into(), files[1].into()));
+    }
 
     /// An archive of small files: name, time and the bytes.
     fn archive(files: &[(&str, u64, &[u8])]) -> Vec<u8> {

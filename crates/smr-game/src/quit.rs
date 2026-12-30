@@ -49,7 +49,7 @@ pub async fn ask() -> bool {
 
 /// The end of a frame in which nobody took it.
 pub async fn answer() {
-    if !GAME.get() || crate::monkey::on() || ask().await {
+    if !GAME.get() || crate::monkey::on() || crate::headless::on() || ask().await {
         order_quit();
     }
 }

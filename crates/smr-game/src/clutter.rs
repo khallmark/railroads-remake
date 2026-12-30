@@ -33,7 +33,7 @@ pub struct ClutterSets {
 
 /// A placed piece: world transform rows (p' = M p, affine 3x4), tint, and the number of the city
 /// whose building it is.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Instance {
     pub rows: [[f32; 4]; 3],
     pub tint: [f32; 4],
@@ -107,58 +107,82 @@ pub type Placement = Vec<((u8, usize), Vec<Instance>)>;
 /// (0..=3); `keep_out` lists (centre, half-diagonal) of the industries in the country, which
 /// nothing stands beside.
 pub fn place(world: &World, sets: &ClutterSets, density: u32, keep_out: &[([f32; 2], f32)]) -> Placement {
-    let step = match density {
-        0 => return Vec::new(),
-        1 => 4,
-        2 => 3,
-        _ => 2,
-    };
-    // the same 256 numbers in every run, so every game has the same trees
-    let mut numbers = Lcg(123_456);
-    let table: Vec<u32> = (0..256).map(|_| 2 * numbers.next() as u32).collect();
-    let mut groups: std::collections::HashMap<(u8, usize), Vec<Instance>> = Default::default();
-    if world.clutter_tree.len() != world.grid * world.grid {
-        return Vec::new();
-    }
-    for row in 0..world.grid {
-        for col in 0..world.grid {
-            let i = world.index(col, row);
-            let tree = world.clutter_tree[i];
-            let tree = (tree > 1 && col % step == 0 && row % step == 0 && !sets.trees.is_empty()).then_some(tree);
-            let rock = world.clutter_rock.get(i).copied().unwrap_or(0);
-            // most samples have nothing, so the industries are looked at last
-            if tree.is_none() && rock <= 1 {
-                continue;
-            }
-            let centre = world.grid_to_world([col as f32, row as f32]);
-            if keep_out.iter().any(|(c, r)| {
-                let d2 = (centre[0] - c[0]).powi(2) + (centre[1] - c[1]).powi(2);
-                d2 - r * r < 10_000.0
-            }) {
-                continue;
-            }
-            let seed = table[row & 255].wrapping_mul(0x285B).wrapping_add(table[col & 255].wrapping_mul(0x24F7));
-            // Thin distant models deterministically as the terrain fades away.
-            if Lcg(seed).next() >= 32768.0 * world.scenery_visibility(centre).powi(3) {
-                continue;
-            }
-            if let Some(tree) = tree {
-                let k = sets.trees.iter().position(|m| m.uid == tree).unwrap_or_else(|| Lcg(seed).pick(sets.trees.len()));
-                groups.entry((0, k)).or_default().push(instance(world, &sets.trees[k], col, row, seed));
-            }
-            if rock > 1 {
-                // rocks and shrubs share the uID space, no number stands for both
-                if let Some(k) = sets.rocks.iter().position(|m| m.uid == rock) {
-                    groups.entry((1, k)).or_default().push(instance(world, &sets.rocks[k], col, row, seed));
-                } else if let Some(k) = sets.shrubs.iter().position(|m| m.uid == rock) {
-                    groups.entry((2, k)).or_default().push(instance(world, &sets.shrubs[k], col, row, seed));
+    let mut job = Scatter::default();
+    job.advance(world, sets, density, keep_out, world.grid);
+    job.finish()
+}
+
+/// Scan in row order so the same seeds and instance order are used whether
+/// the scan finishes on the loading screen or spans multiple display frames.
+#[derive(Default)]
+pub struct Scatter {
+    row: usize,
+    groups: std::collections::HashMap<(u8, usize), Vec<Instance>>,
+}
+
+impl Scatter {
+    pub fn advance(&mut self, world: &World, sets: &ClutterSets, density: u32, keep_out: &[([f32; 2], f32)], rows: usize) -> bool {
+        let step = match density {
+            0 => return true,
+            1 => 4,
+            2 => 3,
+            _ => 2,
+        };
+        if world.clutter_tree.len() != world.grid * world.grid {
+            return true;
+        }
+        static TABLE: std::sync::LazyLock<[u32; 256]> = std::sync::LazyLock::new(|| {
+            let mut numbers = Lcg(123_456);
+            std::array::from_fn(|_| 2 * numbers.next() as u32)
+        });
+        let table = &*TABLE;
+        let groups = &mut self.groups;
+        let end = self.row.saturating_add(rows).min(world.grid);
+        for row in self.row..end {
+            for col in 0..world.grid {
+                let i = world.index(col, row);
+                let tree = world.clutter_tree[i];
+                let tree = (tree > 1 && col % step == 0 && row % step == 0 && !sets.trees.is_empty()).then_some(tree);
+                let rock = world.clutter_rock.get(i).copied().unwrap_or(0);
+                // most samples have nothing, so the industries are looked at last
+                if tree.is_none() && rock <= 1 {
+                    continue;
+                }
+                let centre = world.grid_to_world([col as f32, row as f32]);
+                if keep_out.iter().any(|(c, r)| {
+                    let d2 = (centre[0] - c[0]).powi(2) + (centre[1] - c[1]).powi(2);
+                    d2 - r * r < 10_000.0
+                }) {
+                    continue;
+                }
+                let seed = table[row & 255].wrapping_mul(0x285B).wrapping_add(table[col & 255].wrapping_mul(0x24F7));
+                // Thin distant models deterministically as the terrain fades away.
+                if Lcg(seed).next() >= 32768.0 * world.scenery_visibility(centre).powi(3) {
+                    continue;
+                }
+                if let Some(tree) = tree {
+                    let k = sets.trees.iter().position(|m| m.uid == tree).unwrap_or_else(|| Lcg(seed).pick(sets.trees.len()));
+                    groups.entry((0, k)).or_default().push(instance(world, &sets.trees[k], col, row, seed));
+                }
+                if rock > 1 {
+                    // rocks and shrubs share the uID space, no number stands for both
+                    if let Some(k) = sets.rocks.iter().position(|m| m.uid == rock) {
+                        groups.entry((1, k)).or_default().push(instance(world, &sets.rocks[k], col, row, seed));
+                    } else if let Some(k) = sets.shrubs.iter().position(|m| m.uid == rock) {
+                        groups.entry((2, k)).or_default().push(instance(world, &sets.shrubs[k], col, row, seed));
+                    }
                 }
             }
         }
+        self.row = end;
+        end == world.grid
     }
-    let mut out: Placement = groups.into_iter().collect();
-    out.sort_by_key(|(k, _)| *k);
-    out
+
+    pub fn finish(self) -> Placement {
+        let mut out: Placement = self.groups.into_iter().collect();
+        out.sort_by_key(|(k, _)| *k);
+        out
+    }
 }
 
 /// One piece as the original puts it.
@@ -217,6 +241,10 @@ mod tests {
         assert_eq!(sets.trees.len(), 10);
         assert!(sets.trees.iter().any(|m| m.nif == "Pine_01.nif" && m.uid == 250));
         let placed = place(&w, &sets, 3, &[]);
+        let mut job = Scatter::default();
+        assert!(!job.advance(&w, &sets, 3, &[], 1));
+        while !job.advance(&w, &sets, 3, &[], 37) {}
+        assert_eq!(placed, job.finish(), "slicing must preserve every transform and tint");
         let trees: usize = placed.iter().filter(|(k, _)| k.0 == 0).map(|(_, v)| v.len()).sum();
         let other: usize = placed.iter().filter(|(k, _)| k.0 != 0).map(|(_, v)| v.len()).sum();
         eprintln!("trees {trees}, rocks+shrubs {other}");

@@ -166,13 +166,26 @@ fn store() -> PathBuf {
     cache("UserMaps")
 }
 
+fn unix_cache(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    xdg.filter(|p| p.is_absolute()).or_else(|| home.map(|h| h.join(".cache")))
+}
+
 /// The folder for what is made of the player's archives and can be made again.
 pub(crate) fn cache(what: &str) -> PathBuf {
+    if let Some(dir) = crate::health::user_dir() {
+        return dir.join("cache").join(what);
+    }
     let of = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
     if let Some(dir) = of("SMR_CACHE_DIR") {
         return if what == "UserMaps" { dir } else { dir.join(what) };
     }
-    let caches = if cfg!(windows) { of("LOCALAPPDATA") } else { of("HOME").map(|h| h.join("Library/Caches")) };
+    let caches = if cfg!(windows) {
+        of("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        of("HOME").map(|h| h.join("Library/Caches"))
+    } else {
+        unix_cache(of("XDG_CACHE_HOME"), of("HOME"))
+    };
     caches.map_or_else(crate::health::documents, |c| c.join("railroads-re")).join(what)
 }
 
@@ -344,6 +357,16 @@ mod tests {
         all.sort();
         std::fs::remove_dir_all(&top).unwrap();
         assert_eq!(all, ["g", "h"].map(|n| top.join("big/UserMaps").join(n)));
+    }
+
+    #[test]
+    fn unix_cache_dir() {
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            assert_eq!(unix_cache(Some("/xdg/cache".into()), Some("/home/u".into())), Some("/xdg/cache".into()));
+            assert_eq!(unix_cache(Some("relative".into()), Some("/home/u".into())), Some("/home/u/.cache".into()));
+            assert_eq!(unix_cache(None, Some("/home/u".into())), Some("/home/u/.cache".into()));
+        }
     }
 
     #[test]

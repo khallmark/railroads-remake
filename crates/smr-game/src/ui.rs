@@ -48,7 +48,12 @@ impl UiTex {
         self.coming = Some(coming);
         std::thread::spawn(move || {
             for part in ["mainingame", "mainingame/alerts", "auction", "report", "routing", "routing/stops", "GoodIcons", ""] {
-                for file in root.all().iter().flat_map(|d| std::fs::read_dir(d.join(part)).into_iter().flatten().flatten()) {
+                for file in root
+                    .all()
+                    .iter()
+                    .flat_map(|d| smr_game::files::cased(d, part))
+                    .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+                {
                     let name = file.file_name().to_string_lossy().into_owned();
                     let key = tga_key(&if part.is_empty() { name.clone() } else { format!("{part}/{name}") });
                     let img = if key.ends_with(".tga") { std::fs::read(file.path()).ok().and_then(|raw| decode_tga(&raw)) } else { None };
@@ -64,6 +69,28 @@ impl UiTex {
                 }
             }
         });
+    }
+
+    /// On iPad, drain the existing decoder during loading. Yield to UIKit
+    /// between batches and keep all GPU uploads on the render thread.
+    #[cfg(target_os = "ios")]
+    pub fn prepare_batch(&mut self) -> bool {
+        use std::time::{Duration, Instant};
+        let Some(queue) = &self.coming else { return false };
+        let until = Instant::now() + Duration::from_millis(4);
+        while Instant::now() < until {
+            match queue.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok((key, img)) => {
+                    self.cache.entry(key).or_insert_with(|| Some(put(&img)));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    self.coming = None;
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// Take one of those pictures, once a frame.

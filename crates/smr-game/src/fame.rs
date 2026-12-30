@@ -69,6 +69,7 @@ pub fn shot(frame: u32) -> bool {
     let last = after("--frames").and_then(|n| n.parse().ok()).unwrap_or(5);
     if let Some(p) = after("--main-menu-shot").filter(|_| frame == last) {
         crate::screen_picture().export_png(p);
+        crate::headless::finish();
         return true;
     }
     false

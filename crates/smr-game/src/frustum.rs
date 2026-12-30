@@ -17,6 +17,14 @@ impl Frustum {
         self.0.iter().all(|p| p.dot(centre.extend(1.0)) >= -radius)
     }
 
+    /// An axis-aligned box needs just the corner farthest inside each plane.
+    fn sees_aligned(&self, min: Vec3, max: Vec3) -> bool {
+        self.0.iter().all(|p| {
+            let n = p.truncate();
+            n.dot(Vec3::select(n.cmpge(Vec3::ZERO), max, min)) + p.w >= 0.0
+        })
+    }
+
     /// The same of a box standing at `at`, which fits long and flat things better.
     pub fn sees_box(&self, [min, max]: [Vec3; 2], at: Mat4) -> bool {
         let (centre, half) = (at.transform_point3((min + max) * 0.5), (max - min) * 0.5);
@@ -93,7 +101,7 @@ impl Still {
     }
 
     pub fn seen(&self, f: &Frustum) -> bool {
-        self.any && f.sees_box([self.min, self.max], Mat4::IDENTITY)
+        self.any && f.sees_aligned(self.min, self.max)
     }
 
     pub fn draw(&self, pen: &mut Pen) {
@@ -104,6 +112,18 @@ impl Still {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aligned_culling_matches_transformed_boxes() {
+        let f = Frustum::new(Mat4::perspective_rh_gl(1.2, 1.5, 0.1, 500.0) * Mat4::from_rotation_y(0.37));
+        for x in -20..=20 {
+            for z in -24..=2 {
+                let min = vec3(x as f32, -2.0, z as f32);
+                let max = min + vec3(2.0, 4.0, 0.5);
+                assert_eq!(f.sees_aligned(min, max), f.sees_box([min, max], Mat4::IDENTITY));
+            }
+        }
+    }
 
     #[test]
     fn sees_what_is_in_front_only() {

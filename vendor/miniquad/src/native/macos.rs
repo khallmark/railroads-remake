@@ -30,6 +30,7 @@ pub struct MacosDisplay {
     display_link: ObjcId,
 
     fullscreen: bool,
+    hidden: bool,
     windowed: Option<(NSRect, u64, u64)>,
     occluded: bool,
     // [NSCursor hide]/unhide calls should be balanced
@@ -236,6 +237,9 @@ impl MacosDisplay {
     }
 
     unsafe fn update_dimensions(&mut self) -> Option<(i32, i32)> {
+        if self.hidden {
+            return None;
+        }
         let mut d = native_display().lock().unwrap();
         unsafe {
             if self.gl_context != nil {
@@ -271,6 +275,21 @@ impl MacosDisplay {
 
     fn process_request(&mut self, request: Request) {
         use Request::*;
+        if self.hidden {
+            match request {
+                ScheduleUpdate => self.update_requested = true,
+                SetWindowSize {
+                    new_width,
+                    new_height,
+                } => {
+                    let mut d = native_display().lock().unwrap();
+                    d.screen_width = new_width as i32;
+                    d.screen_height = new_height as i32;
+                }
+                _ => {}
+            }
+            return;
+        }
         match request {
             ScheduleUpdate => {
                 self.update_requested = true;
@@ -1333,12 +1352,16 @@ unsafe fn perform_redraw(
         let d = native_display().lock().unwrap();
         if d.quit_requested || d.quit_ordered {
             drop(d);
-            let () = msg_send![display.window, performClose: nil];
+            if display.hidden {
+                handle_quit(display);
+            } else {
+                let () = msg_send![display.window, performClose: nil];
+            }
         }
     }
     unsafe {
         // reduce CPU usage hen window is in background
-        if display.occluded && display.display_link.is_null() {
+        if display.occluded && !display.hidden && display.display_link.is_null() {
             let now = Instant::now();
             let framerate = 60.0;
             let period = (1.0 / framerate * 1000.) as u64;
@@ -1354,7 +1377,11 @@ unsafe fn perform_redraw(
         }
         match apple_gfx_api {
             AppleGfxApi::OpenGl => {
-                msg_send_!(display.gl_context, flushBuffer);
+                if display.hidden {
+                    gl::glFlush();
+                } else {
+                    msg_send_!(display.gl_context, flushBuffer);
+                }
             }
             AppleGfxApi::Metal => {}
         };
@@ -1368,7 +1395,9 @@ where
     let (tx, rx) = std::sync::mpsc::channel();
     let clipboard = Box::new(MacosClipboard);
     crate::set_display(NativeDisplayData {
-        high_dpi: conf.high_dpi,
+        high_dpi: if conf.hidden { false } else { conf.high_dpi },
+        hidden: conf.hidden,
+        sample_count: conf.sample_count.max(1),
         gfx_api: conf.platform.apple_gfx_api,
         blocking_event_loop: conf.platform.blocking_event_loop,
         ..NativeDisplayData::new(conf.window_width, conf.window_height, tx, clipboard)
@@ -1381,6 +1410,7 @@ where
         display_link: nil,
 
         fullscreen: false,
+        hidden: conf.hidden,
         windowed: None,
         occluded: false,
         cursor_shown: true,
@@ -1398,21 +1428,25 @@ where
 
     let app_delegate_class = define_app_delegate();
     let app_delegate_instance: ObjcId = msg_send![app_delegate_class, new];
-    (*app_delegate_instance).set_ivar("activated", false);
+    // Hidden runs never activate the application or steal focus.
+    (*app_delegate_instance).set_ivar("activated", conf.hidden);
 
     let ns_app: ObjcId = msg_send![class!(NSApplication), sharedApplication];
     let () = msg_send![ns_app, setDelegate: app_delegate_instance];
-    let () = msg_send![
-        ns_app,
-        setActivationPolicy: NSApplicationActivationPolicy::NSApplicationActivationPolicyRegular
-            as i64
-    ];
+    let policy = if conf.hidden {
+        NSApplicationActivationPolicy::NSApplicationActivationPolicyProhibited
+    } else {
+        NSApplicationActivationPolicy::NSApplicationActivationPolicyRegular
+    };
+    let () = msg_send![ns_app, setActivationPolicy: policy as i64];
 
-    if let Some(icon) = &conf.icon {
-        set_icon(ns_app, icon);
+    if !conf.hidden {
+        if let Some(icon) = &conf.icon {
+            set_icon(ns_app, icon);
+        }
+
+        initialize_menu_bar(ns_app);
     }
-
-    initialize_menu_bar(ns_app);
 
     let mut window_masks = NSWindowStyleMask::NSTitledWindowMask as u64
         | NSWindowStyleMask::NSClosableWindowMask as u64
@@ -1451,7 +1485,7 @@ where
     let () = msg_send![window, setTitle: title];
 
     let view = match conf.platform.apple_gfx_api {
-        AppleGfxApi::OpenGl => create_opengl_view(&mut display, conf.sample_count, conf.high_dpi),
+        AppleGfxApi::OpenGl => create_opengl_view(&mut display, conf.sample_count, conf.high_dpi && !conf.hidden),
         AppleGfxApi::Metal => create_metal_view(&mut display, conf.sample_count, conf.high_dpi),
     };
     {
@@ -1460,10 +1494,12 @@ where
     }
     (*view).set_ivar("display_ptr", &mut display as *mut _ as *mut c_void);
 
-    // Tell the view to accept file drops. Without this, dragging files onto the window will do nothing.
-    let dragged_types: ObjcId =
-        msg_send![class!(NSArray), arrayWithObject: NSPasteboardTypeFileURL];
-    let () = msg_send![view, registerForDraggedTypes: dragged_types];
+    if !conf.hidden {
+        // Tell the view to accept file drops. Without this, dragging files onto the window will do nothing.
+        let dragged_types: ObjcId =
+            msg_send![class!(NSArray), arrayWithObject: NSPasteboardTypeFileURL];
+        let () = msg_send![view, registerForDraggedTypes: dragged_types];
+    }
 
     display.window = window;
     display.view = view;
@@ -1481,28 +1517,29 @@ where
     }
 
     let () = msg_send![window, setContentView: view];
-    let () = msg_send![window, makeFirstResponder: view];
-
-    let _ = display.update_dimensions();
 
     assert!(!view.is_null());
 
-    let () = msg_send![window, center];
-    let () = msg_send![window, setAcceptsMouseMovedEvents: YES];
+    if !conf.hidden {
+        let () = msg_send![window, makeFirstResponder: view];
+        let _ = display.update_dimensions();
+        let () = msg_send![window, center];
+        let () = msg_send![window, setAcceptsMouseMovedEvents: YES];
 
-    if conf.fullscreen {
-        let () = msg_send![window, toggleFullScreen: nil];
+        if conf.fullscreen {
+            let () = msg_send![window, toggleFullScreen: nil];
+        }
+
+        msg_send_![window, orderFront: nil];
+        let () = msg_send![window, makeKeyAndOrderFront: nil];
     }
-
-    msg_send_![window, orderFront: nil];
-    let () = msg_send![window, makeKeyAndOrderFront: nil];
 
     let () = msg_send![ns_app, finishLaunching];
 
     let current_runloop = msg_send_![class!(NSRunLoop), currentRunLoop];
     // On macOS 14+ the view's link follows its screen and runs during live resize.
     // Keep just one source of draws, including while tracking the mouse.
-    if conf.platform.apple_gfx_api == AppleGfxApi::Metal && !conf.platform.blocking_event_loop {
+    if !conf.hidden && conf.platform.apple_gfx_api == AppleGfxApi::Metal && !conf.platform.blocking_event_loop {
         let supports_link: bool = msg_send![view, respondsToSelector:sel!(displayLinkWithTarget:selector:)];
         if supports_link {
             display.display_link = msg_send![view, displayLinkWithTarget:view selector:sel!(displayTick:)];
@@ -1512,7 +1549,7 @@ where
     if linked {
         match_display_rate(window, display.display_link);
         let () = msg_send![display.display_link, addToRunLoop:current_runloop forMode:NSRunLoopCommonModes];
-    } else {
+    } else if !conf.hidden {
         // Legacy tracking mode workaround: https://github.com/kovidgoyal/kitty/issues/6341
         let selector = match conf.platform.apple_gfx_api {
             AppleGfxApi::OpenGl => sel!(setNeedsDisplayHack),
@@ -1526,7 +1563,7 @@ where
     // Basically reimplementing msg_send![ns_app, run] here
     let distant_future: ObjcId = msg_send![class!(NSDate), distantFuture];
     let distant_past: ObjcId = msg_send![class!(NSDate), distantPast];
-    let frame_pacer = if linked || conf.platform.blocking_event_loop {
+    let frame_pacer = if linked || conf.hidden || conf.platform.blocking_event_loop {
         None
     } else {
         FramePacer::new()

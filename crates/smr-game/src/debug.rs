@@ -77,6 +77,10 @@ fn tell_of_crash(file: &Path) {
         "railroads-re has stopped because of an error.\n\nDetails: {}{original}\n\nIf it happens at every start, let Steam or GOG Galaxy verify the files of the original, or install it again from the disc.\n\nPlease report it and attach the file with the details:\ngithub.com/gluchy1/railroads-remake/issues",
         file.display()
     );
+    if crate::headless::on() {
+        eprintln!("{text}");
+        return;
+    }
     // on a thread of its own: the window of the game must not be drawn again meanwhile
     let _ = std::thread::spawn(move || message(&text)).join();
 }

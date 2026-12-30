@@ -14,6 +14,8 @@ pub(crate) struct NativeDisplayData {
     pub screen_position: (u32, u32),
     pub dpi_scale: f32,
     pub high_dpi: bool,
+    pub hidden: bool,
+    pub sample_count: i32,
     pub quit_requested: bool,
     pub quit_ordered: bool,
     #[cfg(target_os = "android")]
@@ -50,6 +52,8 @@ impl NativeDisplayData {
             screen_position: (0, 0),
             dpi_scale: 1.,
             high_dpi: false,
+            hidden: false,
+            sample_count: 1,
             quit_requested: false,
             quit_ordered: false,
             native_requests,

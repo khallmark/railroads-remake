@@ -8,6 +8,7 @@
 //! N-th train, `&N` an industry of the N-th kind. `line` and `train ENGINE:GOOD,GOOD` build a line and
 //! buy a train with full wagons, `event` and `mission` bring the news of one (see `answer` in main.rs).
 
+use crate::pace::get_time;
 use crate::{HAND, KEYS};
 use macroquad::prelude::*;
 use std::cell::RefCell;
@@ -141,7 +142,17 @@ impl Script {
         if get_time() < self.until {
             return;
         }
-        let Some(line) = self.lines.pop_front() else { return };
+        let Some(line) = self.lines.pop_front() else {
+            if crate::headless::on()
+                && self.shot.is_none()
+                && crate::headless::cli().shots.is_none()
+                && crate::headless::cli().frames.is_none()
+            {
+                eprintln!("script ended without quit");
+                crate::headless::exit(1);
+            }
+            return;
+        };
         let (what, rest) = line.split_once(' ').unwrap_or((&line, ""));
         let mut then = |lines: &[String]| lines.iter().rev().for_each(|l| self.lines.push_front(l.clone()));
         if !matches!(what, "." | "down" | "up" | "frames") {
@@ -179,7 +190,7 @@ impl Script {
                 self.frames = 2;
             }
             "shot" => self.shot = Some(rest.into()),
-            "quit" => std::process::exit(0),
+            "quit" => crate::headless::exit(0),
             _ => panic!("script: {line}"),
         }
     }

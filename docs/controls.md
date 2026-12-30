@@ -3,6 +3,28 @@
 To see this list in the game, press `Ctrl`+`/` (`Cmd`+`/` on a Mac), or press `Esc` and choose *Keys*.
 Keys marked *(new)* are not in the original game.
 
+## Choose a keyboard layout
+
+Under **Options → Keyboard**, choose **Original (Default)** or **Left-Handed**. Both support the compass,
+arrow keys, mouse controls and custom shortcuts. The table below shows the keys that change.
+
+| Action | Original | Left-Handed |
+| --- | --- | --- |
+| Move | Arrow keys | Arrow keys or W/A/S/D |
+| Turn the camera | Ctrl + left/right | Ctrl + left/right or Q/E |
+| Tilt the camera | Unbound | R/F |
+| Zoom out/in | Shift + Z/X | Shift + Z/X or Z/X |
+| Follow train, lay double track, event log, buy train | A, D, Q, R | Alt + A, D, Q, R |
+| Turn station forward/back | E / Shift + E | Alt + E / Alt + Shift + E |
+| Next/previous track end | X/Z | Alt + X/Z |
+
+On a Mac use Option for Alt and for camera rotation with the arrow keys.
+Click either layout once to apply all its shortcuts, even if it is already selected. This replaces custom bindings.
+Choose **OK** to save or **Cancel** to restore your previous settings.
+Existing editor files keep their saved layout. Older game files open with Original and retain custom assignments.
+
+The following tables use the **Left-Handed** layout.
+
 ## Building and looking around
 
 | Key | Action |
@@ -16,7 +38,7 @@ Keys marked *(new)* are not in the original game.
 | Mouse wheel, `Shift`+`X` / `Shift`+`Z` | Zoom |
 | Right or middle button drag, `Ctrl` + left / right | Turn the view |
 | `Scroll Lock` | Centre the view |
-| `Ctrl`+`F` while paused | Free camera |
+| `Ctrl`+`F` | Toggle Free Camera without changing the pause or speed |
 | `T`, `Alt`+`D` | Lay track, lay double track |
 | `B`, `Alt`+`R` | Build a station, buy a train |
 | `1` `2` `3` `4` | Station, track, train, signal *(new)* |
@@ -32,6 +54,9 @@ Centring on your first station restores automatic tilt. While following a train,
 
 Click a station, city or industry to see supply, demand, production, upgrades and auctions. Click track to see who owns
 it, how long and steep it is and its top speed. You can also sell your own track there.
+
+In Free Camera, use the arrows to fly (`Shift` or `Ctrl` to go faster) and left-drag over the map to turn.
+Map clicks do not select or build, but the panels still work. Choosing a building tool or jumping to a place returns to the map view.
 
 ## Trains
 
@@ -83,7 +108,7 @@ Open **Options → Keyboard** from the menu or press `Ctrl`+`O` (`Cmd`+`,` on a 
 1. Choose **All**, **Camera**, **Building**, **Trains** or **Game**. Scroll to the action you want.
 2. Click its row, then press a key with any combination of Shift, Ctrl and Alt (Cmd and Option on a Mac).
    Press Esc to stop listening. If another action uses that shortcut, the game asks before moving it.
-3. **Clear** removes one binding. **Default** restores one action. **Reset Keys** restores all keyboard defaults
+3. **Clear** removes one binding. **Default** restores one action. **Reset Keys** restores the selected layout
    without changing the other options.
 4. Choose **OK** to save or **Cancel** to discard the edits.
 

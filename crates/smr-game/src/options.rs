@@ -23,6 +23,7 @@ pub struct Options {
     /// Name in the Hall of Fame; at first the computer's, as in the original.
     pub player_name: String,
     pub auto_save: bool,
+    pub check_updates: bool,
     pub all_floats: bool,
     pub metric: bool,
     pub mouse_scroll: f32,
@@ -80,6 +81,7 @@ pub struct Options {
     pub last_land: bool,
     pub last_cities: bool,
     pub last_size: u8,
+    pub last_original_sites: bool,
     /// The rules of the game begun last (ours).
     pub last_rules: smr_game::rules::Rules,
     /// What the list of engines shows (ours).
@@ -97,6 +99,7 @@ impl Default for Options {
             defaults: 1,
             player_name: "Player".into(),
             auto_save: true,
+            check_updates: true,
             all_floats: false,
             metric: false,
             mouse_scroll: 1.0 / 3.0,
@@ -143,6 +146,7 @@ impl Default for Options {
             last_land: false,
             last_cities: false,
             last_size: 0,
+            last_original_sites: false,
             last_rules: Default::default(),
             engines: Default::default(),
             mods_turned: Vec::new(),
@@ -270,7 +274,7 @@ const QUALITY: [&str; 3] = ["Low", "Medium", "High"];
 /// Sizes for the window: those of common screens that are no larger than this one, from the
 /// original's least on, and what it has now.
 fn sizes(o: &Options) -> Vec<(u32, u32)> {
-    let screen = screen::size();
+    let screen = screen::for_list();
     // the game takes the whole screen as it is
     if o.full_screen {
         return vec![screen::pixels()];
@@ -289,7 +293,7 @@ fn samples() -> Vec<i32> {
 }
 
 thread_local! {
-    static UI: std::cell::Cell<State> = const { std::cell::Cell::new(State { tab: 0, typing: None, sel: Sel::new(0, 0), action: 0, hot: false, group: 0, at: None, list: DropList::SHUT, top: 0, away: false, round: 0, ask: Ask::Nothing }) };
+    static UI: std::cell::Cell<State> = const { std::cell::Cell::new(State { tab: 0, typing: None, sel: Sel::new(0, 0), action: 0, hot: false, group: 0, key_top: 0, at: None, list: DropList::SHUT, top: 0, away: false, round: 0, ask: Ask::Nothing }) };
 }
 
 /// The open screen: its section, the text row typed in and what is selected of it, the action chosen, whether its new key is
@@ -302,10 +306,11 @@ struct State {
     action: usize,
     hot: bool,
     group: usize,
-    /// First visible row on the keyboard or mods tab.
-    top: usize,
+    key_top: usize,
     at: Option<usize>,
     list: DropList,
+    /// Mods scrolled away.
+    top: usize,
     /// Another window is in front of the game's.
     away: bool,
     /// How often mods had been unpacked when the list was made.
@@ -389,6 +394,7 @@ const SECTIONS: [Section; 9] = [
                 "If selected, you will see information about other player's shipments and expenses on your screen.",
                 |o| &mut o.all_floats,
             ),
+            Row::Check("Check for Updates", "Asks GitHub once a day. Nothing is downloaded.", |o| &mut o.check_updates),
         ],
     ),
     (
@@ -612,7 +618,7 @@ pub const OPEN_FOLDER: &str = "Open Mods Folder";
 /// Opens the folder for the player's own mods and maps in the system's window for files; false when
 /// that fails.
 pub fn open_folder() -> bool {
-    if crate::monkey::on() {
+    if crate::monkey::on() || crate::headless::on() {
         return true;
     }
     let opened = smr_game::files::own_folder(&smr_game::health::documents()).and_then(|dir| {
@@ -770,7 +776,7 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
 }
 
 const GROUPS_KEYS: [&str; 5] = ["All", "Camera", "Building", "Trains", "Game"];
-const KEY_ROWS: usize = 12;
+const KEY_ROWS: usize = 11;
 const ROW_HEIGHT: f32 = 27.0;
 
 fn actions(group: usize) -> Vec<usize> {
@@ -804,15 +810,20 @@ fn actions(group: usize) -> Vec<usize> {
         .collect()
 }
 
+fn layout_rect(left: bool) -> Rect {
+    let p = page();
+    Rect::new(p.x + 95.0 + if left { 140.0 } else { 0.0 }, p.y + 12.0, 132.0, 20.0)
+}
+
 fn group_rect(i: usize) -> Rect {
     let p = page();
     let w = (p.w - 32.0) / GROUPS_KEYS.len() as f32;
-    Rect::new(p.x + 20.0 + w * i as f32, p.y + 17.0, w - 8.0, 20.0)
+    Rect::new(p.x + 20.0 + w * i as f32, p.y + 43.0, w - 8.0, 20.0)
 }
 
 fn key_row(row: usize) -> Rect {
     let p = page();
-    Rect::new(p.x + 17.0, p.y + 68.0 + ROW_HEIGHT * row as f32, p.w - 54.0, ROW_HEIGHT)
+    Rect::new(p.x + 17.0, p.y + 94.0 + ROW_HEIGHT * row as f32, p.w - 54.0, ROW_HEIGHT)
 }
 
 fn edit_buttons(r: Rect) -> [Rect; 2] {
@@ -829,6 +840,12 @@ fn change_key(state: &mut State, new: Chord) {
 }
 
 fn edit_keys(state: &mut State, mouse: Vec2, click: bool, escape: bool) -> bool {
+    // A preset click also ends capture, even when reapplying the active layout.
+    if click && let Some(left) = [false, true].into_iter().find(|&left| layout_rect(left).contains(mouse)) {
+        state.hot = false;
+        keys::choose_layout(left);
+        return true;
+    }
     if state.hot {
         if escape || click {
             state.hot = false;
@@ -848,10 +865,10 @@ fn edit_keys(state: &mut State, mouse: Vec2, click: bool, escape: bool) -> bool 
     }
     if let Some(group) = (0..GROUPS_KEYS.len()).find(|&i| group_rect(i).contains(mouse)) {
         state.group = group;
-        state.top = 0;
+        state.key_top = 0;
         return true;
     }
-    for (row, action) in actions(state.group).into_iter().skip(state.top).take(KEY_ROWS).enumerate() {
+    for (row, action) in actions(state.group).into_iter().skip(state.key_top).take(KEY_ROWS).enumerate() {
         let r = key_row(row);
         if !r.contains(mouse) {
             continue;
@@ -959,7 +976,7 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
                 Ask::ResetKeys if agreed => keys::reset(),
                 Ask::Reset if agreed => {
                     opts.restore(Options::default());
-                    keys::reset();
+                    keys::choose_layout(false);
                     ui.ask = Ask::WasReset;
                 }
                 _ => {}
@@ -1084,7 +1101,7 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
 /// `--options-tab N`: the section a picture shows, and `--options-list N` the list let down.
 pub fn show_tab(o: &Options, tab: usize, open: Option<usize>) {
     let open = open.filter(|_| tab < KEYBOARD);
-    UI.set(State { tab: tab.min(MODS), top: 0, at: open, ..UI.get() });
+    UI.set(State { tab: tab.min(SECTIONS.len() - 1), top: 0, key_top: 0, at: open, ..UI.get() });
     let mut ui = UI.get();
     if let Some((r, all, now)) = open.and_then(|i| boxes(o).get(i).copied().flatten()) {
         ui.list.let_down(r, all, now, Vec2::NEG_ONE);
@@ -1120,6 +1137,12 @@ fn draw_list(tex: &mut ui::UiTex, i: usize, r: Rect, labels: &[&str], mouse: Vec
 
 fn draw_keyboard(tex: &mut ui::UiTex, mouse: Vec2) {
     let mut state = UI.get();
+    let left = keys::left_hand();
+    label("Layout", vec2(page().x + 23.0, page().y + 16.0));
+    ui::toggle(layout_rect(false), "Original (Default)", !left, mouse);
+    ui::toggle(layout_rect(true), "Left-Handed", left, mouse);
+    let hint = if left { "WASD move, Q/E turn, R/F tilt, Z/X zoom" } else { "Arrow keys move, Shift+X/Z zoom" };
+    label(hint, vec2(page().x + 380.0, page().y + 16.0));
     for (i, name) in GROUPS_KEYS.iter().enumerate() {
         ui::toggle(group_rect(i), name, state.group == i, mouse);
     }
@@ -1131,8 +1154,8 @@ fn draw_keyboard(tex: &mut ui::UiTex, mouse: Vec2) {
     label("Action", vec2(area.x + 6.0, area.y - 20.0));
     label("Shortcut", vec2(x, area.y - 20.0));
     let mouse = if state.hot || state.ask != Ask::Nothing { Vec2::NEG_ONE } else { mouse };
-    state.top = ui::scroll(tex, bar, area, rows.len(), KEY_ROWS, state.top, mouse);
-    for (row, &index) in rows.iter().skip(state.top).take(KEY_ROWS).enumerate() {
+    state.key_top = ui::scroll(tex, bar, area, rows.len(), KEY_ROWS, state.key_top, mouse);
+    for (row, &index) in rows.iter().skip(state.key_top).take(KEY_ROWS).enumerate() {
         let (_, name, id, ctrl, _) = keys::COMMANDS[index];
         let r = key_row(row);
         hold::control(r);
@@ -1166,11 +1189,11 @@ fn draw_keyboard(tex: &mut ui::UiTex, mouse: Vec2) {
     let help = if state.hot {
         "Press a key combination. Esc cancels."
     } else {
-        "Click an action to rebind it. OK saves changes. Cancel discards them."
+        "A layout replaces all shortcuts. Click an action to edit it. OK saves. Cancel undoes."
     };
     label(help, vec2(area.x + 6.0, area.bottom() + 13.0));
     label(
-        &format!("{}–{} of {}", state.top + 1, (state.top + KEY_ROWS).min(rows.len()), rows.len()),
+        &format!("{}–{} of {}", state.key_top + 1, (state.key_top + KEY_ROWS).min(rows.len()), rows.len()),
         vec2(area.right() - 94.0, area.bottom() + 13.0),
     );
     UI.set(state);
@@ -1287,10 +1310,10 @@ mod tests {
     fn keyboard_and_mods_do_not_share_scroll_positions_or_dropdowns() {
         let opts = Options::default();
         for tab in [KEYBOARD, MODS, KEYBOARD] {
-            UI.set(State { top: 5, ..UI.get() });
+            UI.set(State { top: 5, key_top: 5, ..UI.get() });
             show_tab(&opts, tab, Some(0));
             let ui = UI.get();
-            assert_eq!((ui.tab, ui.top, ui.at), (tab, 0, None));
+            assert_eq!((ui.tab, ui.top, ui.key_top, ui.at), (tab, 0, 0, None));
         }
         show_tab(&opts, 0, None);
     }
@@ -1323,11 +1346,28 @@ mod tests {
     }
 
     #[test]
+    fn update_checks_can_be_turned_off() {
+        let mut opts = Options::read(b"{}").unwrap();
+        assert!(opts.check_updates);
+        opts.check_updates = false;
+        assert!(!Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().check_updates);
+    }
+
+    #[test]
     fn our_old_defaults_become_those_of_the_original() {
         let read = |text: &str| Options::read(text.as_bytes()).unwrap();
         let o = read(r#"{"sfx":0.8,"music":0.3,"key_scroll":0.5}"#);
         assert_eq!((o.sfx, o.music, o.key_scroll, o.defaults), (1.0, 0.3, 1.0 / 7.0, 1));
         // chosen since
         assert_eq!(read(r#"{"key_scroll":0.5,"defaults":1}"#).key_scroll, 0.5);
+    }
+
+    #[test]
+    fn old_options_keep_the_level_with_or_without_rules() {
+        let plain = Options::read(br#"{"last_difficulty":0}"#).unwrap();
+        assert_eq!((plain.last_difficulty, plain.last_rules), (0, Default::default()));
+        let old = Options::read(br#"{"last_difficulty":7,"last_rules":{"any_year":true},"last_routing":0}"#).unwrap();
+        let again = Options::read(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!((again.last_difficulty, again.last_rules.any_year, again.last_routing), (7, true, 0));
     }
 }

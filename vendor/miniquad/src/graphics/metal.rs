@@ -235,7 +235,16 @@ impl Textures {
         }
     }
 }
+#[cfg(target_os = "ios")]
+#[derive(Default)]
+struct FrameCounters {
+    passes: u64,
+    upload_bytes: u64,
+}
+
 pub struct MetalContext {
+    #[cfg(target_os = "ios")]
+    counters: Option<FrameCounters>,
     buffers: Vec<Buffer>,
     shaders: Vec<ShaderInternal>,
     pipelines: Vec<PipelineInternal>,
@@ -244,6 +253,9 @@ pub struct MetalContext {
     command_queue: ObjcId,
     command_buffer: Option<ObjcId>,
     render_encoder: Option<ObjcId>,
+    // A logical pass may finish before the tile contents need to be stored.
+    target: Option<RenderPass>,
+    pending_encoder: Option<ObjcId>,
     view: ObjcId,
     device: ObjcId,
     current_frame_index: usize,
@@ -263,7 +275,49 @@ impl Default for MetalContext {
     }
 }
 
+fn continues_pass(old: Option<RenderPass>, new: Option<RenderPass>, action: &PassAction) -> bool {
+    old == new && matches!(action, PassAction::Nothing)
+}
+
+#[cfg(test)]
+mod pass_tests {
+    use super::*;
+
+    #[test]
+    fn only_adjacent_loads_of_the_same_target_can_share_tiles() {
+        let atlas = Some(RenderPass(0));
+        assert!(continues_pass(None, None, &PassAction::Nothing));
+        assert!(continues_pass(atlas, atlas, &PassAction::Nothing));
+        assert!(!continues_pass(atlas, None, &PassAction::Nothing));
+        assert!(!continues_pass(None, atlas, &PassAction::Nothing));
+        assert!(!continues_pass(atlas, Some(RenderPass(1)), &PassAction::Nothing));
+        assert!(!continues_pass(None, None, &PassAction::default()));
+    }
+}
+
 impl MetalContext {
+    fn finish_pending(&mut self) {
+        if let Some(encoder) = self.pending_encoder.take() {
+            unsafe { msg_send_![encoder, endEncoding] };
+        }
+    }
+
+    // Let presentation and work on the next frame overlap. The only shared
+    // storage we must protect is the uniform arena we are about to overwrite.
+    fn recycle_uniforms(&mut self) {
+        let previous = std::mem::replace(&mut self.submitted[self.current_frame_index], nil);
+        if !previous.is_null() {
+            unsafe {
+                const COMPLETED: u64 = 4; // MTLCommandBufferStatusCompleted
+                let status: u64 = msg_send![previous, status];
+                if status < COMPLETED {
+                    msg_send_![previous, waitUntilCompleted];
+                }
+                msg_send_![previous, release];
+            }
+        }
+    }
+
     pub fn new() -> MetalContext {
         unsafe {
             let view = crate::window::apple_view();
@@ -334,7 +388,13 @@ impl MetalContext {
             MetalContext {
                 command_queue,
                 command_buffer: None,
+                #[cfg(target_os = "ios")]
+                counters: (std::env::var("SMR_FRAME_TRACE").as_deref() == Ok("1")
+                    && msg_send![view, respondsToSelector:sel!(traceCommands:passes:uploads:)])
+                    .then(FrameCounters::default),
                 render_encoder: None,
+                target: None,
+                pending_encoder: None,
                 view,
                 device,
                 buffers: vec![],
@@ -473,6 +533,7 @@ impl RenderingBackend for MetalContext {
         unimplemented!()
     }
     fn texture_generate_mipmaps(&mut self, texture: TextureId) {
+        self.finish_pending();
         unsafe {
             if self.command_buffer.is_none() {
                 self.command_buffer = Some(msg_send![self.command_queue, commandBuffer]);
@@ -552,6 +613,7 @@ impl RenderingBackend for MetalContext {
     }
 
     fn delete_render_pass(&mut self, render_pass: RenderPass) {
+        self.finish_pending();
         let render_pass = &self.passes[render_pass.0];
         unsafe {
             msg_send_![render_pass.render_pass_desc, release];
@@ -745,6 +807,10 @@ impl RenderingBackend for MetalContext {
     }
 
     fn texture_update_part(&mut self, texture: TextureId, x_offset: i32, y_offset: i32, width: i32, height: i32, bytes: &[u8]) {
+        #[cfg(target_os = "ios")]
+        if let Some(stats) = &mut self.counters {
+            stats.upload_bytes += bytes.len() as u64;
+        }
         let raw_texture = self.textures.get(texture).texture;
         let region = MTLRegion {
             origin: MTLOrigin { x: x_offset as u64, y: y_offset as u64, z: 0 },
@@ -997,6 +1063,9 @@ impl RenderingBackend for MetalContext {
             return;
         }
 
+        if self.current_ub_offset == 0 {
+            self.recycle_uniforms();
+        }
         let buffer = self.uniform_buffers[self.current_frame_index];
         unsafe {
             let dest: *mut std::ffi::c_void = msg_send![buffer, contents];
@@ -1022,6 +1091,17 @@ impl RenderingBackend for MetalContext {
     }
 
     fn begin_pass(&mut self, pass: Option<RenderPass>, action: PassAction) {
+        assert!(self.render_encoder.is_none(), "nested Metal render passes");
+        if self.pending_encoder.is_some() && continues_pass(self.target, pass, &action) {
+            self.render_encoder = self.pending_encoder.take();
+            // A shadow tile or clipped UI batch may have changed either rect.
+            let (w, h) = self.target_size;
+            self.apply_viewport(0, 0, w, h);
+            self.apply_scissor_rect(0, 0, w, h);
+            return;
+        }
+        self.finish_pending();
+        self.target = pass;
         unsafe {
             if self.command_buffer.is_none() {
                 self.command_buffer = Some(msg_send![self.command_queue, commandBuffer]);
@@ -1079,25 +1159,14 @@ impl RenderingBackend for MetalContext {
                 }
             }
 
+            #[cfg(target_os = "ios")]
+            if let Some(stats) = &mut self.counters {
+                stats.passes += 1;
+            }
             let render_encoder = msg_send_![
                 self.command_buffer.unwrap(),
                 renderCommandEncoderWithDescriptor: descriptor
             ];
-
-            // render_encoder.set_viewport(MTLViewport {
-            //     originX: 0.0,
-            //     originY: 0.0,
-            //     width: w,
-            //     height: h,
-            //     znear: 0.0,
-            //     zfar: 1.0,
-            // });
-            // render_encoder.set_scissor_rect(MTLScissorRect {
-            //     x: 0,
-            //     y: 0,
-            //     width: w as u64,
-            //     height: h as u64,
-            // });
 
             self.render_encoder = Some(render_encoder);
         }
@@ -1106,10 +1175,8 @@ impl RenderingBackend for MetalContext {
     fn end_render_pass(&mut self) {
         assert!(self.render_encoder.is_some(), "end_render_pass unpaired with begin_render_pass!");
 
-        let render_encoder = self.render_encoder.unwrap();
-        unsafe { msg_send_!(render_encoder, endEncoding) };
-
-        self.render_encoder = None;
+        self.pending_encoder = self.render_encoder.take();
+        self.current_pipeline = None;
         self.index_buffer = None;
     }
 
@@ -1151,6 +1218,7 @@ impl RenderingBackend for MetalContext {
     }
     // Screenshots and paused-game backgrounds are the only synchronous reads.
     fn capture_rgba(&mut self) -> (u32, u32, Vec<u8>) {
+        self.finish_pending();
         assert!(self.render_encoder.is_none());
         unsafe {
             let drawable: ObjcId = msg_send![self.view, currentDrawable];
@@ -1185,21 +1253,23 @@ impl RenderingBackend for MetalContext {
         }
     }
     fn commit_frame(&mut self) {
+        self.finish_pending();
         let Some(cb) = self.command_buffer.take() else { return };
         unsafe {
             let drawable: ObjcId = msg_send!(self.view, currentDrawable);
             if !drawable.is_null() {
                 msg_send_![cb,presentDrawable:drawable];
             }
-            self.submitted[self.current_frame_index] = msg_send_![cb, retain];
-            msg_send_![cb, commit];
-            self.current_frame_index = (self.current_frame_index + 1) % NUM_INFLIGHT_FRAMES;
-            // Wait only when recycling storage still in flight.
-            let previous = std::mem::replace(&mut self.submitted[self.current_frame_index], nil);
-            if !previous.is_null() {
-                msg_send_![previous, waitUntilCompleted];
-                msg_send_![previous, release];
+            #[cfg(target_os = "ios")]
+            if let Some(stats) = &mut self.counters {
+                let () = msg_send![self.view, traceCommands:cb passes:stats.passes uploads:stats.upload_bytes];
+                *stats = FrameCounters::default();
             }
+            if self.current_ub_offset != 0 {
+                self.submitted[self.current_frame_index] = msg_send_![cb, retain];
+                self.current_frame_index = (self.current_frame_index + 1) % NUM_INFLIGHT_FRAMES;
+            }
+            msg_send_![cb, commit];
         }
         self.current_ub_offset = 0;
         self.current_pipeline = None;

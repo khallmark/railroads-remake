@@ -8,9 +8,24 @@ use std::f32::consts::PI;
 /// Where players tell what they found.
 pub const ISSUES: &str = "github.com/gluchy1/railroads-remake/issues";
 
+static USER_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Use `dir` for saves, options, reports and caches instead of the player's own folders.
+pub fn set_user_dir(dir: std::path::PathBuf) {
+    let _ = USER_DIR.set(dir);
+}
+
+/// The custom folder set for this run, if any.
+pub fn user_dir() -> Option<&'static std::path::Path> {
+    USER_DIR.get().map(std::path::PathBuf::as_path)
+}
+
 /// Folder of saves and options: Documents/railroads-re-experimental in the user's home (USERPROFILE on
 /// Windows, HOME on macOS), or ./saves when there is none.
 pub fn documents() -> std::path::PathBuf {
+    if let Some(dir) = user_dir() {
+        return dir.to_path_buf();
+    }
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(|h| std::path::PathBuf::from(h).join("Documents").join("railroads-re-experimental"))

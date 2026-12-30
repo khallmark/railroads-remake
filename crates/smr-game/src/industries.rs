@@ -10,6 +10,7 @@ use anyhow::Result;
 use std::path::Path;
 use std::sync::LazyLock;
 
+#[cfg_attr(test, derive(Default))]
 #[derive(Clone, Debug)]
 pub struct IndustryType {
     pub name: String,
@@ -481,7 +482,7 @@ fn first_site(rng: &mut Lcg, ty: &IndustryType, level: u32) -> Vec<SiteEntry> {
 /// the original (in 1.1). What stands in their yards is laid out
 /// once the ground is final.
 pub fn place(world: &World, types: &[IndustryType], rng: &mut Lcg) -> Vec<Industry> {
-    let crate::landscape::Layout { exact, apart, last_try, .. } = world.layout;
+    let crate::landscape::Layout { exact, apart, last_try, on_map, .. } = world.layout;
     if types.iter().any(|t| !t.locations.is_empty()) {
         let mut out = place_fixed(world, types, rng);
         for i in out.iter_mut().filter(|i| i.city.is_none()) {
@@ -536,7 +537,8 @@ pub fn place(world: &World, types: &[IndustryType], rng: &mut Lcg) -> Vec<Indust
         (750.0 / 64.0) >= shore[world.index(g[0], g[1])] as f32
     };
     let w = (0.9f32 * 0.7 * (world.grid - 1) as f32 * 64.0) as u32;
-    let half = (world.grid - 1) as f32 * crate::world::SPACING / 2.0;
+    // no place beyond the edge of the map in play
+    let half = if on_map { world.map_half() } else { (world.grid - 1) as f32 * crate::world::SPACING / 2.0 };
     // within `reach` of a city, counted from about its edge
     let beside = |c: &crate::world::City, p: [f32; 2], reach: f32| {
         let up = world.height_at(c.pos) - world.height_at(p);
@@ -975,6 +977,30 @@ mod tests {
             }
         }
         assert!(found > 0);
+    }
+
+    /// The camera goes everywhere an industry may stand; a save from before keeps its map.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn rural_industries_stand_on_the_map_in_play() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let beyond = |layout| {
+            let w = World::load_layout(&install, "Multiplayer_06", layout).unwrap();
+            w.industries.iter().filter(|i| i.pos.iter().any(|x| x.abs() >= w.map_half())).count()
+        };
+        let (mut now, mut before) = (0, 0);
+        for seed in 1830..1836 {
+            let layout = crate::landscape::Layout { seed, ..Default::default() };
+            now += beyond(layout);
+            let mut saved = serde_json::to_value(layout).unwrap();
+            saved.as_object_mut().unwrap().remove("on_map");
+            before += beyond(serde_json::from_value(saved).unwrap());
+        }
+        assert_eq!(now, 0);
+        assert!(before > 0);
     }
 
     #[test]

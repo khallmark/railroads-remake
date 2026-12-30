@@ -10,7 +10,7 @@ Build from this branch with Rust 1.95 or later. The multiplayer feature is off b
 cargo run --locked --release -p smr-game --features multiplayer -- --multiplayer
 ```
 
-Omit the final `-- --multiplayer` to enter through the desktop menu. For test packages, set `SMR_MULTIPLAYER=1` when running the macOS or Windows packaging script. See [iPad setup](ipad.md) for Xcode.
+Omit the final `-- --multiplayer` to enter through the desktop menu. For test packages, set `SMR_MULTIPLAYER=1` when running the macOS, Windows or Linux packaging script. See [iPad setup](ipad.md) for Xcode.
 
 1. Choose the same map and network mode on every device. Start with **Local network** on the same private IPv4 network. Allow local network access if prompted. After a denial, enable access in system privacy settings and reopen the lobby. Guest Wi-Fi may isolate clients.
 2. On the host, choose the human and AI counts, then **Host game**. Select **Invite 2** to copy the invitation for that railroad. Share it privately with that person. Repeat for each additional human.
@@ -43,6 +43,8 @@ The host writes a checkpoint every 60 seconds during play. Use **Save** before l
 ## Run the checks
 
 ```sh
+# Capture the lobby without starting a listener. Requires game data.
+cargo run --locked --release -p smr-game --features multiplayer -- --multiplayer --headless --size 1440x900 --shots 2 target/lobby
 cargo test --locked -p smr-protocol -p smr-net
 cargo test --locked --workspace --all-features
 # Requires local US East game data. Includes two deliveries, concurrent takeovers and a scale exercise.

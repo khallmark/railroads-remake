@@ -99,6 +99,7 @@ pub async fn lobby(install: &Path) {
     let mut index = maps.iter().position(|(k, _)| k == "US_East").unwrap_or_default();
     let (mut humans, mut ai, mut internet) = (2, 0, false);
     let mut error = String::new();
+    let mut frame = 0u32;
     loop {
         let c = Canvas::begin();
         let (x, y) = (c.w / 2. - 408., c.h / 2. - 298.);
@@ -168,6 +169,19 @@ pub async fn lobby(install: &Path) {
             unsafe {
                 ipad_status(c"Multiplayer, Host game, Paste invite and join".as_ptr());
             }
+        }
+        if crate::headless::on() {
+            frame += 1;
+            let cli = crate::headless::cli();
+            if let Some(path) = cli.shot_path(frame) {
+                crate::screen_picture().export_png(&path.to_string_lossy());
+            }
+            if frame >= cli.stop_frame(&[], false).unwrap_or(1) {
+                crate::headless::finish();
+                break;
+            }
+            next().await;
+            continue;
         }
         next().await;
         if let Some(mode) = launch {

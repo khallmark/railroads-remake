@@ -19,6 +19,7 @@ void ipad_read_invite(char *buffer, size_t size) {
     if (![text getCString:buffer maxLength:size encoding:NSUTF8StringEncoding]) buffer[0] = 0;
 }
 
+extern uint64_t ipad_take_asset_reads(void);
 extern bool ipad_valid(const char *);
 extern void ipad_frame(void *, int, int, float);
 extern void ipad_touch(uint64_t, int, float, float);
@@ -30,6 +31,8 @@ extern void ipad_touch(uint64_t, int, float, float);
 @property(nonatomic, weak) CADisplayLink *clock;
 @property(nonatomic) NSUInteger warmup;
 @property(nonatomic) BOOL measuringPeak;
+@property(nonatomic, strong) NSMutableArray<NSMutableDictionary *> *trace;
+@property(nonatomic, strong) NSMutableDictionary *currentSample;
 @end
 @implementation RailView
 - (void)matchScreen {
@@ -63,10 +66,56 @@ extern void ipad_touch(uint64_t, int, float, float);
         [self matchScreen];
     }
 }
+#if !TARGET_OS_SIMULATOR
+// Only touch sample dictionaries on the main thread. GPU completion and
+// display presentation can arrive in either order, several frames later.
+- (void)finishTraceIfReady {
+    if (self.trace.count != 720) return;
+    for (NSDictionary *row in self.trace) {
+        if (!row[@"gpuEnd"] || !row[@"presented"]) return;
+    }
+    NSArray *rows = self.trace;
+    self.trace = nil;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSURL *dir = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+        NSData *json = [NSJSONSerialization dataWithJSONObject:rows options:0 error:nil];
+        [json writeToURL:[dir URLByAppendingPathComponent:@"frames.json"] atomically:YES];
+    });
+}
+- (void)traceCommands:(id<MTLCommandBuffer>)commands passes:(uint64_t)passes uploads:(uint64_t)bytes {
+    NSMutableDictionary *row = self.currentSample;
+    if (!row) return;
+    row[@"passes"] = @(passes);
+    row[@"uploadBytes"] = @(bytes);
+    row[@"submit"] = @(CACurrentMediaTime());
+    [commands addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
+        double start = buffer.GPUStartTime, end = buffer.GPUEndTime;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            row[@"gpuStart"] = @(start);
+            row[@"gpuEnd"] = @(end);
+            [self finishTraceIfReady];
+        });
+    }];
+}
+#endif
 - (void)drawRect:(CGRect)rect {
+    double start = self.trace ? CACurrentMediaTime() : 0;
     id<CAMetalDrawable> drawable = self.currentDrawable;
     if (!drawable) return;
 #if !TARGET_OS_SIMULATOR
+    if (self.trace && self.trace.count < 720 && self.accessibilityIdentifier) {
+        ipad_take_asset_reads();
+        NSMutableDictionary *row = [@{@"start": @(start), @"drawable": @(CACurrentMediaTime())} mutableCopy];
+        self.currentSample = row;
+        [self.trace addObject:row];
+        [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
+            double presented = frame.presentedTime;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                row[@"presented"] = @(presented);
+                [self finishTraceIfReady];
+            });
+        }];
+    }
     if (self.times && self.accessibilityIdentifier) {
         [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
             CFTimeInterval time = frame.presentedTime;
@@ -76,6 +125,11 @@ extern void ipad_touch(uint64_t, int, float, float);
 #endif
     CGSize size = self.drawableSize;
     ipad_frame((__bridge void *)self, (int)size.width, (int)size.height, self.contentScaleFactor);
+    if (self.currentSample) {
+        self.currentSample[@"end"] = @(CACurrentMediaTime());
+        self.currentSample[@"reads"] = @(ipad_take_asset_reads());
+        self.currentSample = nil;
+    }
 }
 - (void)forward:(NSSet<UITouch *> *)changed {
     for (UITouch *t in changed) {
@@ -149,7 +203,9 @@ void ipad_status(const char *value) {
     self.display.paused = YES;
     self.game.clock = self.display;
 #if !TARGET_OS_SIMULATOR
-    if ([NSProcessInfo.processInfo.environment[@"SMR_REFRESH_TEST"] isEqualToString:@"1"]) {
+    if ([NSProcessInfo.processInfo.environment[@"SMR_FRAME_TRACE"] isEqualToString:@"1"]) {
+        self.game.trace = [NSMutableArray arrayWithCapacity:720];
+    } else if ([NSProcessInfo.processInfo.environment[@"SMR_REFRESH_TEST"] isEqualToString:@"1"]) {
         self.game.times = [NSMutableArray array];
         self.game.warmup = 90;
     }

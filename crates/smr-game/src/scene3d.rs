@@ -852,8 +852,14 @@ impl Terrain3d {
 
     /// The camera may go far out: have the ground for it.
     pub fn from_far(&mut self, world: &World) -> Result<()> {
-        if self.far.is_empty() {
-            let all: Vec<usize> = (0..self.tiles.len()).collect();
+        self.extend_far(world, usize::MAX)
+    }
+
+    /// After a zoom setting change, keep drawing full detail until every
+    /// low-detail tile exists. A partially built map must never be shown.
+    pub fn extend_far(&mut self, world: &World, limit: usize) -> Result<()> {
+        if self.far.len() < self.tiles.len() {
+            let all: Vec<usize> = (self.far.len()..self.tiles.len()).take(limit).collect();
             for data in tile_meshes(world, &self.weights, &all, crate::far::STEP) {
                 self.far.push(build_tile(data, &mut self.by_name, &self.tex_dir, self.quality > 1)?);
             }
@@ -863,7 +869,7 @@ impl Terrain3d {
 
     /// The tiles to draw now.
     fn shown(&self) -> &[Vec<Batch>] {
-        if crate::far::out() && !self.far.is_empty() { &self.far } else { &self.tiles }
+        if crate::far::out() && self.far.len() == self.tiles.len() { &self.far } else { &self.tiles }
     }
 
     /// Rebuild the terrain under samples `c0..c1`, `r0..r1` after `world` heights or
@@ -877,7 +883,10 @@ impl Terrain3d {
         let (rows, cols) = (r0 / TILE..=((r1 - 1) / TILE).min(n - 1), c0 / TILE..=((c1 - 1) / TILE).min(n - 1));
         let changed: Vec<usize> = rows.flat_map(|tr| cols.clone().map(move |tc| tr * n + tc)).collect();
         if !self.far.is_empty() {
-            for (&t, data) in changed.iter().zip(tile_meshes(world, &self.weights, &changed, crate::far::STEP)) {
+            // The changed indices are in row order. Unbuilt far tiles will
+            // pick up the new heights when their turn comes.
+            let ready = &changed[..changed.partition_point(|&t| t < self.far.len())];
+            for (&t, data) in ready.iter().zip(tile_meshes(world, &self.weights, ready, crate::far::STEP)) {
                 let new = build_tile(data, &mut self.by_name, &self.tex_dir, self.quality > 1)?;
                 self.replaced.put(get_time(), (std::mem::replace(&mut self.far[t], new), None));
             }
@@ -951,14 +960,24 @@ impl Terrain3d {
         seen.sort_by(|a, b| a.0.images.cmp(&b.0.images));
         direct::draw(|pen| {
             pen.line(&self.ground.line);
+            let mut previous: Option<&Batch> = None;
             for (b, mesh) in seen {
+                if previous.is_some_and(|last| last.images == b.images && last.slots == b.slots && last.modes == b.modes) {
+                    mesh.draw(pen);
+                    continue;
+                }
+                previous = Some(b);
                 let m = b.modes;
                 u.modes_a = [m[0], m[1], m[2], m[3]];
                 u.modes_b = [m[4], m[5]];
                 u.slots = b.slots;
                 pen.numbers(&u);
-                let images = [&b.images[..], &[self.ground.tint, shade]].concat();
-                pen.pictures(&images, images.len());
+                // Six diffuse maps, up to three packed normals, then tint and shadow.
+                let mut images = [shade; 11];
+                let n = b.images.len();
+                images[..n].copy_from_slice(&b.images);
+                images[n..n + 2].copy_from_slice(&[self.ground.tint, shade]);
+                pen.pictures(&images[..n + 2], n + 2);
                 mesh.draw(pen);
             }
         });

@@ -9,9 +9,11 @@ use crate::reel::Reel;
 use crate::reports;
 use crate::tips;
 use crate::ui::{self, Face, Fill};
+use crate::updates;
 use smr_game::goals::Era;
+use smr_game::landscape::Layout;
 use smr_game::{maps, world};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub struct Setup {
     /// A folder of the game's scenarios, or a player's map (`maps::PREFIX`).
@@ -20,13 +22,11 @@ pub struct Setup {
     /// Routing Difficulty Level: 0 Easy, 1 Medium.
     pub routing: u8,
     pub rivals: usize,
-    /// Map size (ours): 0 the scenario's own, 1 large, 2 huge.
-    pub size: u8,
+    /// The exact layout shown in Scenario Setup, including the generation seed.
+    pub layout: Layout,
     /// Start (month, year) and End Year, from the eras.
     pub start: Option<(u32, u32)>,
     pub end_year: Option<u32>,
-    /// Randomize landscape, Randomize city locations.
-    pub random: [bool; 2],
     /// Test mode: unlimited cash (ours).
     pub unlimited: bool,
     /// What the game goes by (ours).
@@ -35,8 +35,8 @@ pub struct Setup {
 
 struct Entry {
     folder: String,
+    place: PathBuf,
     name: String,
-    thumb: Option<Texture2D>,
     eras: Vec<Era>,
     /// szSubtitle of the scenario.
     subtitle: String,
@@ -51,16 +51,11 @@ impl Entry {
         let files = world::ScenarioFiles::find(install, &folder).ok()?;
         let tree = world::read_xml(&files.xml).ok()?.tree;
         let name = tree.value("szMapName").filter(|n| !n.is_empty()).unwrap_or(&folder).to_string();
-        let thumb = files.thumbnail().and_then(|p| std::fs::read(p).ok()).and_then(|b| smr_game::dds::decode(&b).ok()).map(|img| {
-            let t = Texture2D::from_rgba8(img.width as u16, img.height as u16, &img.pixels);
-            t.set_filter(FilterMode::Linear);
-            t
-        });
         let eras = smr_game::goals::parse_eras(&tree, &[]);
         let text = |k: &str| tree.value(k).map(str::to_string).unwrap_or_default();
         let (subtitle, description) = (text("szSubtitle"), text("szDescription").trim().to_string());
         let currency = world::currency(&tree);
-        Some(Self { folder, name, thumb, eras, subtitle, description, currency })
+        Some(Self { folder, place: install.to_path_buf(), name, eras, subtitle, description, currency })
     }
 }
 
@@ -97,16 +92,18 @@ enum Combo {
     Routing,
     Ai,
     Size,
+    Placement,
 }
 
 /// Scenario Setup (live screenshot of the original, 1920×1080; unscaled, centred): on brushed
 /// grey under a "Scenario Setup" plate, the scenario window (< name > with its years, the
 /// description below), the objectives window, the framed map, the dark controls bar (Start Year,
-/// End Year, Difficulty Level, Routing Difficulty Level, Number of AI Players, two Randomize
+/// End Year, Difficulty, Routing Difficulty Level, Number of AI Players, two Randomize
 /// boxes) and Ok / Cancel. Last choices are kept like the original's Settings.ini Last*.
 /// The eras chosen last are kept even with Cancel.
 /// `None` = Cancel (back to the main menu).
-pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
+pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<Setup> {
+    let mut preview = crate::map_preview::Preview::default();
     // the tutorial has a button of its own in the main menu
     let own = world::scenarios(install).into_iter().filter(|s| s.0 != "Tutorial");
     let mut list: Vec<Entry> = own.filter_map(|(folder, _)| Entry::new(install, folder)).collect();
@@ -116,7 +113,6 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
     list.sort_by_cached_key(|e| order(install, &e.folder));
     // the maps made by players stand behind the game's own once they are opened
     let mut theirs = maps::all();
-    let levels = world::load_difficulties(install);
     let mut opts = crate::options::Options::load();
     if opts.last_scenario.starts_with(maps::PREFIX) && theirs.iter().any(|m| m.id == opts.last_scenario) {
         if let Some(at) = crate::mapsui::place(install, &opts.last_scenario).await {
@@ -128,10 +124,13 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         }
     }
     let mut pick = list.iter().position(|e| e.folder == opts.last_scenario).unwrap_or(0);
-    let mut difficulty = opts.last_difficulty.min(levels.len().saturating_sub(1));
+    let mut place = list[pick].place.clone();
+    let mut levels = world::load_difficulties(&place);
+    let mut chosen = opts.last_difficulty;
     let mut routing = opts.last_routing.min(1);
     let mut rivals = opts.last_ai.min(smr_game::players::MAX_RIVALS);
     let mut size = (opts.last_size as usize).min(2);
+    let mut original_sites = opts.last_original_sites;
     let mut random = [opts.last_land, opts.last_cities];
     let mut unlimited = false;
     let mut rules = opts.last_rules.clone().tidy();
@@ -175,6 +174,12 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         reports::skin(tex, "scenariosetup/scenario_plate.tga", plate, [33.0, 0.0, 33.0, 0.0], Fill::Tile, WHITE);
         metal("Scenario Setup", plate.x + plate.w * 0.5, 17.0, 14.0, Face::Bold);
         let e = &list[pick];
+        // A player's map can have its own levels and engines.
+        if e.place != place {
+            place.clone_from(&e.place);
+            levels = world::load_difficulties(&place);
+        }
+        let mut difficulty = chosen.min(levels.len().saturating_sub(1));
         // a player's map is as large as it was made
         let own = e.folder.starts_with(maps::PREFIX);
         size = if own { 0 } else { size };
@@ -227,13 +232,10 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         let frame_r = at(485.0, 0.0, 549.0, 547.0);
         reports::skin(tex, "featuretrain/topwindow.tga", frame_r, [51.0; 4], Fill::Tile, WHITE);
         let map = at(501.0, 16.0, 517.0, 515.0);
-        let any = if random[0] { tex.get("map_random_thumbnail.dds") } else { None };
-        match any.as_ref().or(e.thumb.as_ref()) {
-            Some(t) => {
-                draw_texture_ex(t, map.x, map.y, WHITE, DrawTextureParams { dest_size: Some(vec2(map.w, map.h)), ..Default::default() })
-            }
-            None => draw_rectangle(map.x, map.y, map.w, map.h, DARKGRAY),
-        }
+        let layout = Layout { seed, land: random[0], cities: random[1], size: size as u8, ..Layout::default() }
+            .with_original_sites(&e.folder, original_sites);
+        let pointer = if down.is_down() { Vec2::NEG_ONE } else { mouse };
+        let ready = preview.draw(&e.place, &e.folder, layout, map, pointer);
         // the controls bar
         let bar = at(0.0, 550.0, 1034.0, 121.0);
         for (x, w) in [(0.0, 238.0), (238.0, 467.0), (705.0, 329.0)] {
@@ -249,7 +251,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         for (label, x, y) in [
             ("Start Year", 76.0, 21.0),
             ("End Year", 76.0, 78.0),
-            ("Difficulty Level:", 281.0, 21.0),
+            ("Difficulty:", 281.0, 21.0),
             ("Routing Difficulty Level:", 281.0, 78.0),
             ("Map Size:", 524.0, 78.0),
             ("Number of AI Players:", 524.0, 21.0),
@@ -263,6 +265,16 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         let ais: Vec<String> = (0..=smr_game::players::MAX_RIVALS).map(|i| i.to_string()).collect();
         let sizes: Vec<String> =
             ["Original", "Large (1.5x)", "Huge (2x)"].into_iter().take(if own { 1 } else { 3 }).map(String::from).collect();
+        let enhanced = Layout::has_enhanced_sites(&e.folder);
+        let fixed = !random[0] && !random[1];
+        let placement = if !fixed {
+            vec!["Randomized map".to_string()]
+        } else if !enhanced {
+            vec!["Original city placement".to_string()]
+        } else {
+            vec!["Original city placement".to_string(), "Enhanced city placement".to_string()]
+        };
+        let selected = usize::from(fixed && enhanced && !original_sites);
         let combos = [
             (Combo::Start, at(77.0, 579.0, 84.0, ui::COMBO), start_years, first),
             (Combo::End, at(77.0, 636.0, 84.0, ui::COMBO), end_years, last),
@@ -270,11 +282,23 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
             (Combo::Routing, at(282.0, 636.0, 162.0, ui::COMBO), routes, routing),
             (Combo::Ai, at(525.0, 579.0, 137.0, ui::COMBO), ais, rivals),
             (Combo::Size, at(525.0, 636.0, 137.0, ui::COMBO), sizes, size),
+            (Combo::Placement, at(738.0, 554.0, 261.0, ui::COMBO), placement, selected),
         ];
-        let live = |k: usize| !(train_table && matches!(combos[k].0, Combo::Start | Combo::End | Combo::Ai));
+        let live = |k: usize| {
+            !combos[k].2.is_empty()
+                && match combos[k].0 {
+                    Combo::Placement => enhanced && fixed,
+                    Combo::Start | Combo::End | Combo::Ai => !train_table,
+                    _ => true,
+                }
+        };
+        if held.is_some_and(|k| !live(k)) {
+            held = None;
+            down = DropList::SHUT;
+        }
         let was_down = held.is_some_and(|k| down.holds(combos[k].1, combos[k].2.len(), mouse));
         let idle = if was_down { Vec2::NEG_ONE } else { mouse };
-        for (k, (_, r, items, sel)) in combos.iter().enumerate() {
+        for (k, (kind, r, items, sel)) in combos.iter().enumerate() {
             let how = if !live(k) {
                 ui::Combo::Off
             } else if held == Some(k) {
@@ -282,14 +306,17 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
             } else {
                 DropList::SHUT.state(*r, idle)
             };
-            ui::combo(tex, *r, items.get(*sel).map_or("", String::as_str), how);
+            let plain = items.get(*sel).map_or("", String::as_str);
+            if *kind == Combo::Difficulty && how != ui::Combo::Open {
+                let width = r.w - 40.0;
+                let shown = crate::rulesui::short(plain, &rules, &rules_name, |s| ui::said(s, 14.0, Face::Bold) <= width);
+                ui::combo(tex, *r, &ui::dotted(&shown, width, 14.0, Face::Bold), how);
+            } else {
+                ui::combo(tex, *r, plain, how);
+            }
         }
-        // the original's two stand in the middle of the panel, as wide as the longer one
-        let wide =
-            ["Randomize landscape", "Randomize city locations"].map(|s| ui::said(s, 14.0, Face::Normal)).into_iter().fold(0.0, f32::max)
-                + 34.0;
-        let boxes = [("Randomize landscape", 573.0), ("Randomize city locations", 611.0), ("Test mode: unlimited money", 649.0)]
-            .map(|(label, y)| (label, at(705.0 + ((329.0 - wide) * 0.5).round(), y - 15.0, wide.max(207.0), 30.0)));
+        let boxes = [("Randomize landscape", 581.), ("Randomize city locations", 610.), ("Test mode: unlimited money", 639.)]
+            .map(|(label, y)| (label, at(738., y, 261., 29.)));
         for (k, (label, r)) in boxes.iter().enumerate() {
             let on = if k == 2 { &mut unlimited } else { &mut random[k] };
             if !was_down && clicked(*r) {
@@ -300,9 +327,8 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         let more = at(2.0, 674.0, 110.0, 19.0);
         ui::button(more, "Player Maps...", idle);
         // what the game goes by (ours)
-        let change = at(118.0, 674.0, 110.0, 19.0);
-        ui::button(change, "Game Rules...", idle);
-        ui::bright(&rules_name, change.x + change.w + 10.0, change.y + 14.0);
+        let change = at(282.0 + 162.0 - 84.0, 556.0, 84.0, 19.0);
+        ui::button(change, "Customize...", idle);
         let cancel = Rect { h: 19.0, ..ui::push_before(ox + 1032.0, oy + 674.0, "Cancel") };
         let ok = Rect { h: 19.0, ..ui::push_before(cancel.x - 7.0, cancel.y, "Ok") };
         for (b, l) in [(prev, "<"), (next, ">"), (ok, "Ok"), (cancel, "Cancel")] {
@@ -324,6 +350,14 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
             ] {
                 tips::over(b, mouse, tip);
             }
+            let placement_tip = if !enhanced {
+                "This map uses its original city sites."
+            } else if !fixed {
+                "Turn off both random options to choose city placement."
+            } else {
+                "Original uses scenario coordinates. Enhanced corrects city locations and adds regional towns on larger maps where available."
+            };
+            tips::over(combos[6].1, mouse, tips::says(placement_tip));
             tips::over(more, mouse, tips::says("Play a map made by another player."));
             tips::over(change, mouse, tips::says("Change engines, prices, trains, rivals and other rules."));
         }
@@ -340,10 +374,11 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
             match combos[k].0 {
                 Combo::Start => first = i,
                 Combo::End => last = i,
-                Combo::Difficulty => difficulty = i,
+                Combo::Difficulty => (chosen, difficulty) = (i, i),
                 Combo::Routing => routing = i,
                 Combo::Ai => rivals = i,
                 Combo::Size => size = i,
+                Combo::Placement => original_sites = i == 0,
             }
             match combos[k].0 {
                 Combo::Start => last = end_for(&e.eras, first, last),
@@ -393,13 +428,10 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
                 continue;
             }
             if clicked(change) || rules_shot && frame == 5 {
-                // a player's map may bring engines of its own
-                let place = if own { crate::mapsui::place(install, &list[pick].folder).await } else { None };
-                let place = place.as_deref().unwrap_or(install);
-                let all = world::engines(place).unwrap_or_default();
-                if let Some(new) = crate::rulesui::choose(tex, place, &all, opts.metric, &rules, None).await {
-                    (rules_name, rules) = (crate::rulesui::name_of(&new), new);
+                if let Some(new) = crate::rulesui::choose(tex, &place, opts.metric, &levels, (difficulty, &rules), None).await {
+                    (chosen, rules) = new;
                 }
+                rules_name = crate::rulesui::name_of(&rules);
                 frame += 1;
                 next_frame().await;
                 continue;
@@ -410,16 +442,16 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
                 (opts.last_difficulty, opts.last_routing, opts.last_ai) = (difficulty, routing, rivals);
                 (opts.last_land, opts.last_cities) = (random[0], random[1]);
                 opts.last_size = size as u8;
+                opts.last_original_sites = original_sites;
                 opts.save();
                 return Some(Setup {
                     folder: e.folder.clone(),
                     difficulty,
                     routing: routing as u8,
                     rivals,
-                    size: size as u8,
+                    layout,
                     start: e.eras.get(first).map(|x| x.begin),
                     end_year: e.eras.get(last).map(|x| x.end.1),
-                    random,
                     unlimited,
                     rules,
                 });
@@ -427,10 +459,11 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         }
         frame += 1;
         if let Some(p) = &shot
-            && frame == crate::shown_frame(&args)
+            && frame >= crate::shown_frame(&args)
+            && ready
         {
             crate::screen_picture().export_png(p);
-            std::process::exit(0);
+            crate::headless::exit(0);
         }
         next_frame().await;
     }
@@ -466,6 +499,8 @@ const ITEMS: [(&str, &str, bool); 9] = [
     ("Credits", "See the people who created this fine piece of computer gaming.", true),
     ("Exit", "Exit to Windows.", true),
 ];
+
+const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"), " (railroads-re experimental)");
 
 /// The main menu over its film: the logo a third of the screen high from 40/768, a
 /// column of buttons (the original's eight and ours) at (60/1024, 300/768), 41 px apart and all as wide as
@@ -506,14 +541,32 @@ pub fn page(film: &mut Reel, tex: &mut ui::UiTex, mouse: Vec2) -> (bool, Option<
             over = Some(i);
         }
     }
-    let version = concat!("Version ", env!("CARGO_PKG_VERSION"), " (railroads-re experimental)");
-    ui::bright(version, 20.0, sh - 6.0);
+    ui::bright(VERSION, 20.0, sh - 6.0);
     (seen, over)
+}
+
+fn link_rect(sw: f32, sh: f32, version: f32, width: f32) -> Rect {
+    let x = 20.0 + version + 16.0;
+    if x + width <= sw - 20.0 { Rect::new(x, sh - 21.0, width, 20.0) } else { Rect::new(sw - 20.0 - width, sh - 41.0, width, 20.0) }
+}
+
+fn version_link(text: &str, mouse: Vec2, click: bool) {
+    let text = ui::dotted(text, screen_width() - 40.0, 14.0, Face::Bold);
+    let r = link_rect(screen_width(), screen_height(), ui::measure(VERSION, 14.0), ui::measure(&text, 14.0));
+    let over = r.contains(mouse);
+    ui::soft(&text, r.x, r.y + 15.0, Face::Bold, if over { GOLD } else { LIGHTGRAY }, ui::SHADE);
+    if over {
+        tips::over(r, mouse, tips::says("Open the releases page on GitHub."));
+        if click {
+            updates::open_releases();
+        }
+    }
 }
 
 /// The main menu until something is chosen. Its film, a train at a station, goes on under the
 /// windows opened over it and ends with the Hall of Fame, the credits and a game.
 /// `--main-menu-shot <png>` saves it and quits; with `--opening`, `--hall` or `--credits` that screen.
+/// `SMR_LATEST=9.9.9` shows a test release without asking GitHub or changing the daily cache.
 pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate::sound::MenuSong>, film: &mut Option<Reel>) -> Choice {
     let args: Vec<String> = std::env::args().collect();
     let asked = |name: &str| *crate::pace::UNWATCHED && args.iter().any(|a| a == name);
@@ -534,7 +587,12 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
         crate::fame::credits(install, tex).await;
         return Choice::Exit;
     }
+    let mut check = None;
     loop {
+        // Drop the check before the window closes, even on Alt+F4.
+        if check.is_some() && crate::quit::take() {
+            return Choice::Exit;
+        }
         crate::screen::fill(opts.full_screen && !crate::monkey::on(), opts.window, opts.ui_scale);
         let mouse = Vec2::from(mouse_position());
         let reel = film.get_or_insert_with(|| {
@@ -543,12 +601,24 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
             film
         });
         let (seen, over) = page(reel, tex, if options_open.is_none() { mouse } else { vec2(-1.0, -1.0) });
-        let picked = over.filter(|&i| ITEMS[i].2 && !fresh && is_mouse_button_pressed(MouseButton::Left));
+        let click = !fresh && is_mouse_button_pressed(MouseButton::Left);
+        let picked = over.filter(|&i| ITEMS[i].2 && click);
+        if options_open.is_none()
+            && opts.check_updates
+            && !crate::monkey::on()
+            && !crate::headless::on()
+            && let Some(text) = check.get_or_insert_with(updates::Check::start).notice()
+        {
+            version_link(&text, mouse, click && picked.is_none());
+        }
         fresh = false;
         if let Some(snap) = &options_open {
             if let crate::options::Outcome::Close(keep) = crate::options::update(&mut opts, mouse) {
                 if keep {
                     opts.save();
+                    if !opts.check_updates {
+                        check = None;
+                    }
                 } else {
                     opts.restore(snap.clone());
                 }
@@ -571,16 +641,14 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
             Some(3) => return Choice::Multiplayer,
             Some(4) => options_open = Some(opts.open()),
             Some(5) => {
-                crate::options::show_mods();
-                options_open = Some(opts.open());
-            }
-            Some(6) => {
+                check = None;
                 *film = None;
                 crate::fame::hall(tex).await;
                 fresh = true;
                 continue;
             }
-            Some(7) => {
+            Some(6) => {
+                check = None;
                 *film = None;
                 crate::fame::credits(install, tex).await;
                 fresh = true;
@@ -600,6 +668,17 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_release_notice_fits_above_the_version() {
+        let short = link_rect(800.0, 600.0, 280.0, 220.0);
+        assert!(short.x > 300.0 && short.y == 579.0);
+        for width in [490.0, 760.0] {
+            let long = link_rect(800.0, 600.0, 280.0, width);
+            assert!(long.x >= 20.0 && long.x + long.w <= 780.0);
+            assert!(long.y + long.h <= short.y);
+        }
+    }
 
     #[test]
     fn a_start_after_the_end_moves_the_other_year() {

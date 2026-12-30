@@ -3,9 +3,11 @@
 
 mod atmosphere;
 mod finder;
+mod headless;
 #[cfg(any(target_os = "ios", test))]
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod ipad;
+mod map_preview;
 mod menu;
 #[cfg(feature = "multiplayer")]
 mod multiplayer;
@@ -14,6 +16,7 @@ mod options;
 mod sound;
 mod trainsound;
 mod ui;
+mod updates;
 
 use macroquad::prelude::*;
 use pace::{get_frame_time, get_time, next_frame};
@@ -35,6 +38,7 @@ use smr_game::render_model::InRoom;
 use smr_game::render_model::ModelCache;
 use smr_game::render_model::{InstGroup, InstShading};
 use smr_game::scene3d::{Terrain3d, pick_ground};
+use smr_game::steel;
 use smr_game::train::{STEPS_PER_SECOND, Train};
 use smr_game::wagons::{self, Engineer, Wagon};
 use smr_game::world::{self, World};
@@ -106,18 +110,26 @@ fn conf() -> macroquad::conf::Conf {
         cfg.miniquad_conf.window_height = 720;
         return cfg;
     }
+    #[cfg(windows)]
+    screen::use_console();
+    let cli = headless::start();
     monkey::start();
     let opts = options::Options::load();
-    let (window_width, window_height) = asked_size().unwrap_or_else(|| screen::fitting(opts.window, screen::size()));
+    let (window_width, window_height) = if cli.headless {
+        asked_size().unwrap_or(opts.window)
+    } else {
+        asked_size().unwrap_or_else(|| screen::fitting(opts.window, screen::size()))
+    };
     macroquad::conf::Conf {
         miniquad_conf: Conf {
             window_title: "railroads-re experimental".into(),
             window_width: window_width as i32,
             window_height: window_height as i32,
-            high_dpi: true,
+            high_dpi: !cli.headless,
+            hidden: cli.headless,
             sample_count: if cfg!(target_vendor = "apple") { 1 } else { opts.samples.max(1) },
-            window_resizable: true,
-            icon: Some(macroquad::miniquad::conf::Icon {
+            window_resizable: !cli.headless,
+            icon: (!cli.headless).then_some(macroquad::miniquad::conf::Icon {
                 small: *include_bytes!("../icon/16.rgba"),
                 medium: *include_bytes!("../icon/32.rgba"),
                 big: *include_bytes!("../icon/64.rgba"),
@@ -125,7 +137,7 @@ fn conf() -> macroquad::conf::Conf {
             platform: macroquad::miniquad::conf::Platform {
                 #[cfg(target_vendor = "apple")]
                 apple_gfx_api: macroquad::miniquad::conf::AppleGfxApi::Metal,
-                swap_interval: pace::SWAP_INTERVAL,
+                swap_interval: if cli.headless { Some(0) } else { pace::SWAP_INTERVAL },
                 ..Default::default()
             },
             ..Default::default()
@@ -182,7 +194,7 @@ struct Cam {
     manual_pitch: bool,
     /// Where it glides to: point, distance, heading.
     goal: (Vec2, f32, f32),
-    /// Set by hand for scripted screenshots: no limits, no gliding.
+    /// Free pitch and distance, for flight and scripted views.
     free: bool,
     /// Lowest height allowed for the eye.
     floor: f32,
@@ -216,9 +228,17 @@ impl Cam {
         format!("{} {} {} {} {} {}", self.target.x, self.target.y, self.target.z, self.dist, self.yaw, self.pitch)
     }
 
-    /// The free camera of a paused game (of version 1.1): 200 a second along the view
-    /// and across it, ten times faster with Shift or Ctrl; the left button turns it 0.15 degrees a pixel.
-    fn fly(&mut self, push: Vec2, turn: Vec2, fast: bool, dt: f32) {
+    /// Start Free Camera at the eye of the map or train camera.
+    fn for_flight(mut self) -> Self {
+        let eye = self.eye();
+        let eye = eye.truncate().extend(eye.z.max(self.floor));
+        (self.dist, self.floor, self.free) = (500.0, f32::MIN, true);
+        self.target += eye - self.eye();
+        self
+    }
+
+    /// Move along the view and across it, ten times faster with Shift or Ctrl.
+    fn fly(&mut self, push: Vec2, turn: Vec2, fast: bool, dt: f32, half: f32) {
         let eye = self.eye();
         self.yaw -= turn.x * 0.15f32.to_radians();
         self.pitch = (self.pitch + turn.y * 0.15f32.to_radians()).clamp(-1.57, 1.57);
@@ -226,6 +246,9 @@ impl Cam {
         let ahead = (self.target - eye).normalize();
         let right = self.forward2().extend(0.0).cross(Vec3::Z);
         self.target += (right * push.x + ahead * push.y) * if fast { 2_000.0 } else { 200.0 } * dt;
+        // Limit the eye, not the point it looks at, so it can still turn at the edge.
+        let at = self.eye().truncate();
+        self.target += (at.clamp(Vec2::splat(-half), Vec2::splat(half)) - at).extend(0.0);
     }
 
     /// Glide towards the goal.
@@ -274,6 +297,12 @@ impl Cam {
     fn north(&mut self) {
         self.yaw = PI / 2.0;
         self.goal.2 = self.yaw;
+    }
+
+    fn face_north_in_place(&mut self) {
+        let eye = self.eye();
+        self.north();
+        self.target += eye - self.eye();
     }
 
     /// Turned by hand, which does not glide.
@@ -845,8 +874,6 @@ async fn main() {
     }
     #[cfg(target_os = "ios")]
     ipad::start();
-    #[cfg(windows)]
-    screen::use_console();
     debug::catch_crashes(health::reports_dir());
     screen::take_no_drops();
     let mut cli: Vec<String> = std::env::args().collect();
@@ -888,12 +915,13 @@ async fn main() {
     };
     if let Some(state) = state {
         // nobody is there to answer when the command line asks for a picture or a list
-        if ["--scenarios", "--dump-tex", "--screenshot", "--main-menu-shot", "--menu-shot", "--loading-shot"]
-            .iter()
-            .any(|f| cli.iter().any(|a| a == f))
+        if headless::on()
+            || ["--scenarios", "--dump-tex", "--screenshot", "--main-menu-shot", "--menu-shot", "--loading-shot"]
+                .iter()
+                .any(|f| cli.iter().any(|a| a == f))
         {
             eprintln!("{state}");
-            std::process::exit(2);
+            headless::exit(2);
         }
         if !finder::ask(state, found).await {
             return;
@@ -918,6 +946,8 @@ async fn main() {
         let row = img.width * 4;
         let bytes: Vec<u8> = img.pixels.chunks(row).rev().flatten().copied().collect();
         Image { bytes, width: img.width as u16, height: img.height as u16 }.export_png(&cli[i + 2]);
+        headless::finish();
+        headless::cleanup();
         return;
     }
     if cli.iter().any(|a| a == "--scenarios") {
@@ -927,16 +957,20 @@ async fn main() {
         for m in smr_game::maps::all() {
             println!("{:<60}  {}", m.id, m.title);
         }
+        headless::finish();
+        headless::cleanup();
         return;
     }
-    if let Some(size) = asked_size().filter(|&s| s != screen::window_size()) {
+    if !headless::on()
+        && let Some(size) = asked_size().filter(|&s| s != screen::window_size())
+    {
         screen::stretch(size);
         next_frame().await;
     }
     ui::init_kit(&install);
     pointer::load(&install);
     // the archives are asked which maps they hold before their list is wanted
-    if !cli.iter().any(|a| a == "--scenario") {
+    if !headless::on() && !cli.iter().any(|a| a == "--scenario") {
         std::thread::spawn(smr_game::maps::all);
     }
     #[cfg(feature = "multiplayer")]
@@ -944,6 +978,7 @@ async fn main() {
         smr_game::files::leave_out(&options::Options::load().mods_off());
         multiplayer::lobby(&install).await;
         if cli.iter().any(|a| a == "--multiplayer") {
+            headless::cleanup();
             return;
         }
     }
@@ -952,6 +987,7 @@ async fn main() {
     loop {
         load = match play(&install, &cli, first, load).await {
             After::Quit if !monkey::on() => break,
+            After::Quit | After::Menu if headless::on() => break,
             After::Quit | After::Menu => None,
             After::Load(save) => Some(save),
         };
@@ -959,6 +995,14 @@ async fn main() {
         cli.truncate(1);
         first = false;
         quad_snd::voice::silence();
+    }
+    if headless::on() {
+        if headless::finished() {
+            headless::cleanup();
+        } else {
+            eprintln!("headless run stopped before reaching its end");
+            headless::exit(1);
+        }
     }
 }
 
@@ -981,7 +1025,7 @@ async fn use_mods(install: &std::path::Path, tex: &mut ui::UiTex) {
 /// A map that cannot be read: a window says why, and the main menu comes back.
 async fn cannot_open(e: anyhow::Error, scripted: bool, loading: &loading::Loading, tex: &mut ui::UiTex) -> After {
     eprintln!("map: {e:#}");
-    if scripted {
+    if scripted || headless::on() {
         return After::Quit;
     }
     loading.draw(tex, "Loading");
@@ -993,9 +1037,10 @@ async fn cannot_open(e: anyhow::Error, scripted: bool, loading: &loading::Loadin
 /// ask for a game itself. `first`: the program has just been started.
 async fn play(install: &std::path::Path, args: &[String], first: bool, load: Option<std::path::PathBuf>) -> After {
     // the new game screen unless the command line already says what to run
-    let scripted = ["--scenario", "--screenshot", "--load", "--replay", "--demo", "--run", "--loading-shot"]
-        .iter()
-        .any(|f| args.iter().any(|a| a == f));
+    let scripted = headless::cli().starts_game(args)
+        || ["--scenario", "--screenshot", "--load", "--replay", "--demo", "--run", "--loading-shot"]
+            .iter()
+            .any(|f| args.iter().any(|a| a == f));
     quit::game(false);
     plan_hand(args);
     script::PLAYING.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1009,7 +1054,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let menu_shot = args.iter().any(|a| a == "--menu-shot");
     let mut menu_load = load;
     // before it the films the game opens with; its music plays on while the map loads
-    let song = if scripted || shot_menu || menu_shot || menu_load.is_some() {
+    let song = if headless::on() || scripted || shot_menu || menu_shot || menu_load.is_some() {
         None
     } else {
         let opts = options::Options::load();
@@ -1019,6 +1064,15 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         Some(sound::MenuSong::new(install, opts.gains()[sound::MUSIC]))
     };
     let mut film = None;
+    let seed = if headless::on() {
+        0
+    } else {
+        monkey::draw()
+            .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize))
+    };
+    let map_seed = args.iter().position(|a| a == "--map-seed").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
+    // Choose the map seed before previewing so generated towns survive launch.
+    let fresh = map_seed.unwrap_or(seed as u32);
     let setup = loop {
         let choice = if menu_load.is_some() {
             None
@@ -1040,13 +1094,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
             Some(menu::Choice::Tutorial) => Some(menu::Setup {
                 folder: "Tutorial".into(),
+                layout: Layout { seed: fresh, ..Layout::default() },
                 difficulty: 1,
                 routing: 1,
                 rivals: 0,
-                size: 0,
                 start: None,
                 end_year: None,
-                random: [false; 2],
                 unlimited: false,
                 rules: Default::default(),
             }),
@@ -1067,7 +1120,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             Some(menu::Choice::SinglePlayer) => {
                 film = None;
                 use_mods(install, &mut uitex).await;
-                match menu::new_game(install, &mut uitex).await {
+                match menu::new_game(install, &mut uitex, fresh).await {
                     Some(s) => Some(s),
                     None => continue,
                 }
@@ -1087,6 +1140,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         .or_else(|| replay.as_ref().map(|r| r.join("save.json")))
         .or(menu_load);
     let saved = load_arg.as_ref().and_then(|p| Game::saved_map(install, p).map_err(|e| eprintln!("load: {e:#}")).ok());
+    if load_arg.is_some() && saved.is_none() && headless::on() {
+        return After::Quit;
+    }
     let folder = match (&setup, &saved) {
         (_, Some(s)) => s.0.clone(),
         (Some(s), _) => s.folder.clone(),
@@ -1099,8 +1155,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         uitex = ui::UiTex::new(install);
     }
     ui::goods_of(install);
-    let seed = monkey::draw()
-        .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize));
     // `--loading-shot <png>`: save the loading screen (`--loading-screen N`: the N-th) and quit (check)
     let loading_shot = args.iter().position(|a| a == "--loading-shot").and_then(|i| args.get(i + 1)).cloned();
     let loading = loading::Loading::new(
@@ -1114,22 +1168,19 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             && let Some(p) = &loading_shot
         {
             screen_picture().export_png(p);
+            headless::finish();
             return After::Quit;
         }
         next_frame().await;
     }
     // `--land`, `--cities`: the Randomize boxes; `--map-seed N`: the same map again;
     // `--map-size 0|1|2`: original, large, huge
-    let map_seed = args.iter().position(|a| a == "--map-seed").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
     let has = |f: &str| args.iter().any(|a| a == f);
-    let random = setup.as_ref().map_or([has("--land"), has("--cities")], |s| s.random);
-    let fresh = if setup.is_some() { seed as u32 } else { Layout::default().seed };
-    let cli_size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let size = setup.as_ref().map_or(cli_size, |s| s.size);
-    let mut layout = Layout { seed: map_seed.unwrap_or(fresh), land: random[0], cities: random[1], size, ..Layout::default() };
-    if let Some((_, l)) = saved {
-        layout = l;
-    }
+    let layout = saved.map(|(_, layout)| layout).or_else(|| setup.as_ref().map(|s| s.layout)).unwrap_or_else(|| {
+        let size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
+        Layout { seed: map_seed.unwrap_or(Layout::default().seed), land: has("--land"), cities: has("--cities"), size, ..Layout::default() }
+            .with_original_sites(&folder, has("--original-city-placement"))
+    });
     loading.step(&mut uitex, 0).await;
     let w = match World::load_layout(install, &folder, layout) {
         Ok(w) => w,
@@ -1173,7 +1224,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let _ = all.into_iter().filter(|&(c, t)| game.build_industry(c, t).is_ok()).take(n).count();
     }
     // scripted pictures keep the same draw every time
-    if !args.iter().any(|a| a == "--screenshot") {
+    if !headless::on() && !args.iter().any(|a| a == "--screenshot") {
         game.rng ^= seed as u32;
     }
     // `--city NAME`: start there instead of a drawn city
@@ -1205,6 +1256,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
             Err(e) => {
                 eprintln!("load failed: {e:#}");
+                if headless::on() {
+                    return After::Quit;
+                }
                 if menu_loaded {
                     ask("File Error", &file_error(&p, &format!("{e:#}.")), &["OK"], false).await;
                     return After::Menu;
@@ -1232,7 +1286,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         m.works.begin(&m.assets, &game);
     }
     loading.step(&mut uitex, 4).await;
-    let mut clutter = models.as_mut().and_then(|m| build_clutter(m, install, &game.world, opts.trees));
+    let mut scenery = Scenery::load(install);
+    let mut clutter = models.as_mut().and_then(|m| scenery.as_mut()?.advance(m, &game.world, opts.trees, game.world.grid));
     let mut clutter_built = 0u32;
     // the Tree Density and Shadow Quality they were made for
     let (mut trees, mut shades) = (opts.trees, opts.shadows);
@@ -1511,7 +1566,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         None
     };
     let mut drag: Option<Vec2> = None;
-    // the view the free camera goes back to, while it is on
+    // Free Camera has its own view; the map camera can still follow a train.
     let mut flying: Option<Cam> = None;
     let mut tool = Tool::Look;
     // where the left and the right button went down on the map, until they come up
@@ -1627,7 +1682,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // sounds (not for scripted screenshots)
     let mut ambience = sound::Ambience::new(install);
     let mut train_sounds = trainsound::TrainSounds::new(install);
-    let mut sfx = args.iter().all(|a| a != "--screenshot").then(|| {
+    let mut sfx = (!headless::on() && args.iter().all(|a| a != "--screenshot")).then(|| {
         let plain = sound::SCRIPTS.iter().map(|s| s.to_string());
         sound::Sfx::load(install, plain.chain(ambience.scripts()).chain(train_sounds.scripts()).collect())
     });
@@ -1718,17 +1773,32 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut built = (game.net.stations.len(), game.net.pieces.len());
     let (mut save_next, mut ask_engine) = (None, false);
     let mut load_next: Option<std::path::PathBuf> = None;
+    // what opens by itself while the game runs
+    let faces = game.world.portraits.iter().filter(|x| game.players.iter().any(|p| p.name == x.0)).map(|x| x.2.clone());
+    uitex.expect(["win_clock.tga", "Newspaper_blank.dds"].map(String::from).into_iter().chain(faces).collect());
+    #[cfg(target_os = "ios")]
+    {
+        smr_game::direct::prepare_shadows();
+        if opts.zoom_out > 1
+            && let Err(e) = terrain.from_far(&game.world)
+        {
+            eprintln!("the ground from far out: {e:#}");
+        }
+    }
     // what the first frame would wait for
     if let Some(m) = models.as_mut() {
         loading.step(&mut uitex, 6).await;
         m.sync_track(&game);
         loading.step(&mut uitex, 7).await;
         m.sync_buildings(&mut game, &[], None);
+        #[cfg(target_os = "ios")]
+        m.prepare_trains(&game, &loading, &mut uitex).await;
+    }
+    #[cfg(target_os = "ios")]
+    while uitex.prepare_batch() {
+        loading.step(&mut uitex, 8).await;
     }
     loading.step(&mut uitex, 8).await;
-    // what opens by itself while the game runs
-    let faces = game.world.portraits.iter().filter(|x| game.players.iter().any(|p| p.name == x.0)).map(|x| x.2.clone());
-    uitex.expect(["win_clock.tga", "Newspaper_blank.dds"].map(String::from).into_iter().chain(faces).collect());
     plan_hand(args);
     script::PLAYING.store(true, std::sync::atomic::Ordering::Relaxed);
     drop(song);
@@ -1751,32 +1821,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // what is open as the frame begins: the click or key that closes it does nothing else, and
         // the map and the shortcuts have none before
         let menu = game_menu || keys_help || options_open.is_some();
-        let free_keys = !menu && era_open.is_none() && game.pending_takeover.is_none() && !game.goals.over;
+        let end_open = game.goals.over;
+        let free_keys = !menu && era_open.is_none() && game.pending_takeover.is_none() && !end_open;
         let no_buy = buy.is_none();
         let riding = lock_train && sel_train.is_some_and(|i| i < game.trains.len());
-        // Ctrl + F in a paused game: the free camera, with the interface away, and back
-        // (of version 1.1)
-        if free_keys && no_buy && !covered && paused && is_ctrl_key_pressed(KeyCode::F) {
-            flying = match flying.take() {
-                Some(before) => {
-                    cam = before;
-                    None
-                }
-                None => {
-                    let before = cam;
-                    if riding {
-                        cam = ride;
-                    }
-                    let eye = Vec3::from(cam.camera().position);
-                    (cam.dist, cam.floor) = (500.0, f32::MIN);
-                    cam.target += eye - cam.eye();
-                    tool = Tool::Look;
-                    drag = None;
-                    Some(before)
-                }
-            };
-        }
-        let map_seen = no_buy && reports.open.is_none() && flying.is_none();
+        let map_seen = no_buy && reports.open.is_none();
         let on_map = free_keys && map_seen;
         // "Jump to city." stands over the running game and has its own clicks and Esc
         let choosing = city_list.is_some();
@@ -1821,15 +1870,23 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if let Some(answer) = answer {
             city_list = None;
             if let citylist::Answer::Jump(i) = answer {
+                (flying, drag) = (None, None);
                 let p = game.world.cities[i].pos;
                 cam.goal.0 = vec2(p[0], p[1]);
                 cam.target = cam.goal.0.extend(cam.target.z);
                 cam.free = false;
             }
         }
+        // Ctrl + F changes only the view. A press begun in one view cannot finish in the other.
+        if on_map && is_ctrl_key_pressed(KeyCode::F) {
+            flying = flying.is_none().then(|| if riding { ride } else { cam }.for_flight());
+            (tool, drag, held_from, on_minimap) = (Tool::Look, None, [None; 2], false);
+        }
+        let on_ground = on_map && flying.is_none();
+        let orbit = map_seen && flying.is_none();
         // (the painting window has it wherever the mouse is)
         let out = farthest(opts.zoom_out, game.world.map_half());
-        if on_map && !painting && focus::wheel_free() {
+        if on_ground && !painting && focus::wheel_free() {
             let (cam, near) = if riding { (&mut ride, RIDE_DIST[0]) } else { (&mut cam, DIST[0]) };
             cam.goal.1 = (cam.goal.1 - BY_WHEEL * (1.0 + 5.0 * beyond(cam.goal.1)) * pace::wheel()).max(near);
         }
@@ -1841,7 +1898,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         ride.goal.1 = ride.goal.1.min(ride_out);
         // dragging with the wheel held turns the view half a degree a pixel (the right button too: ours)
         let on_alert = alert_rows.iter().any(|r| r.0.contains(mouse));
-        if map_seen
+        if orbit
             && (!(on_log || on_alert) || drag.is_some())
             && (is_mouse_button_down(MouseButton::Right) || is_mouse_button_down(MouseButton::Middle))
         {
@@ -1849,15 +1906,15 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 if riding { &mut ride } else { &mut cam }.turn((mouse.x - prev.x) * 0.5f32.to_radians());
             }
             drag = Some(mouse);
-        } else if flying.is_none() || !free_keys || !is_mouse_button_down(MouseButton::Left) {
+        } else if flying.is_none() {
             drag = None;
         }
         // on a Mac, Command does what Ctrl does (`keys.rs`)
         let cmd = keys::MAC && (is_key_down(KeyCode::LeftSuper) || is_key_down(KeyCode::RightSuper));
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
         let ctrl = cmd || is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
-        // Only the active map or paused free camera receives camera input.
-        let camera_keys = (on_map || free_keys && flying.is_some()) && !painting && !choosing && !log.list.focus && !typing() && !caught();
+        // Only the active map or free camera receives camera input.
+        let camera_keys = on_map && !painting && !choosing && !log.list.focus && !typing() && !caught();
         let mods = held();
         let track = tool.track_stage();
         let train_selected = sel_train.is_some();
@@ -1876,7 +1933,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         };
         let (movement, yaw, tilt, zoom) = camera_input(camera_down);
         let arrows = camera_down(KeyCode::F24) as i32 - camera_down(KeyCode::F23) as i32;
-        if on_map {
+        if on_ground {
             let (active, near, far) = if riding { (&mut ride, RIDE_DIST[0], ride_out) } else { (&mut cam, DIST[0], out) };
             let [closer, farther] = keys::ZOOM.map(is_key_down);
             let by = (zoom + (closer as i32 - farther as i32) as f32).clamp(-1.0, 1.0);
@@ -1906,10 +1963,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 mv += r * right + f * ahead;
             }
         }
-        let mut push = if map_seen { mv * pan } else { Vec2::ZERO } + pan_by.unwrap_or_default();
+        let mut push = if orbit { mv * pan } else { Vec2::ZERO } + pan_by.unwrap_or_default();
         // the pointer at the window's edge or past it scrolls too, once it has moved
         pointer_moved |= mouse_delta_position() != Vec2::ZERO;
-        if !cfg!(target_os = "ios") && pointer_moved && mouse_pin.is_none() && shot.is_none() && map_seen {
+        if !cfg!(target_os = "ios") && pointer_moved && mouse_pin.is_none() && shot.is_none() && orbit {
             let [right, down] = screen::edges();
             push += (r * right - f * down) * edge;
         }
@@ -1920,25 +1977,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 cam.target = p.extend(cam.target.z);
             }
         }
-        // `--follow`: keep the first train in view
         if sel_train.is_some_and(|i| i >= game.trains.len()) {
             (sel_train, lock_train) = (None, false);
         }
-        if flying.is_none() {
-            cam.glide(&game.world, dt);
-            #[cfg(target_os = "ios")]
-            if on_map && !riding {
-                ipad::camera(&mut cam, out, game.world.map_half());
-            }
-        } else if free_keys {
-            let mut turn = Vec2::ZERO;
-            if is_mouse_button_down(MouseButton::Left) {
-                turn = drag.map_or(Vec2::ZERO, |from| mouse - from);
-                drag = Some(mouse);
-            }
-            let push = SCROLL_KEYS.iter().take(4).filter(|k| camera_down(k.0)).fold(Vec2::ZERO, |v, k| v + vec2(k.1, k.2));
-            turn += vec2((yaw + arrows as f32) * 100.0, tilt * 45.0) * (dt / 0.15);
-            cam.fly(push + movement + Vec2::Y * zoom, turn, shift || ctrl, dt);
+        cam.glide(&game.world, dt);
+        #[cfg(target_os = "ios")]
+        if on_map && !riding && flying.is_none() {
+            ipad::camera(&mut cam, out, game.world.map_half());
         }
 
         // the action bar stands for the number keys and M, G, N; with the menu open only its own button works
@@ -2018,21 +2063,21 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
         }
         if key(KeyCode::Key1) || (key(KeyCode::B) && sel_train.is_none()) || act(1) {
-            tool = Tool::Station;
+            (tool, flying, drag) = (Tool::Station, None, None);
             message.clear();
         }
         if key(KeyCode::Key2) || key(KeyCode::T) || act(ui::act::TRACK) {
-            tool = Tool::Track(None);
+            (tool, flying, drag) = (Tool::Track(None), None, None);
             message.clear();
         }
         if key(KeyCode::D) || act(ui::act::PARALLEL) {
-            tool = Tool::Parallel(None);
+            (tool, flying, drag) = (Tool::Parallel(None), None, None);
             message.clear();
         }
         if on_map && (is_key_pressed(KeyCode::F9) || cmd_shift(KeyCode::S)) {
             save_to = Some(quick_save_path());
         }
-        game.view = Some(flying.as_ref().unwrap_or(&cam).view());
+        game.view = Some(cam.view());
         if let Some(path) = save_to {
             match game.save_game(&path) {
                 Ok(()) => {
@@ -2042,7 +2087,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     }
                     game.note(SAVED);
                 }
-                Err(e) => not_saved(&path, &e).await,
+                Err(e) => {
+                    drag = None;
+                    not_saved(&path, &e).await;
+                }
             }
         }
         // asks first, and only when there is a quick save
@@ -2050,6 +2098,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             (on_map || game.goals.over && !menu) && (is_key_pressed(KeyCode::F12) || cmd_shift(KeyCode::L)) && quick_save_path().exists();
         let mut load = None;
         if let Some(path) = load_from {
+            drag = None;
             // a save of another map brings its own land
             // (and the same map the land as it was before any track)
             let (folder, layout) = Game::saved_map(install, &path).unwrap_or((game.world.files.folder.clone(), game.world.layout));
@@ -2083,9 +2132,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     }
                     news_seen = game.news.len();
                     small_map = None;
+                    scenery = Scenery::load(install);
+                    clutter = None;
                     clutter_stale = Some(0.0);
                     (sel_train, lock_train) = (None, false);
-                    cam = flying.take().unwrap_or(cam);
+                    (flying, held_from, on_minimap) = (None, [None; 2], false);
                     cam.see(game.view.as_ref());
                     if game.view.is_none()
                         && let Some(s) = game.net.stations.iter().position(|s| s.owner == 0)
@@ -2100,6 +2151,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     match models.as_mut().filter(|_| same_map) {
                         Some(m) => m.reload(),
                         None => models = Models::new(install, &game.world),
+                    }
+                    #[cfg(target_os = "ios")]
+                    if let Some(m) = &mut models {
+                        m.sync_track(&game);
+                        m.sync_buildings(&mut game, &[], None);
+                        m.prepare_trains(&game, &loading, &mut uitex).await;
                     }
                     fields = smr_game::fields::Fields::new(install, &game.world, &game.net).map_err(|e| eprintln!("grain: {e:#}")).ok();
                     plan_ground = (self::plan_key(&[]), None, 0.0);
@@ -2126,7 +2183,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             };
         }
         if key(KeyCode::Key4) || act(2) {
-            tool = Tool::Signal;
+            (tool, flying, drag) = (Tool::Signal, None, None);
             message.clear();
         }
         if key(KeyCode::Key3) || key(KeyCode::R) || act(3) {
@@ -2160,6 +2217,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if let Some(Some(gamelist::Picked(i, again))) = taken {
                 // a second click brings the view over the train
                 if again {
+                    (flying, drag) = (None, None);
                     let p = game.trains[i].pose(&game.net, game.trains[i].shown).0;
                     cam.goal.0 = vec2(p[0], p[1]);
                 }
@@ -2215,6 +2273,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         if opts.trees != trees {
             (trees, clutter_stale) = (opts.trees, Some(0.0));
+            if let Some(scene) = &mut scenery {
+                scene.scan = None;
+            }
         }
         let gains = opts.gains();
         if let Some(s) = sfx.as_mut() {
@@ -2285,6 +2346,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             let own: Vec<usize> = game.trains_in_order().into_iter().filter(|&i| game.trains[i].owner == 0).collect();
             let next = own.iter().position(|&i| sel_train == Some(i)).map_or(0, |k| (k + 1) % own.len());
             if let Some(&i) = own.get(next) {
+                (flying, drag) = (None, None);
                 // another train than the locked one frees the camera
                 lock_train &= sel_train == Some(i);
                 (sel_train, selected) = (Some(i), None);
@@ -2296,6 +2358,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if key(KeyCode::Comma) {
             let own: Vec<usize> = (0..game.net.stations.len()).filter(|&s| game.net.stations[s].owner == 0).collect();
             if let Some(s) = own.iter().copied().find(|&s| selected.is_some_and(|x| s > x)).or(own.first().copied()) {
+                (flying, drag) = (None, None);
                 (sel_train, lock_train, selected) = (None, false, Some(s));
                 let p = game.station_xyz(s);
                 cam.goal.0 = vec2(p[0], p[1]);
@@ -2306,6 +2369,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if let Some(i) = sel_train.filter(|&i| i < game.trains.len() && game.trains[i].owner == 0) {
             if key(KeyCode::A) {
                 lock_train = !lock_train;
+                if lock_train {
+                    (flying, drag) = (None, None);
+                }
             }
             if key(KeyCode::C) && customize.is_none() {
                 customize = Some(Customize { tool: tool != Tool::Look, ..Customize::new(i, game.trains[i].look()) });
@@ -2329,6 +2395,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             // train, only that view turns
             Some(ui::act::CENTER) => {
                 if let Some(s) = game.net.stations.iter().position(|s| s.owner == 0) {
+                    (flying, drag) = (None, None);
                     let p = game.net.station_centre(s);
                     cam.goal.0 = vec2(p[0], p[1]);
                     let cam = if riding { &mut ride } else { &mut cam };
@@ -2369,6 +2436,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             };
             lock_train &= !press;
             if !still {
+                (flying, drag) = (None, None);
                 cam.goal.0 = vec2(p[0], p[1]);
                 cam.target = cam.goal.0.extend(cam.target.z);
             }
@@ -2457,10 +2525,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     (sel_train, lock_train) = (None, false);
                 }
                 Some(Ask::View(i)) => {
+                    (flying, drag) = (None, None);
                     (sel_train, lock_train, selected) = (Some(i), true, None);
                     reports.show(None);
                 }
                 Some(Ask::Industry(p)) => {
+                    (flying, drag) = (None, None);
                     lock_train = false;
                     let at = game.seen_at(p);
                     cam.goal.0 = vec2(at[0], at[1]);
@@ -2638,7 +2708,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 buy = None;
             }
         }
-        if (on_map || free_keys && flying.is_some()) && (is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Pause)) {
+        if on_map && (is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Pause)) {
             paused = !paused;
         }
         // + and - set the game speed, but the height of the track end while laying track
@@ -2707,7 +2777,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         built = now;
         // Auto Save every minute, not while the game stands; written as it goes on
-        if opts.auto_save && shot.is_none() && !held && saving.is_none() && get_time() - last_autosave > options::AUTOSAVE_SECONDS {
+        if opts.auto_save
+            && shot.is_none()
+            && !headless::on()
+            && !held
+            && saving.is_none()
+            && get_time() - last_autosave > options::AUTOSAVE_SECONDS
+        {
             last_autosave = get_time();
             let path = autosave_path();
             saving = Some((path.clone(), game.save_aside(path)));
@@ -2715,7 +2791,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if let Some((path, Ok(done))) = saving.as_ref().map(|s| (s.0.clone(), s.1.try_recv())) {
             match done {
                 Ok(()) => game.note(SAVED),
-                Err(e) => not_saved(&path, &e).await,
+                Err(e) => {
+                    drag = None;
+                    not_saved(&path, &e).await;
+                }
             }
             saving = None;
         }
@@ -2724,7 +2803,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             t.show(sim_clock);
         }
         // a camera locked to a train rides with it
-        let locked = if lock_train && flying.is_none() { sel_train.and_then(|i| game.trains.get(i)) } else { None };
+        let locked = if lock_train { sel_train.and_then(|i| game.trains.get(i)) } else { None };
         let riding = locked.is_some();
         if let Some(t) = locked {
             let p = models.as_ref().and_then(|m| m.train_point(t, &game)).unwrap_or_else(|| Vec3::from(t.pose(&game.net, t.shown).0));
@@ -2747,7 +2826,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 }
             } else if let Some(d) = buy.as_mut().filter(|d| d.popup) {
                 d.shut(&game);
-            } else if tool == Tool::Look && buy.is_none() && selected.is_none() && place.is_none() && picked.is_none() {
+            } else if buy.is_none()
+                && (flying.is_some() && menu_key || tool == Tool::Look && selected.is_none() && place.is_none() && picked.is_none())
+            {
                 game_menu = menu_key;
             } else {
                 picked = None;
@@ -2775,7 +2856,31 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if let Some(line) = script::ASKED.lock().unwrap().take() {
             self::answer(&line, &mut game, &mut cam);
         }
-        let view = if riding { ride } else { cam };
+        let can_fly = on_map
+            && !(game_menu || keys_help || window || game.goals.over)
+            && game.pending_takeover.is_none()
+            && buy.is_none()
+            && reports.open.is_none()
+            && (shot.is_some() || !pace::left());
+        if let Some(flight) = &mut flying {
+            if can_fly && !caught() {
+                let turn = if is_mouse_button_down(MouseButton::Left) {
+                    drag.as_mut().map_or(Vec2::ZERO, |from| mouse - std::mem::replace(from, mouse))
+                } else {
+                    drag = None;
+                    Vec2::ZERO
+                };
+                let push = SCROLL_KEYS.iter().take(4).filter(|k| camera_down(k.0)).fold(Vec2::ZERO, |v, k| v + vec2(k.1, k.2));
+                let turn = turn + vec2((yaw + arrows as f32) * 100.0, tilt * 45.0) * (dt / 0.15);
+                flight.fly(push + movement + Vec2::Y * zoom, turn, shift || ctrl, dt, game.world.map_half());
+                if camera_keys && is_key_pressed(KeyCode::N) {
+                    flight.face_north_in_place();
+                }
+            } else {
+                drag = None;
+            }
+        }
+        let view = flying.unwrap_or(if riding { ride } else { cam });
         smr_game::far::look(view.dist);
         let camera = view.camera();
         let matrix = camera.matrix();
@@ -2820,11 +2925,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 era_open = None;
             }
         }
-        let clicked = is_mouse_button_pressed(MouseButton::Left) && !ui_click && on_map;
+        let clicked = is_mouse_button_pressed(MouseButton::Left) && !ui_click && on_ground;
         // Delete or Backspace: sell the selected train or remove the selected track; a station goes only with its last track. It clicks when something went,
         // or else, with anything selected, gives the error sound
         let laying = tool.track_stage() == keys::TrackStage::Laying;
-        let delete = on_map && (is_key_pressed(KeyCode::Delete) || (is_key_pressed(keys::REMOVE) && !laying));
+        let delete = on_ground && (is_key_pressed(KeyCode::Delete) || (is_key_pressed(keys::REMOVE) && !laying));
         let mut sold = None;
         if delete && let Some(i) = sel_train.filter(|&i| i < game.trains.len()) {
             sold = Some(false);
@@ -2903,6 +3008,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 }
                 (Act::Lock, Some(_)) => {
                     lock_train = !lock_train;
+                    if lock_train {
+                        (flying, drag) = (None, None);
+                    }
                     Ok(String::new())
                 }
                 (Act::Scrap, Some(i)) => {
@@ -2961,7 +3069,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
         }
         // end of game: Continue Playing or Quit
-        if game.goals.over && !menu && is_mouse_button_pressed(MouseButton::Left) {
+        if end_open && !menu && is_mouse_button_pressed(MouseButton::Left) {
             let (cont, quit) = end_buttons();
             let m = vec2(mouse.x, mouse.y);
             if cont.contains(m) && !game.players[0].out {
@@ -3046,6 +3154,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 }
             }
             if let Some(p) = go {
+                (flying, drag) = (None, None);
                 cam.goal.0 = vec2(p[0], p[1]);
             }
         }
@@ -3059,7 +3168,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         match top_hit {
             Some(TopButton::North) => {
                 if on_map {
-                    if riding { &mut ride } else { &mut cam }.north();
+                    if let Some(flight) = &mut flying {
+                        flight.face_north_in_place();
+                    } else {
+                        if riding { &mut ride } else { &mut cam }.north();
+                    }
                 }
             }
             Some(TopButton::Plate(p)) => shares_open[p] = !shares_open[p],
@@ -3072,6 +3185,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             Some(TopButton::AuctionGoto) => {
                 if let Some(a) = &game.auction {
                     let at = game.seen_at(game.world.cities.len() + a.industry);
+                    (flying, drag) = (None, None);
                     lock_train = false;
                     cam.goal.0 = vec2(at[0], at[1]);
                 }
@@ -3094,7 +3208,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             || list.rect(&game).contains(mouse)
             || top_buttons.iter().any(|b| b.0.contains(mouse))
             || subject.is_some_and(|what| slide::hit(&game, what, slide_page, mouse).is_some());
-        if is_mouse_button_pressed(MouseButton::Right) && !on_window {
+        // A left drag turns Free Camera only if it began on the ground, outside the UI.
+        // The pointer is never grabbed, so windows can take the next press.
+        if can_fly && flying.is_some() && !on_window && !ui_click && is_mouse_button_pressed(MouseButton::Left) {
+            drag = Some(mouse);
+        }
+        if on_ground && is_mouse_button_pressed(MouseButton::Right) && !on_window {
             held_from[1] = Some(mouse);
         }
         let up = |from: &mut Option<Vec2>, b| from.take_if(|_| !is_mouse_button_down(b)).filter(|_| !on_window);
@@ -3103,14 +3222,20 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let right_click = up(&mut held_from[1], MouseButton::Right).is_some_and(|p| p.distance(mouse) < 5.0);
         // look tool: click a train, a station, a place or rails to inspect it; a train comes
         // before the place it stands at
-        let near_train = models.as_mut().filter(|_| on_map && !hud.covers(mouse)).and_then(|m| m.train_under(&game, ro, rd));
+        let near_train = models.as_mut().filter(|_| on_ground && !hud.covers(mouse)).and_then(|m| m.train_under(&game, ro, rd));
         // each as its producer
         let places = models
             .as_ref()
-            .filter(|_| map_seen && !on_paint && near_train.is_none() && !hud.covers(mouse) && !list.rect(&game).contains(mouse));
+            .filter(|_| orbit && !on_paint && near_train.is_none() && !hud.covers(mouse) && !list.rect(&game).contains(mouse));
         let works = places.and_then(|m| m.works.under_ray(&game.world, ro, rd)).map(|(i, far)| (game.world.cities.len() + i, far));
         let city = places.and_then(|m| m.city_under(ro, rd));
-        pointed = works.or(city).map(|p| p.0).map(|p| pointed.filter(|q| q.0 == p).unwrap_or((p, get_time())));
+        // A lifted finger leaves no hover target. Otherwise the last tap
+        // opens detail panels as unrelated towns pan underneath it.
+        #[cfg(target_os = "ios")]
+        let hover = ipad::click();
+        #[cfg(not(target_os = "ios"))]
+        let hover = true;
+        pointed = works.or(city).filter(|_| hover).map(|p| p.0).map(|p| pointed.filter(|q| q.0 == p).unwrap_or((p, get_time())));
         if right_click && tool != Tool::Look {
             // the right button puts a tool away
             tool = Tool::Look;
@@ -3172,7 +3297,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         laid = laying;
         // next / previous open end of your track: first the nearest to the cursor,
         // the camera goes there when it is out of sight
-        if matches!(tool, Tool::Track(_) | Tool::TrackFree(_) | Tool::TrackCut(..)) && lay.hold.is_none() && on_map {
+        if matches!(tool, Tool::Track(_) | Tool::TrackFree(_) | Tool::TrackCut(..)) && lay.hold.is_none() && on_ground {
             let step = is_key_pressed(KeyCode::X) as i32 - is_key_pressed(KeyCode::Z) as i32;
             let ends = game.net.open_ends(0);
             if step != 0 && !ends.is_empty() {
@@ -3503,7 +3628,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // ---------- 3D ----------
         terrain.free_replaced();
         if opts.zoom_out > 1
-            && let Err(e) = terrain.from_far(&game.world)
+            && let Err(e) = terrain.extend_far(&game.world, if cfg!(target_os = "ios") { 2 } else { usize::MAX })
         {
             eprintln!("the ground from far out: {e:#}");
         }
@@ -3518,6 +3643,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
             eprintln!("terrain refresh {:?}: {:?}", r, t0.elapsed());
             clutter_stale = Some(get_time());
+            if let Some(scene) = &mut scenery {
+                scene.scan = None;
+            }
             if let Some(f) = &mut fields {
                 f.tend(&game.world, &game.net);
             }
@@ -3535,14 +3663,17 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 (plan_key, now, get_time())
             });
         }
-        if clutter_stale.is_some_and(|t| get_time() - t > 1.0) {
-            clutter_stale = None;
-            let t0 = std::time::Instant::now();
-            if let Some(m) = models.as_mut() {
-                clutter = build_clutter(m, install, &game.world, trees);
+        if let (Some(at), Some(scene), Some(m)) = (clutter_stale, &mut scenery, &mut models)
+            && (at == 0. || get_time() - at > 1.0)
+        {
+            // Keep the old buffers visible until the replacement is whole.
+            let rows = if cfg!(target_os = "ios") && clutter.is_some() { 32 } else { game.world.grid };
+            let next = scene.advance(m, &game.world, trees, rows);
+            if scene.scan.is_none() {
+                clutter = next;
                 clutter_built += 1;
+                clutter_stale = None;
             }
-            eprintln!("clutter rebuild: {:?}", t0.elapsed());
         }
         if let Some(m) = models.as_mut() {
             m.sync_buildings(&mut game, &plan, ghost_station);
@@ -3828,16 +3959,14 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let chosen = place.or(selected.and_then(|s| game.station_producers(s).first().copied()));
         let camera_at = Vec3::from(camera.position);
         let eye = labels::Eye { matrix: &matrix, at: camera_at, ahead: (camera.target - camera_at).normalize() };
-        // (the free camera has no interface: the original of version 1.1)
-        let bare = flying.is_some();
-        if !bare {
-            let mut panels = hud.panels().to_vec();
-            panels.push(list.rect(&game));
-            #[cfg(target_os = "ios")]
-            panels.push(ipad::toolbar_bounds(8));
-            panels.extend(top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window).then_some(rect)));
-            labels::names(&game, &mut uitex, &eye, focus, chosen, &panels);
-        }
+        let mut panels = hud.panels().to_vec();
+        panels.push(list.rect(&game));
+        #[cfg(target_os = "ios")]
+        panels.push(ipad::toolbar_bounds(tool));
+        panels.extend(
+            top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window | TopButton::North).then_some(rect)),
+        );
+        labels::names(&game, &mut uitex, &eye, focus, chosen, &panels);
         // the places it trades with, after a moment of pointing
         let trade = chosen
             .or(pointed.filter(|p| get_time() - p.1 >= labels::PATIENCE || shot.is_some()).map(|p| p.0))
@@ -3854,7 +3983,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
             labels::pointers(&game, &mut uitex, &eye, &trade, &panels, middle);
         }
-        for (p, text, gain, since) in floats.iter().filter(|_| !bare) {
+        for (p, text, gain, since) in &floats {
             if let Some(s) = project(&matrix, *p) {
                 toolui::rising(text, s, *gain, get_time() - since);
             }
@@ -3919,9 +4048,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         alert_rows.clear();
         let mut alert_y = 47.0;
         let own = (!line.is_empty()).then_some((line.as_str(), None));
-        for (line, k) in
-            own.into_iter().chain(game.column.iter().map(|a| (game.news[a.message].as_str(), Some(a.message)))).filter(|_| !bare)
-        {
+        for (line, k) in own.into_iter().chain(game.column.iter().map(|a| (game.news[a.message].as_str(), Some(a.message)))) {
             let icon = k.map(|_| alert_icon(line));
             let row = toolui::alert(&game, &mut uitex, icon, line, alert_y, mouse);
             if let Some(k) = k {
@@ -3931,12 +4058,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         top_buttons.clear();
         //
-        let plates_left = if !bare && !game.level().train_table {
+        let plates_left = if !game.level().train_table {
             tradeui::draw_plates(&game, &mut uitex, &shares_open, mouse, &mut top_buttons)
         } else {
             screen_width()
         };
-        if !bare && reports.open.is_none() && buy.is_none() {
+        if reports.open.is_none() && buy.is_none() {
             tradeui::compass(plates_left, view.yaw, mouse, &mut top_buttons);
         }
         let painting = buy.is_none() && customize.as_ref().is_some_and(|c| c.report == reports.open.is_some());
@@ -4003,7 +4130,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             } else {
                 (money(game.players[0].cash), long_date(&game.calendar))
             };
-            if !covered && !bare {
+            if !covered {
                 slide::back(&mut uitex, slide_now.is_some());
                 list.draw(&game, &mut uitex, &opts, sel_train, mouse);
                 hud.draw(mouse, &on, &cash_txt, &date_txt, speed, signal.as_ref());
@@ -4013,11 +4140,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
             let screen = debug::Screen { camera: view.line(), tool: tool_name, speed: time_scale, paused };
             debug.draw(&game, &matrix, mouse, &screen);
-            if time_scale > 2.0 && !covered && !bare {
+            if time_scale > 2.0 && !covered {
                 // the original has no icon above fast
                 ui::text_shadow(&format!("{time_scale:.0}x"), screen_width() - 118.0, 54.0, 18.0, YELLOW);
             }
-            if !covered && !bare {
+            if !covered {
                 let marked = list.marked(&game, mouse).map(|g| (g, uitex.get("NeedGoodsHere.tga")));
                 ui::draw_minimap(
                     small_map.as_ref().map(|m| &m.2.picture.texture),
@@ -4029,7 +4156,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 );
             }
         }
-        if log.open && buy.is_none() && !covered && !bare {
+        if log.open && buy.is_none() && !covered {
             log.draw(&game, &mut uitex, if on_name || on_cities { vec2(-1.0, -1.0) } else { mouse });
         }
         if let Some(d) = &buy {
@@ -4040,16 +4167,14 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if let Some(ask) = &route_ask {
                 draw_route_ask(ask, mouse);
             }
-        } else if covered || bare {
-            // nothing beside the report screen or in the free camera's view
-        } else if let Some(what) = slide_now {
+        } else if let Some(what) = slide_now.filter(|_| !covered) {
             slide::draw(&game, what, slide_page, lock_train, &mut uitex, &opts, mouse);
         }
         if on_name || on_cities {
             tips::none();
         }
         for cities in [!cities_first, cities_first] {
-            if buy.is_some() || covered || bare {
+            if buy.is_some() || covered {
                 break;
             }
             let hand = |on: bool| if on { mouse } else { vec2(-1.0, -1.0) };
@@ -4114,7 +4239,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let closing = !others && !monkey::on() && quit::take();
         if others || closing {
             train_sounds.hold();
-            // a button let go in a window lays no track
+            // A button held through a window does not turn the view or lay track.
+            drag = None;
             lay = Lay::default();
         }
         // a page sounds as it opens, even with its alert off; that of a new engine
@@ -4183,12 +4309,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         if ask_rules {
             let start = game.rules.clone();
-            let all = smr_game::world::engines(install).unwrap_or_default();
-            if let Some(rules) = rulesui::choose(&mut uitex, install, &all, opts.metric, &start, Some(&mut game)).await
-                && rules != start
-            {
-                game.set_rules(rules);
-                message = format!("Rules: {}", rulesui::name_of(&game.rules));
+            let levels = game.world.difficulties.clone();
+            let choice = rulesui::choose(&mut uitex, install, opts.metric, &levels, (game.difficulty, &start), Some(&mut game)).await;
+            if let Some((level, rules)) = choice {
+                game.change_rules(level, rules);
+                if game.rules != start {
+                    message = format!("Rules: {}", rulesui::name_of(&game.rules));
+                }
             }
         }
         if ask_save {
@@ -4236,6 +4363,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             let words = if let Some(words) = scripted_report {
                 Some((words.clone(), vec![mouse]))
             } else if asked {
+                drag = None;
                 debug::ask_comment().await
             } else {
                 Some(("(written by itself: the health check found a problem)".to_string(), Vec::new()))
@@ -4260,14 +4388,22 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         for (_, path) in more_shots.iter().filter(|s| s.0 == frame) {
             screen_picture().export_png(&path.to_string_lossy());
         }
+        if let Some(path) = headless::cli().shot_path(frame) {
+            screen_picture().export_png(&path.to_string_lossy());
+        }
         if let Some(path) = &shot
             && frame == shot_frame
         {
             screen_picture().export_png(path);
-            println!("{}", debug.frame_summary());
-            if let Some(t) = perf::table() {
-                println!("{t}");
+        }
+        if headless::cli().stop_frame(args, shot.is_some()) == Some(frame) {
+            if shot.is_some() || headless::cli().shots.is_some() {
+                println!("{}", debug.frame_summary());
+                if let Some(t) = perf::table() {
+                    println!("{t}");
+                }
             }
+            headless::finish();
             return After::Quit;
         }
         #[cfg(target_os = "ios")]
@@ -4340,8 +4476,17 @@ struct Rolling {
 struct Pulled {
     logo: u8,
     tender: (Option<String>, Option<Rc<Rolling>>),
-    cars: Vec<(usize, String, Option<Rc<Rolling>>)>,
+    cars: Vec<PulledCar>,
 }
+
+struct PulledCar {
+    good: usize,
+    style: String,
+    steel: Option<steel::Size>,
+    model: Option<Rc<Rolling>>,
+}
+
+type VehicleFiles = (String, String, f32, Option<steel::Size>);
 
 /// The tender and the wagons.
 type Towed = (Option<Rc<Rolling>>, Vec<Option<Rc<Rolling>>>);
@@ -4558,22 +4703,33 @@ impl Models {
     }
 
     /// A tender or wagon (its bounding box where its hookups are missing), with its `RunLength`.
-    fn vehicle(&mut self, kfm: &str, dummies: &str, turn: f32, logo: u8) -> Option<Rc<Rolling>> {
-        let key = vehicle_key(kfm, dummies, logo);
+    fn vehicle(&mut self, files: &VehicleFiles, logo: u8) -> Option<Rc<Rolling>> {
+        let (kfm, dummies, turn, steel) = files;
+        let key = vehicle_key(files, logo);
         if !self.vehicles.contains_key(&key) {
-            let v = self.cache.body(kfm, || Body::load(&self.assets, kfm, &wagons::EVENTS)).map(|body| {
+            let mut hooks = smr_game::model::Couplings::load(&self.assets, dummies, kfm);
+            let by = steel.zip(hooks.as_mut()).map_or([0.0; 2], |(size, c)| size.fit(c));
+            let v = self.cache.wagon(&self.assets, kfm, *steel, by).map(|body| {
                 let gpu = self.cache.posed(&self.assets, &body.nif, &body.model, Some(logo));
                 let (min, max) = (gpu.min.y, gpu.max.y);
-                let couplings = smr_game::model::Couplings::load(&self.assets, dummies, kfm).unwrap_or(smr_game::model::Couplings {
-                    front: max,
-                    back: min,
-                    pivots: [max * 0.6, min * 0.6],
-                });
+                let couplings = hooks.unwrap_or(smr_game::model::Couplings { front: max, back: min, pivots: [max * 0.6, min * 0.6] });
                 Rc::new(Rolling { body, gpu, couplings, turn: turn.max(1.0) })
             });
             self.vehicles.insert(key.clone(), v);
         }
         self.vehicles[&key].clone()
+    }
+
+    /// Load each existing consist once before the first animated frame.
+    #[cfg(target_os = "ios")]
+    async fn prepare_trains(&mut self, game: &Game, loading: &loading::Loading, tex: &mut ui::UiTex) {
+        self.cache.get(&self.assets, "trackendblock.nif");
+        for trains in game.trains.chunks(8) {
+            for train in trains {
+                self.whole(train);
+            }
+            loading.step(tex, 8).await;
+        }
     }
 
     /// May another model of this train be read now? Of a new one it is one in a frame, so that it
@@ -4601,32 +4757,39 @@ impl Models {
             p.logo == logo
                 && p.tender.0 == t.engine.tender
                 && p.cars.len() == t.cars.len()
-                && p.cars.iter().zip(&t.cars).all(|(p, c)| p.0 == c.good && p.1 == *c.body.as_ref().map_or(&t.engine.car, |b| &b.style))
+                && p.cars.iter().zip(&t.cars).all(|(p, c)| {
+                    p.good == c.good && p.style == *c.body.as_ref().map_or(&t.engine.car, |b| &b.style) && p.steel == steel::Size::of(c)
+                })
         };
         if let Some(p) = self.pulled.get(&t.id).filter(same) {
-            return Some((p.tender.1.clone(), p.cars.iter().map(|c| c.2.clone()).collect()));
+            return Some((p.tender.1.clone(), p.cars.iter().map(|c| c.model.clone()).collect()));
         }
         let tender = t
             .engine
             .tender
             .as_ref()
             .and_then(|n| self.tenders.iter().find(|c| c.name == *n))
-            .map(|c| (c.kfm.clone(), c.dummies.clone(), c.run_length));
+            .map(|c| (c.kfm.clone(), c.dummies.clone(), c.run_length, None));
         let car = |c: &smr_game::economy::Car| {
             let kind = self.cars.get(c.good).or(self.cars.first())?;
             let (kfm, dummies) = smr_game::world::car_variant(&self.assets, &kind.kfm, &kind.dummies, &style(c));
-            Some((kfm, dummies, kind.run_length))
+            Some((kfm, dummies, kind.run_length, steel::Size::of(c)))
         };
         let cars: Vec<_> = t.cars.iter().map(car).collect();
-        for (kfm, dummies, turn) in tender.iter().chain(cars.iter().flatten()) {
-            if !self.vehicles.contains_key(&vehicle_key(kfm, dummies, logo)) {
-                self.reads(t).then(|| self.vehicle(kfm, dummies, *turn, logo))?;
+        for files in tender.iter().chain(cars.iter().flatten()) {
+            if !self.vehicles.contains_key(&vehicle_key(files, logo)) {
+                self.reads(t).then(|| self.vehicle(files, logo))?;
             }
         }
-        let mut get = |v: Option<(String, String, f32)>| v.and_then(|(kfm, dummies, turn)| self.vehicle(&kfm, &dummies, turn, logo));
+        let mut get = |v: Option<VehicleFiles>| v.and_then(|files| self.vehicle(&files, logo));
         let tender = get(tender);
         let cars: Vec<_> = cars.into_iter().map(get).collect();
-        let known = t.cars.iter().zip(&cars).map(|(c, r)| (c.good, style(c), r.clone())).collect();
+        let known = t
+            .cars
+            .iter()
+            .zip(&cars)
+            .map(|(c, r)| PulledCar { good: c.good, style: style(c), steel: steel::Size::of(c), model: r.clone() })
+            .collect();
         self.pulled.insert(t.id, Pulled { logo, tender: (t.engine.tender.clone(), tender.clone()), cars: known });
         Some((tender, cars))
     }
@@ -4636,7 +4799,7 @@ impl Models {
         let d = d.normalize();
         let mut hit = |t: &Train| {
             let from = v3(t.pose(&game.net, t.shown).0) - o;
-            if (from - d * from.dot(d)).length() > 2500.0 {
+            if (from - d * from.dot(d)).length() > t.length().max(2500.0) {
                 return false;
             }
             let Some((tender, cars)) = self.whole(t) else { return false };
@@ -5419,7 +5582,7 @@ impl Models {
 
 /// Whether any of a train may be in view.
 fn train_near(t: &Train, game: &Game, view: &smr_game::frustum::Frustum) -> bool {
-    t.locate_past(&game.net, t.shown).is_none_or(|(piece, s)| view.sees_sphere(rail_point(game, piece, s), 2500.0))
+    t.locate_past(&game.net, t.shown).is_none_or(|(piece, s)| view.sees_sphere(rail_point(game, piece, s), t.length().max(2500.0)))
 }
 
 /// Where the first industry of this kind in the country is.
@@ -5492,7 +5655,7 @@ fn answer(line: &str, game: &mut Game, cam: &mut Cam) {
             match game.buy_train_with(engine, from, to, &goods) {
                 Ok(t) => {
                     for g in goods {
-                        let car = game.trains[t].engine.new_car(g);
+                        let car = game.new_car(&game.trains[t].engine, g);
                         game.trains[t].cars.push(smr_game::economy::Car { amount: 1.0, ..car });
                     }
                     // until it has gone its own length, or as far as the line lets it
@@ -5520,35 +5683,54 @@ fn answer(line: &str, game: &mut Game, cam: &mut Cam) {
 }
 
 /// Trees, rocks and shrubs from the atlas, instanced on the GPU.
-fn build_clutter(
-    m: &mut Models,
-    install: &std::path::Path,
-    world: &smr_game::world::World,
-    density: u8,
-) -> Option<smr_game::render_model::Instanced> {
-    use smr_game::clutter::{ClutterSets, place};
-    let sets = ClutterSets::load(install).map_err(|e| eprintln!("clutter: {e:#}")).ok()?;
-    // none beside an industry in the country
-    let keep_out: Vec<([f32; 2], f32)> =
-        world.industries.iter().filter(|i| i.city.is_none()).map(|i| (i.at(), world.industry_types[i.ty].half_diag)).collect();
-    let groups: Vec<InstGroup> = place(world, &sets, density.into(), &keep_out)
-        .into_iter()
-        .map(|((kind, k), instances)| {
-            let list = match kind {
-                0 => &sets.trees,
-                1 => &sets.rocks,
-                _ => &sets.shrubs,
-            };
-            InstGroup {
-                nif: list[k].nif.clone(),
-                instances,
-                shading: InstShading::Clutter { textures: sets.textures[kind as usize].clone(), weights: list[k].weights },
-            }
-        })
-        .collect();
-    let inst = m.cache.instanced(&m.assets, &groups)?;
-    eprintln!("clutter: {} instances", inst.instance_count());
-    Some(inst)
+struct Scenery {
+    sets: smr_game::clutter::ClutterSets,
+    scan: Option<SceneryScan>,
+}
+
+struct SceneryScan {
+    job: smr_game::clutter::Scatter,
+    keep_out: Vec<([f32; 2], f32)>,
+}
+
+impl Scenery {
+    fn load(install: &std::path::Path) -> Option<Self> {
+        let sets = smr_game::clutter::ClutterSets::load(install).map_err(|e| eprintln!("clutter: {e:#}")).ok()?;
+        Some(Self { sets, scan: None })
+    }
+
+    fn advance(&mut self, m: &mut Models, world: &World, density: u8, rows: usize) -> Option<smr_game::render_model::Instanced> {
+        let sets = &self.sets;
+        let SceneryScan { job, keep_out } = self.scan.get_or_insert_with(|| {
+            let keep_out: Vec<([f32; 2], f32)> =
+                world.industries.iter().filter(|i| i.city.is_none()).map(|i| (i.at(), world.industry_types[i.ty].half_diag)).collect();
+            SceneryScan { job: Default::default(), keep_out }
+        });
+        if !job.advance(world, sets, density.into(), keep_out, rows) {
+            return None;
+        }
+        let groups: Vec<InstGroup> = self
+            .scan
+            .take()
+            .unwrap()
+            .job
+            .finish()
+            .into_iter()
+            .map(|((kind, k), instances)| {
+                let list = match kind {
+                    0 => &sets.trees,
+                    1 => &sets.rocks,
+                    _ => &sets.shrubs,
+                };
+                InstGroup {
+                    nif: list[k].nif.clone(),
+                    instances,
+                    shading: InstShading::Clutter { textures: sets.textures[kind as usize].clone(), weights: list[k].weights },
+                }
+            })
+            .collect();
+        m.cache.instanced(&m.assets, &groups)
+    }
 }
 
 /// Top of the rails at arc length `s` of a piece.
@@ -5638,7 +5820,7 @@ impl Behind {
             && let Some(p) = args.iter().position(|a| a == "--window-shot").and_then(|i| args.get(i + 1))
         {
             screen_picture().export_png(p);
-            std::process::exit(0);
+            headless::exit(0);
         }
         next_frame().await;
     }
@@ -5734,9 +5916,10 @@ fn vehicle_place(t: &Train, game: &Game, front: f32, c: &smr_game::model::Coupli
     Some((b + (a - b) * (-pb / (pf - pb)), (h, lean)))
 }
 
-/// Tenders and wagons are built per model and logo.
-fn vehicle_key(kfm: &str, dummies: &str, logo: u8) -> String {
-    format!("{kfm}|{dummies}|{logo}")
+/// Tenders and wagons are built per model, length and logo.
+fn vehicle_key((kfm, dummies, _, steel): &VehicleFiles, logo: u8) -> String {
+    let key = format!("{kfm}|{dummies}|{logo}");
+    if let Some(size) = steel { size.key(&key) } else { key }
 }
 
 /// Engine models are built per engine, skin and logo.
@@ -6686,6 +6869,47 @@ mod tests {
         assert!((ride.dist - RIDE_DIST[0]).abs() < 0.1);
         assert_eq!((main.target, main.goal), (train, (train.truncate(), DIST[0], 1.0)));
         assert!(ride.floor > OVER_GROUND);
+    }
+
+    #[test]
+    fn free_camera_starts_at_the_visible_eye_and_turns_in_place() {
+        let cam = Cam {
+            target: Vec3::ZERO,
+            dist: 8000.0,
+            yaw: 1.0,
+            pitch: 0.5,
+            manual_pitch: false,
+            goal: (Vec2::ZERO, 8000.0, 1.0),
+            free: false,
+            floor: 4500.0,
+        };
+        let mut flight = cam.for_flight();
+        let eye = cam.eye().truncate().extend(cam.floor);
+        assert!(flight.eye().distance(eye) < 0.01);
+        flight.fly(Vec2::ZERO, vec2(300.0, 200.0), false, 1.0, 20_000.0);
+        assert!(flight.eye().distance(eye) < 0.01);
+        flight.face_north_in_place();
+        assert!(flight.eye().distance(eye) < 0.01);
+        assert!(flight.forward2().distance(Vec2::Y) < 0.00001);
+        assert_eq!((cam.target, cam.dist), (Vec3::ZERO, 8000.0));
+    }
+
+    #[test]
+    fn free_camera_stays_inside_the_map_and_can_fly_back() {
+        let mut flight = Cam {
+            target: vec3(500.0, 0.0, 1000.0),
+            dist: 500.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            manual_pitch: false,
+            goal: (Vec2::ZERO, 500.0, 0.0),
+            free: true,
+            floor: f32::MIN,
+        };
+        flight.fly(Vec2::Y, Vec2::ZERO, true, 1.0, 1000.0);
+        assert_eq!(flight.eye(), vec3(1000.0, 0.0, 1000.0));
+        flight.fly(-Vec2::Y, Vec2::ZERO, false, 1.0, 1000.0);
+        assert_eq!(flight.eye(), vec3(800.0, 0.0, 1000.0));
     }
 
     #[test]

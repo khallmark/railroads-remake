@@ -14,6 +14,10 @@ const GOLD: Color = Color::new(0.84, 0.70, 0.43, 1.0);
 /// Until a copy of the game is there; false: the player gives up. `state`: what has been found so far,
 /// `found`: it is a copy that can be played.
 pub async fn ask(mut state: String, mut found: bool) -> bool {
+    if crate::headless::on() {
+        eprintln!("{state}");
+        crate::headless::exit(2);
+    }
     let font = crate::debug::typing_font();
     let mut asked: Option<Receiver<Option<PathBuf>>> = None;
     loop {

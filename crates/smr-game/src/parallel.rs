@@ -92,29 +92,45 @@ fn going_on(net: &Network, p: PieceId, s: f32, owner: usize) -> Option<Start> {
 
 fn side_of(net: &Network, p: PieceId, s: f32, q: [f32; 2]) -> f32 {
     let at = beside(net, p, s, 0.0);
-    if at.h.cos() * (q[1] - at.p[1]) - at.h.sin() * (q[0] - at.p[0]) >= 0.0 { 1.0 } else { -1.0 }
+    if at.h.cos() * (q[1] - at.p[1]) - at.h.sin() * (q[0] - at.p[0]) > 0.0 { 1.0 } else { -1.0 }
 }
 
-/// Pick the base track under `cursor` (own track only) and the side the cursor is on; none where a track already lies on that side.
+/// The end of a track of `owner` nearest `p`, closer than `radius`.
+fn nearest_end(net: &Network, p: [f32; 2], radius: f32, owner: usize) -> Option<(PieceId, f32)> {
+    let mut best = (radius * radius, None);
+    for (k, piece) in net.pieces.iter().enumerate().filter(|x| x.1.owner == owner) {
+        for (n, s) in [(piece.a, 0.0), (piece.b, piece.curve.length)] {
+            let q = net.nodes[n].pos;
+            let d = (p[1] - q[1]).powi(2) + (p[0] - q[0]).powi(2);
+            if d < best.0 {
+                best = (d, Some((k, s)));
+            }
+        }
+    }
+    best.1
+}
+
+/// Pick the base track under `cursor` and the side the cursor is on; none where
+/// a track of the same owner already lies on that side. A rival's is not asked about.
 pub fn pick(game: &Game, cursor: [f32; 2]) -> Option<Start> {
     let net = &game.net;
-    let (piece, s, d) = nearest(net, cursor, PICK, None, Some(game.actor))?;
+    let own = Some(game.actor);
+    if let Some((piece, s)) = nearest_end(net, cursor, 30.0, game.actor)
+        && let Some(st) = going_on(net, piece, s, game.actor)
+    {
+        return Some(st);
+    }
+    let (piece, s, d) = nearest(net, cursor, PICK, None, own)?;
     if d < SNAP_START
         && let Some(st) = going_on(net, piece, s, game.actor)
     {
         return Some(st);
     }
     let side = side_of(net, piece, s, cursor);
-    let q = beside(net, piece, s, side * SPACING).p;
-    match nearest(net, [q[0], q[1]], PICK, Some(piece), None) {
-        // any track (own or rival) already occupies that side; own open end continues from it
-        Some((other, at, d)) if d < place(&net.pieces[piece].curve, [q[0], q[1]]).1 - 1.0 => {
-            if net.pieces[other].owner == game.actor {
-                going_on(net, other, at, game.actor)
-            } else {
-                None
-            }
-        }
+    let (base, q) = (beside(net, piece, s, 0.0).p, beside(net, piece, s, side * SPACING).p);
+    match nearest(net, [q[0], q[1]], PICK, Some(piece), own) {
+        // our own track already occupies that side; its open end continues from it
+        Some((other, at, d)) if d < (base[0] - q[0]).hypot(base[1] - q[1]) => going_on(net, other, at, game.actor),
         _ => Some(Start { piece, s, side }),
     }
 }
@@ -225,19 +241,9 @@ fn level_with_base<T>(f: impl FnOnce() -> T) -> T {
 }
 
 impl Game {
-    /// Where the piece to joint `i` ends: on our own track end near the last one (3D distance, non-full junction).
-    fn parallel_target(&self, pts: &[Joint], i: usize) -> Target {
-        let Joint { p, h } = pts[i];
-        let snap = if i + 1 == pts.len() { self.net.snap(&self.world, p, self.actor, None) } else { None };
-        snap.unwrap_or(Target::Turned([p[0], p[1]], p[2], h))
-    }
-
-    /// The open end of our own track the double track goes on from.
-    fn parallel_from(&self, pts: &[Joint]) -> Option<NodeId> {
-        self.net.node_near([pts[0].p[0], pts[0].p[1]], SNAP_START).filter(|&n| {
-            let at = &self.net.nodes[n].pieces;
-            at.len() == 1 && self.net.pieces[at[0]].owner == self.actor
-        })
+    /// The track of ours that the ends of a double track through `pts` meet.
+    fn parallel_ends(&self, pts: &[Joint]) -> [Option<Target>; 2] {
+        [pts[0], pts[pts.len() - 1]].map(|j| self.net.snap(&self.world, j.p, self.actor, None))
     }
 
     /// The pieces of the double track through `pts`. One that cannot be laid takes the rest with
@@ -246,15 +252,31 @@ impl Game {
         level_with_base(|| self.plain_parallel_quotes(pts))
     }
 
+    /// The plan keeps the direction of the base track also where it meets track of ours,
+    /// which none of its pieces crosses near there.
     fn plain_parallel_quotes(&self, pts: &[Joint]) -> Result<Vec<Quote>> {
-        let from = self.parallel_from(pts);
+        let ends = self.parallel_ends(pts);
+        let mut pts = pts.to_vec();
+        let last = pts.len() - 1;
+        let mut skip = Vec::new();
+        for (i, to) in [0, last].into_iter().zip(ends) {
+            let Some(to) = to else { continue };
+            pts[i].p = self.net.place_of(to);
+            skip.extend(self.net.target_attached(to));
+        }
+        if let [Some(a), Some(b)] = ends {
+            ensure!(a != b, "End must differ from the start");
+        }
+        // one laid over track that ends there would have to turn round (the original does)
+        if let Some(Target::Node(n)) = ends[1]
+            && let [q] = self.net.nodes[n].pieces[..]
+        {
+            ensure!(turn(self.net.away(q, n), pts[last].h) <= PI / 2.0, "Turn too sharp");
+        }
         let (mut plan, mut price, mut why) = (Vec::new(), Vec::new(), None);
-        for i in 1..pts.len() {
-            let q = match from {
-                Some(n) if i == 1 => self.quote(n, self.parallel_target(pts, i)),
-                _ => self.quote_headed(pts[i - 1].p, pts[i - 1].h, self.parallel_target(pts, i)),
-            };
-            match q {
+        for w in pts.windows(2) {
+            let to = Target::Turned([w[1].p[0], w[1].p[1]], w[1].p[2], w[1].h);
+            match self.quote_past(w[0].p, w[0].h, to, &skip) {
                 Ok(q) => {
                     plan.extend(q.plan.iter().map(|p| (p.curve.clone(), p.overlap)));
                     price.push(q);
@@ -286,16 +308,23 @@ impl Game {
         let quotes = self.parallel_quotes(pts)?;
         let cost: i64 = quotes.iter().map(|q| q.total).sum();
         ensure!(cost <= self.players[self.actor].cash, "Not enough cash ({} needed)", money(cost));
-        let share = Some(Quote::shares(&quotes, self.actor != 0));
-        let to = self.parallel_target(pts, 1);
-        let mut node = match self.parallel_from(pts) {
-            Some(n) => self.lay_track(n, to, share)?,
-            None => self.lay_track_headed(pts[0].p, pts[0].h, to, share)?,
+        let share = Quote::shares(&quotes, self.actor != 0);
+        let [from, end] = self.parallel_ends(pts);
+        let new = self.net.pieces.len();
+        let mut node = from.map(|t| self.join(t)).transpose()?;
+        let end = match (from, end) {
+            (Some(Target::Piece(p, s)), Some(to)) => Some(crate::game::after_cut(to, p, s, new)),
+            _ => end,
         };
-        for i in 2..pts.len() {
-            let to = self.parallel_target(pts, i);
-            match self.lay_track(node, to, share) {
-                Ok(n) => node = n,
+        let end = end.map(|t| self.join(t)).transpose()?;
+        // allowed and priced as a whole, no piece is asked about again
+        for (i, w) in pts.windows(2).enumerate() {
+            let to = match end {
+                Some(n) if i + 2 == pts.len() => Target::Node(n),
+                _ => Target::Turned([w[1].p[0], w[1].p[1]], w[1].p[2], w[1].h),
+            };
+            match self.lay_beside(node.ok_or(w[0]), to, share) {
+                Ok(n) => node = Some(n),
                 Err(e) => {
                     self.drop_station_signals();
                     return Err(e);
@@ -303,7 +332,7 @@ impl Game {
             }
         }
         self.drop_station_signals();
-        Ok(node)
+        node.context("no double track")
     }
 }
 
@@ -438,7 +467,7 @@ mod tests {
         assert_eq!((st.piece, st.side), (0, 1.0));
         assert!((st.s - 600.0).abs() < 27.0, "by the end of the base, {}", st.s);
         let pts = points(&g, st, [950.0, 150.0]).unwrap();
-        assert_eq!(g.parallel_from(&pts), Some(open));
+        assert_eq!(g.parallel_ends(&pts), [Some(Target::Node(open)), None]);
         // back over the track that is there: nothing
         assert!(points(&g, st, [200.0, 150.0]).is_none());
     }
@@ -517,7 +546,7 @@ mod tests {
         let p = g.net.add_piece(a, b, Curve::new([0.0, 0.0, 900.0], 0.0, [1000.0, 0.0, 900.0], 0.0).unwrap());
         g.net.remove_piece(p);
         let end = |x: f32| Joint { p: [x, 0.0, 900.0], h: PI };
-        assert!(matches!(g.parallel_target(&[end(2000.0), end(1000.0)], 1), Target::Turned(..)));
+        assert_eq!(g.parallel_ends(&[end(2000.0), end(1000.0)]), [None, None]);
     }
 
     #[test]
