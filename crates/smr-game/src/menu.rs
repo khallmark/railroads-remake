@@ -134,7 +134,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
     let mut random = [opts.last_land, opts.last_cities];
     let mut unlimited = false;
     let mut rules = opts.last_rules.clone().tidy();
-    let mut rules_name = crate::rulesui::name_of(&rules);
+    let mut rules_name = crate::rulesui::setup_name(&rules);
     // era indices of Start Year and End Year; one past the scenario's last era means the first
     let (mut first, mut last) = (opts.last_start, opts.last_end);
     let eras = list.get(pick).map_or(&[][..], |e| &e.eras);
@@ -248,11 +248,14 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
                 WHITE,
             );
         }
+        // Leave a gap before Map Size even with the longer Spanish routing label.
+        let routing_label = "Routing Difficulty Level:";
+        let column = (524.0 - 12.0 - ui::said(routing_label, 14.0, Face::Bold)).clamp(248.0, 281.0);
         for (label, x, y) in [
             ("Start Year", 76.0, 21.0),
             ("End Year", 76.0, 78.0),
-            ("Difficulty:", 281.0, 21.0),
-            ("Routing Difficulty Level:", 281.0, 78.0),
+            ("Difficulty:", column, 21.0),
+            (routing_label, column, 78.0),
             ("Map Size:", 524.0, 78.0),
             ("Number of AI Players:", 524.0, 21.0),
         ] {
@@ -275,11 +278,22 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
             vec!["Original city placement".to_string(), "Enhanced city placement".to_string()]
         };
         let selected = usize::from(fixed && enhanced && !original_sites);
+        // Custom rules show both the rule set and the difficulty in the closed box.
+        let level_width = if rules == Default::default() {
+            levels.iter().map(|d| ui::said(&d.name, 14., Face::Bold) + 40.).fold(162., f32::max).min(511.0 - column)
+        } else {
+            511.0 - column
+        };
         let combos = [
             (Combo::Start, at(77.0, 579.0, 84.0, ui::COMBO), start_years, first),
             (Combo::End, at(77.0, 636.0, 84.0, ui::COMBO), end_years, last),
-            (Combo::Difficulty, at(282.0, 579.0, 162.0, ui::COMBO), levels.iter().map(|d| d.name.clone()).collect(), difficulty),
-            (Combo::Routing, at(282.0, 636.0, 162.0, ui::COMBO), routes, routing),
+            (
+                Combo::Difficulty,
+                at(column + 1.0, 579.0, level_width, ui::COMBO),
+                levels.iter().map(|d| d.name.clone()).collect(),
+                difficulty,
+            ),
+            (Combo::Routing, at(column + 1.0, 636.0, 162.0, ui::COMBO), routes, routing),
             (Combo::Ai, at(525.0, 579.0, 137.0, ui::COMBO), ais, rivals),
             (Combo::Size, at(525.0, 636.0, 137.0, ui::COMBO), sizes, size),
             (Combo::Placement, at(738.0, 554.0, 261.0, ui::COMBO), placement, selected),
@@ -324,10 +338,11 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
             }
             ui::check(tex, *r, label, *on, idle);
         }
-        let more = at(2.0, 674.0, 110.0, 19.0);
+        let more = at(2.0, 674.0, ui::push_width("Player Maps...").max(110.0), 19.0);
         ui::button(more, "Player Maps...", idle);
         // what the game goes by (ours)
-        let change = at(282.0 + 162.0 - 84.0, 556.0, 84.0, 19.0);
+        let change_x = column + (ui::said("Difficulty:", 14.0, Face::Bold) + 8.0).max(79.0);
+        let change = at(change_x, 556.0, ui::push_width("Customize...").max(84.0), 19.0);
         ui::button(change, "Customize...", idle);
         let cancel = Rect { h: 19.0, ..ui::push_before(ox + 1032.0, oy + 674.0, "Cancel") };
         let ok = Rect { h: 19.0, ..ui::push_before(cancel.x - 7.0, cancel.y, "Ok") };
@@ -431,7 +446,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
                 if let Some(new) = crate::rulesui::choose(tex, &place, opts.metric, &levels, (difficulty, &rules), None).await {
                     (chosen, rules) = new;
                 }
-                rules_name = crate::rulesui::name_of(&rules);
+                rules_name = crate::rulesui::setup_name(&rules);
                 frame += 1;
                 next_frame().await;
                 continue;

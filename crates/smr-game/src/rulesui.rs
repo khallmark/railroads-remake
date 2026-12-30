@@ -10,6 +10,7 @@ use crate::ui::{self, Face, UiTex};
 use crate::{Behind, enter_pressed, focus, hold, is_key_pressed, is_mouse_button_pressed, mouse_position, popmenu, reports, tips};
 use macroquad::prelude::*;
 use smr_game::game::Game;
+use smr_game::lang;
 use smr_game::rules::{self, Kind, Row, Rules};
 use smr_game::world::{self, Difficulty};
 use std::path::{Path, PathBuf};
@@ -43,13 +44,27 @@ pub fn name_of(r: &Rules) -> String {
     known().into_iter().find(|k| k.1 == *r).map_or(OWN.into(), |k| k.0)
 }
 
+/// Only built-in presets have translations. Keep the names players gave their rules.
+pub fn setup_name(r: &Rules) -> String {
+    match known().into_iter().find(|k| k.1 == *r) {
+        Some((name, _, true)) => name,
+        Some((name, _, false)) => lang::preset(&name).into(),
+        None => lang::preset(OWN).into(),
+    }
+}
+
 /// The level on Scenario Setup, with the name of the rules if it fits.
 pub fn short(level: &str, rules: &Rules, name: &str, fits: impl Fn(&str) -> bool) -> String {
     if level.is_empty() || *rules == Rules::default() {
         return level.into();
     }
+    let level = lang::tr(level);
     let named = format!("{name} ({level})");
-    if fits(&named) { named } else { format!("{OWN} ({level})") }
+    if fits(&named) {
+        return named;
+    }
+    let custom = format!("{} ({level})", lang::preset(OWN));
+    if fits(&custom) { custom } else { format!("{level} *") }
 }
 
 fn note(level: &str, name: &str, changes: usize) -> String {
@@ -470,6 +485,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the original game"]
+    fn setup_translates_the_level_and_preset_before_measuring() {
+        lang::speak(&smr_game::world::install_dir(), "DEU");
+        let (_, rules) = &rules::ready()[1];
+        let label = short("Financier", rules, &setup_name(rules), |s| s == "Leichtes Geld (Finanzier)");
+        assert_eq!(label, "Leichtes Geld (Finanzier)");
+        assert_eq!(short("Financier", rules, "My rules", |_| true), "My rules (Finanzier)");
+        assert_eq!(short("Financier", rules, "My rules", |s| s.starts_with("Individuell")), "Individuell (Finanzier)");
+    }
+
+    #[test]
     fn the_closed_list_and_the_foot_of_the_window() {
         let plain = Rules::default();
         assert_eq!(short("Mogul", &plain, "Standard", |_| true), "Mogul");
@@ -481,7 +507,8 @@ mod tests {
         assert_eq!(short("Mogul", &changed, OWN, |_| true), "Custom (Mogul)");
         assert_eq!(note("Mogul", OWN, changed.changes()), "Custom (based on Mogul), 3 changes");
         assert_eq!(short("Mogul", &changed, "Mine", |_| true), "Mine (Mogul)");
-        assert_eq!(short("Mogul", &changed, "A long name", |_| false), "Custom (Mogul)");
+        assert_eq!(short("Mogul", &changed, "A long name", |s| s.len() <= 14), "Custom (Mogul)");
+        assert_eq!(short("Mogul", &changed, "A long name", |_| false), "Mogul *");
         assert_eq!(note("Mogul", "Mine", changed.changes()), "Mine (based on Mogul), 3 changes");
         let (name, preset) = &rules::ready()[1];
         assert_eq!(note("Mogul", name, preset.changes()), "Easy Money (based on Mogul), 4 changes");

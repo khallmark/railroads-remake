@@ -4,6 +4,9 @@
 //! English; a text is looked up only when it is written on the screen ([`tr`]), by the sentence of
 //! the original it was made from ([`SENTENCES`]).
 
+mod setup;
+pub use setup::preset;
+
 use crate::files::{Folder, file};
 use crate::world::read_xml;
 use smr_data::{HIGH, XmlElement};
@@ -482,7 +485,7 @@ fn is_number(s: &str) -> bool {
 
 impl Tongue {
     fn load(install: &Path, code: &str) -> Option<Self> {
-        let code = LANGUAGES[1..].iter().find(|l| l.0 == code)?.0;
+        let (language, &(code, _)) = LANGUAGES[1..].iter().enumerate().find(|(_, l)| l.0 == code)?;
         let folder = Folder::new(install, "Assets/Localization");
         let (mut texts, mut names) = (HashMap::new(), HashMap::new());
         // what is laid over the install comes after it
@@ -509,6 +512,11 @@ impl Tongue {
                 names.extend(all("ENU").into_iter().filter_map(|(tag, (english, _))| Some((english, own.get(&tag)?.clone()))));
             }
         }
+        // A missing language pack still falls back to English. Mods take precedence over our additions.
+        if texts.is_empty() {
+            return None;
+        }
+        setup::add(&mut texts, language);
         let xml = |name: &str| file(install, &format!("Assets/XML/{name}.xml"));
         let own = |k: &XmlElement| Some(k.text.trim().to_string()).filter(|t| !t.is_empty());
         let mut places = listed(&xml("RRT_Industries"), "szDisplayName", own);
@@ -523,7 +531,7 @@ impl Tongue {
             SENTENCES.iter().map(|s| Sentence { capitals: s.starts_with('^'), parts: apart(s.trim_start_matches('^')) }).collect();
         let around = |p: &String| p.split_once("@CITY").map(|(a, b)| [(a.into(), b.into()), (a.to_uppercase(), b.to_uppercase())]);
         let places = places.iter().filter_map(around).collect();
-        (!texts.is_empty()).then_some(Self { code, texts, names, sentences, places, capitals })
+        Some(Self { code, texts, names, sentences, places, capitals })
     }
 
     /// What `s` is here, when it is one text of the original.
@@ -790,7 +798,7 @@ mod tests {
             ("February, 1843", "Februar, 1843"),
             ("($5,000)", "-5.000 $"),
             ("1,234.5", "1.234,5"),
-            ("Test mode: unlimited money", "Test mode: unlimited money"),
+            ("Test mode: unlimited money", "Testmodus: unbegrenzt Geld"),
             ("Upperville Steel Mill", "Upperville Steel Mill"),
             ("Dover (Kent) Terminal", "Dover (Kent) Terminal"),
         ];
