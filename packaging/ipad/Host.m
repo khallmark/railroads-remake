@@ -3,6 +3,22 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+#import <stdatomic.h>
+
+static atomic_uint suspensions;
+unsigned ipad_suspensions(void) { return atomic_load(&suspensions); }
+
+// Explicit user actions only. Keep invitations local to this device and short-lived.
+void ipad_copy_invite(const char *value) {
+    NSString *text = [NSString stringWithUTF8String:value];
+    [UIPasteboard.generalPasteboard setItems:@[@{UTTypeUTF8PlainText.identifier: text}]
+        options:@{UIPasteboardOptionLocalOnly: @YES, UIPasteboardOptionExpirationDate: [NSDate dateWithTimeIntervalSinceNow:600]}];
+}
+void ipad_read_invite(char *buffer, size_t size) {
+    NSString *text = UIPasteboard.generalPasteboard.string;
+    if (![text getCString:buffer maxLength:size encoding:NSUTF8StringEncoding]) buffer[0] = 0;
+}
+
 extern uint64_t ipad_take_asset_reads(void);
 extern bool ipad_valid(const char *);
 extern void ipad_frame(void *, int, int, float);
@@ -256,7 +272,7 @@ void ipad_status(const char *value) {
     [self.game matchScreen];
     self.display.paused = self.importButton != nil;
 }
-- (void)sceneWillResignActive:(UIScene *)scene { self.display.paused = YES; ipad_touch(0, 4, 0, 0); }
+- (void)sceneWillResignActive:(UIScene *)scene { atomic_fetch_add(&suspensions, 1); self.display.paused = YES; ipad_touch(0, 4, 0, 0); }
 - (void)sceneDidDisconnect:(UIScene *)scene { [self.display invalidate]; [self.game removeFromSuperview]; }
 @end
 

@@ -78,3 +78,6 @@ pub mod works;
 pub mod world;
 pub mod worth;
 pub mod yards;
+
+#[cfg(feature = "multiplayer")]
+pub mod session;

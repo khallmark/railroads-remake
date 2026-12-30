@@ -1014,7 +1014,7 @@ impl Game {
                 length += cars.iter().map(|len| len - t.good_len(*g)).sum::<f32>();
             }
             // (a rival's train gets another list as it comes in)
-            if t.owner == 0 { length } else { length.max(t.length()) }
+            if self.players[t.owner].ai { length.max(t.length()) } else { length }
         }
     }
 

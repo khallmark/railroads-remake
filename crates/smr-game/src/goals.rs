@@ -246,22 +246,28 @@ impl Game {
         }
     }
 
+    pub(crate) fn progress(&self, owner: usize) -> Option<&Progress> {
+        if owner == 0 { Some(&self.goals) } else { self.players.get(owner)?.progress.as_deref() }
+    }
+
+    fn progress_mut(&mut self, owner: usize) -> Option<&mut Progress> {
+        if owner == 0 { Some(&mut self.goals) } else { self.players.get_mut(owner)?.progress.as_deref_mut() }
+    }
+
     /// Record a delivery for ShipGoods goals (human only).
     pub(crate) fn record_shipment(&mut self, owner: usize, good: usize, from: Option<usize>, to: usize, carloads: f32) {
-        if owner != 0 {
-            return;
-        }
         let key = (good, from, self.station_city(to));
-        match self.goals.shipped.iter_mut().find(|e| (e.0, e.1, e.2) == key) {
+        let Some(progress) = self.progress_mut(owner) else { return };
+        match progress.shipped.iter_mut().find(|e| (e.0, e.1, e.2) == key) {
             Some(e) => e.3 += carloads,
-            None => self.goals.shipped.push((key.0, key.1, key.2, carloads)),
+            None => progress.shipped.push((key.0, key.1, key.2, carloads)),
         }
     }
 
     /// Carloads brought so far that count for this item of a ShipGoods goal.
-    fn shipped(&self, (good, _, from, to): &(Option<String>, f32, Option<usize>, Option<usize>)) -> f32 {
+    fn shipped_for(&self, progress: &Progress, (good, _, from, to): &(Option<String>, f32, Option<usize>, Option<usize>)) -> f32 {
         let of = |g: usize| good.as_ref().is_none_or(|n| self.world.goods[g].name.eq_ignore_ascii_case(n));
-        self.goals
+        progress
             .shipped
             .iter()
             // to any city: a station in one
@@ -272,7 +278,11 @@ impl Game {
 
     /// Is condition `c` met for the human right now?
     pub fn goal_met(&self, c: &Goal) -> bool {
-        let mine = |s: usize| self.net.stations[s].owner == 0;
+        self.goal_met_for(0, &self.goals, c)
+    }
+
+    fn goal_met_for(&self, seat: usize, progress: &Progress, c: &Goal) -> bool {
+        let mine = |s: usize| self.net.stations[s].owner == seat;
         let has_station = |c: usize| (0..self.net.stations.len()).any(|s| mine(s) && self.station_city(s) == Some(c));
         match c {
             // a station of ours in every city; track is not checked
@@ -285,7 +295,7 @@ impl Game {
                     None => (0..self.world.cities.len()).filter_map(first).any(|s| self.net.stations[s].size == *size),
                 }
             }),
-            Goal::ShipGoods(items) => items.iter().all(|item| self.shipped(item) >= item.1 - 1e-3),
+            Goal::ShipGoods(items) => items.iter().all(|item| self.shipped_for(progress, item) >= item.1 - 1e-3),
             Goal::GrowCity(items) => {
                 // counted on from one "any city" to the next
                 let mut n = 0;
@@ -299,15 +309,15 @@ impl Game {
                     }
                 })
             }
-            Goal::NetWorth(x) => self.players[0].worth >= *x,
+            Goal::NetWorth(x) => self.players[seat].worth >= *x,
             // (the shares of companies taken over count)
             Goal::OwnStock(target, pct) => {
-                let has = |c: usize| self.companies[c].held[0] * 10 >= *pct;
-                let mut rivals = 1..self.companies.len();
+                let has = |c: usize| self.companies[c].held[seat] * 10 >= *pct;
+                let mut rivals = (0..self.companies.len()).filter(|&i| i != seat);
                 match target {
-                    0 => has(0),
+                    0 => has(seat),
                     1 => rivals.any(has),
-                    _ => !rivals.is_empty() && rivals.all(has),
+                    _ => self.companies.len() > 1 && rivals.all(has),
                 }
             }
             // as many owned for all the items together as there are items
@@ -316,7 +326,7 @@ impl Game {
                 let owned = |(name, city): &(String, Option<usize>)| {
                     let mine = |&i: &usize| {
                         let ind = &self.world.industries[i];
-                        self.producers[n + i].holder == Some(0)
+                        self.producers[n + i].holder == Some(seat)
                             && self.world.industry_types[ind.ty].name.eq_ignore_ascii_case(name)
                             && (city.is_none() || ind.city == *city)
                     };
@@ -354,7 +364,7 @@ impl Game {
                 .iter()
                 .map(|item| {
                     let (good, loads, from, to) = item;
-                    let n = self.shipped(item).min(*loads);
+                    let n = self.shipped_for(&self.goals, item).min(*loads);
                     let done = n >= *loads - 1e-3;
                     let good = good.as_deref().unwrap_or("any good");
                     let what = if to.is_none() && from.is_some() { "Picked up" } else { "Delivered" };
@@ -443,33 +453,45 @@ impl Game {
     /// month it closes, won when every condition was met. The original says nothing then: the
     /// era's texts of victory and failure are read and never shown.
     pub(crate) fn goals_tick(&mut self) {
-        let eras = self.world.eras.clone();
-        while self.goals.met.len() < eras.len() {
-            let n = eras[self.goals.met.len()].conditions.len();
-            self.goals.met.push(vec![false; n]);
-        }
-        // (a map's file may have got more conditions since the game was saved)
-        for (met, era) in self.goals.met.iter_mut().zip(&eras) {
-            met.resize(era.conditions.len(), false);
-        }
-        // every era not yet closed at once, whatever its begin date
-        for k in self.goals.era..eras.len() {
-            for (j, c) in eras[k].conditions.iter().enumerate() {
-                if !self.goals.met[k][j] && self.goal_met(&c.goal) {
-                    // tried for the last time as the era closes, and then without news
-                    if self.calendar.year >= eras[k].end.1 {
-                        self.goals.met[k][j] = true;
-                    } else {
-                        self.condition_met(k, j);
+        for seat in 0..self.net.humans.max(1) {
+            if seat > 0 && self.players[seat].out {
+                continue;
+            }
+            let Some(progress) = self.progress_mut(seat) else { continue };
+            let mut progress = std::mem::take(progress);
+            let eras = &self.world.eras;
+            let mut news = Vec::new();
+            while progress.met.len() < eras.len() {
+                let n = eras[progress.met.len()].conditions.len();
+                progress.met.push(vec![false; n]);
+            }
+            // (a map's file may have got more conditions since the game was saved)
+            for (met, era) in progress.met.iter_mut().zip(eras) {
+                met.resize(era.conditions.len(), false);
+            }
+            // every era not yet closed at once, whatever its begin date
+            for k in progress.era..eras.len() {
+                for (j, c) in eras[k].conditions.iter().enumerate() {
+                    if !progress.met[k][j] && self.goal_met_for(seat, &progress, &c.goal) {
+                        // tried for the last time as the era closes, and then without news
+                        progress.met[k][j] = true;
+                        if seat == 0 && self.calendar.year < eras[k].end.1 {
+                            news.push((k, j));
+                        }
                     }
                 }
             }
-        }
-        // an era closes on 1 January of its end year (the end month is not used)
-        while eras.get(self.goals.era).is_some_and(|e| self.calendar.year >= e.end.1) {
-            let all = self.goals.met[self.goals.era].iter().all(|&m| m);
-            self.goals.won.push(all);
-            self.goals.era += 1;
+            // an era closes on 1 January of its end year (the end month is not used)
+            while eras.get(progress.era).is_some_and(|e| self.calendar.year >= e.end.1) {
+                let all = progress.met[progress.era].iter().all(|&m| m);
+                progress.won.push(all);
+                progress.era += 1;
+            }
+
+            *self.progress_mut(seat).unwrap() = progress;
+            for (k, j) in news {
+                self.condition_met(k, j);
+            }
         }
     }
 
@@ -578,6 +600,9 @@ impl Game {
         if owner == 0 {
             self.goals.speed_reached = avg;
         }
+        if let Some(progress) = &mut self.players[owner].progress {
+            progress.speed_reached = avg;
+        }
         let record = self.goals.speed_record;
         if record == 0.0 {
             self.goals.speed_record = avg;
@@ -604,7 +629,8 @@ impl Game {
                 self.trains[i].title = Some(self.record_name(i));
             }
         }
-        if owner != 0 || self.unlimited || self.level().train_table {
+        let Some(progress) = self.progress(owner) else { return };
+        if self.unlimited || self.level().train_table {
             return;
         }
         // the leg: previous stop to this one
@@ -612,8 +638,8 @@ impl Game {
         let leg = [self.station_city(t.stations[0]), here];
         let carried = |g: usize| t.cars.iter().filter(|c| c.good == g).map(|c| c.amount).sum::<f32>();
         let mut hits = Vec::new();
-        for (k, era) in self.world.eras.iter().enumerate().skip(self.goals.era) {
-            let Some(met_era) = self.goals.met.get(k) else { continue };
+        for (k, era) in self.world.eras.iter().enumerate().skip(progress.era) {
+            let Some(met_era) = progress.met.get(k) else { continue };
             for (j, c) in era.conditions.iter().enumerate() {
                 let Goal::SpeedRecord { engine, stops, good, speed } = &c.goal else { continue };
                 if met_era.get(j).copied().unwrap_or(false)
@@ -639,7 +665,11 @@ impl Game {
             }
         }
         for (k, j) in hits {
-            self.condition_met(k, j);
+            if owner == 0 {
+                self.condition_met(k, j);
+            } else if let Some(progress) = self.progress_mut(owner) {
+                progress.met[k][j] = true;
+            }
         }
     }
 
@@ -805,7 +835,7 @@ mod tests {
         let good = |g: &Game, n: &str| g.world.goods.iter().position(|x| x.name == n).unwrap();
         let (coal, mail) = (good(&g, "Coal"), good(&g, "Mail"));
         g.goals.shipped = vec![(coal, None, dover, 2.0), (coal, Some(1), dover, 1.0), (mail, Some(1), dover, 1.0), (coal, None, None, 9.0)];
-        assert_eq!(want.iter().map(|i| g.shipped(i)).collect::<Vec<_>>(), [3.0, 4.0, 3.0]);
+        assert_eq!(want.iter().map(|i| g.shipped_for(&g.goals, i)).collect::<Vec<_>>(), [3.0, 4.0, 3.0]);
         assert_eq!(
             g.goal_lines(&eras[0].conditions[0].goal, None)[..2],
             ["- Delivered 3 carloads of COAL to Dover (completed)", "- Delivered 3 carloads of any good (completed)"]

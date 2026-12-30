@@ -357,6 +357,9 @@ pub struct Node {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Piece {
+    #[cfg(feature = "multiplayer")]
+    #[serde(skip)]
+    pub(crate) session_id: u64,
     pub a: NodeId,
     pub b: NodeId,
     pub curve: Curve,
@@ -384,6 +387,9 @@ pub struct Stand {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Station {
+    #[cfg(feature = "multiplayer")]
+    #[serde(skip)]
+    pub(crate) session_id: u64,
     pub name: String,
     pub piece: PieceId,
     pub serves: Serves,
@@ -423,6 +429,8 @@ impl Station {
     /// A small one with nothing else about it.
     pub fn new(name: &str, piece: PieceId, serves: Serves) -> Self {
         Self {
+            #[cfg(feature = "multiplayer")]
+            session_id: 0,
             name: name.into(),
             piece,
             serves,
@@ -644,6 +652,9 @@ impl<'a> Clearance<'a> {
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Network {
+    /// Human seats are contiguous. Old saves and solo games leave this at zero.
+    #[serde(skip)]
+    pub(crate) humans: usize,
     /// Owner given to pieces and stations built next (`Game` sets it to the acting player).
     #[serde(default)]
     pub builder: usize,
@@ -663,7 +674,17 @@ impl Network {
 
     pub(crate) fn add_piece(&mut self, a: NodeId, b: NodeId, curve: Curve) -> PieceId {
         let id = self.pieces.len();
-        self.pieces.push(Piece { a, b, curve, spans: Vec::new(), owner: self.builder, overlap: false, value: 0 });
+        self.pieces.push(Piece {
+            #[cfg(feature = "multiplayer")]
+            session_id: 0,
+            a,
+            b,
+            curve,
+            spans: Vec::new(),
+            owner: self.builder,
+            overlap: false,
+            value: 0,
+        });
         self.nodes[a].pieces.push(id);
         self.nodes[b].pieces.push(id);
         id
@@ -857,7 +878,22 @@ impl Network {
         let v = self.pieces[p].value;
         let v1 = (t * v as f32) as i64;
         self.pieces[p].value = v1;
-        self.pieces.push(Piece { a: m, b, curve: c2, spans: Vec::new(), owner, overlap, value: ((1.0 - t) * v as f32) as i64 });
+        // Neither half still names the original geometry.
+        #[cfg(feature = "multiplayer")]
+        {
+            self.pieces[p].session_id = 0;
+        }
+        self.pieces.push(Piece {
+            #[cfg(feature = "multiplayer")]
+            session_id: 0,
+            a: m,
+            b,
+            curve: c2,
+            spans: Vec::new(),
+            owner,
+            overlap,
+            value: ((1.0 - t) * v as f32) as i64,
+        });
         // stations stay where they stand and keep the half they stop on; one on the first half
         // keeps its share of the way too, so trains stop as much sooner as it is shorter
         let beside = self.stations_on(p);
@@ -1250,7 +1286,7 @@ impl Network {
         owner: usize,
     ) -> Result<Quote> {
         let (h0, back) = (wrap(h0), [start[0], start[1]]);
-        let facing = owner != 0;
+        let facing = owner >= self.humans.max(1);
         // ends on existing track: arrive along its axis, through a side with room
         let sides = match to {
             Target::Node(n) if facing || shaping() => vec![self.arrival(n, back)?],

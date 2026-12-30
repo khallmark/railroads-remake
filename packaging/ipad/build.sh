@@ -9,6 +9,10 @@ case "$PLATFORM_NAME" in
 esac
 profile=debug
 flags=()
+if [ "${SMR_MULTIPLAYER:-0}" = 1 ]; then
+    flags+=(--features multiplayer)
+    cp LICENSE THIRD-PARTY-NOTICES.txt MULTIPLAYER-NOTICES.txt "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/"
+fi
 if [ "$CONFIGURATION" = Release ]; then
     flags+=(--release)
     profile=release

@@ -478,6 +478,8 @@ fn metal(s: &str, x: f32, y: f32, size: f32, face: Face) {
 /// What the main menu leads to.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Choice {
+    #[cfg(feature = "multiplayer")]
+    Multiplayer,
     Tutorial,
     SinglePlayer,
     LoadGame,
@@ -490,7 +492,7 @@ const ITEMS: [(&str, &str, bool); 9] = [
     ("Tutorial", "Start the tutorial, which gives you a brief overview of how to play Railroads!", true),
     ("Single Player", "Start a single-player game of Railroads!", true),
     ("Load Game", "Load a previously saved game.", true),
-    ("Multiplayer", "Start a multiplayer game of Railroads!", false),
+    ("Multiplayer", "Host or join an Enhanced railway game", cfg!(feature = "multiplayer")),
     ("Options", "Change your gameplay settings, controls, sound, and video options.", true),
     ("Mods & Maps", "Add engines, skins and maps made by other players.", true),
     ("Hall of Fame", "View your high scores.", true),
@@ -635,6 +637,8 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
             Some(0) => return Choice::Tutorial,
             Some(1) => return Choice::SinglePlayer,
             Some(2) => return Choice::LoadGame,
+            #[cfg(feature = "multiplayer")]
+            Some(3) => return Choice::Multiplayer,
             Some(4) => options_open = Some(opts.open()),
             Some(5) => {
                 check = None;

@@ -9,6 +9,8 @@ mod headless;
 mod ipad;
 mod map_preview;
 mod menu;
+#[cfg(feature = "multiplayer")]
+mod multiplayer;
 mod optics;
 mod options;
 mod sound;
@@ -971,6 +973,15 @@ async fn main() {
     if !headless::on() && !cli.iter().any(|a| a == "--scenario") {
         std::thread::spawn(smr_game::maps::all);
     }
+    #[cfg(feature = "multiplayer")]
+    if cli.iter().any(|a| a == "--multiplayer") || (cfg!(target_os = "ios") && !std::env::args().any(|a| a.starts_with("--"))) {
+        smr_game::files::leave_out(&options::Options::load().mods_off());
+        multiplayer::lobby(&install).await;
+        if cli.iter().any(|a| a == "--multiplayer") {
+            headless::cleanup();
+            return;
+        }
+    }
     let mut first = true;
     let mut load = None;
     loop {
@@ -1075,6 +1086,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         break match choice {
             None => None,
             Some(menu::Choice::Exit) => return After::Quit,
+            #[cfg(feature = "multiplayer")]
+            Some(menu::Choice::Multiplayer) => {
+                drop(song);
+                multiplayer::lobby(install).await;
+                return After::Menu;
+            }
             Some(menu::Choice::Tutorial) => Some(menu::Setup {
                 folder: "Tutorial".into(),
                 layout: Layout { seed: fresh, ..Layout::default() },
@@ -3719,7 +3736,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 };
                 let def = game.world.new_station(serves, 0);
                 let at = station_place(at, h, &def);
-                let nif = m.station_nif(&smr_game::network::Station { def, ..smr_game::network::Station::new(&name, 0, serves) });
+                let mut preview = smr_game::network::Station::new(&name, 0, serves);
+                preview.def = def;
+                let nif = m.station_nif(&preview);
                 if faint {
                     m.no_station = Some((format!("{nif}|1"), at));
                 } else {

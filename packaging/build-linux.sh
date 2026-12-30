@@ -17,12 +17,13 @@ add "--remap-path-prefix=$target=target"
 export CARGO_ENCODED_RUSTFLAGS="$flags"
 triple=$arch-unknown-linux-gnu
 rustup target add "$triple"
-cargo build --locked --release -p smr-game --bin smr-game --target "$triple"
+build_game --target "$triple"
 
 pkg="$target/pkg-linux$suffix"; archive="$name-linux$suffix.tar.gz"
 rm -rf "$pkg" "$archive"; mkdir "$pkg"
 install -m 755 "$target/$triple/release/smr-game" "$pkg/$name"
 cp LICENSE THIRD-PARTY-NOTICES.txt packaging/README.txt "$pkg/"
+if [ "${SMR_MULTIPLAYER:-0}" = 1 ]; then cat MULTIPLAYER-NOTICES.txt >> "$pkg/THIRD-PARTY-NOTICES.txt"; fi
 sh packaging/check-paths.sh "$pkg/$name"
 
 versions=$(LC_ALL=C readelf --version-info "$pkg/$name")

@@ -69,6 +69,8 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo clippy --locked --workspace --lib --bins
       - run: cargo test --locked --workspace --lib --bins
+      - run: cargo test --locked -p smr-game --features multiplayer
+      - run: cargo clippy --locked -p smr-game --all-targets --features multiplayer
       - run: cargo test --locked -p miniquad --lib
       # (on macOS the tests that came with its list of system functions do not build)
       - if: runner.os != 'macOS'
@@ -78,6 +80,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo build --locked --bin smr-game
+          xvfb-run -a sh .github/scripts/start-and-quit.sh target/debug/smr-game
+          cargo build --locked --bin smr-game --features multiplayer
           xvfb-run -a sh .github/scripts/start-and-quit.sh target/debug/smr-game
 
   msrv:
@@ -89,7 +93,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.95 --profile minimal
-      - run: cargo +1.95 check --locked --workspace --lib --bins
+      - run: cargo +1.95 check --locked --workspace --lib --bins --all-features
 
   # The one check that the branch rules ask for. Jobs can be added above without touching the rules.
   ci-ok:
