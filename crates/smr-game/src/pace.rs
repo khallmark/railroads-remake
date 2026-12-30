@@ -42,6 +42,8 @@ pub async fn next_frame() {
     crate::field::drop_letters();
     crate::pointer::show();
     macroquad::window::next_frame().await;
+    #[cfg(target_os = "ios")]
+    crate::ipad::next();
     crate::quit::look();
     LEFT.store(away(), Relaxed);
     crate::move_hand();

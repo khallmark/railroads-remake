@@ -9,6 +9,7 @@ cargo run --release -p smr-game
 ```
 
 This builds Extended from the `next` branch. Classic is on `main`.
+For the experimental iPad target, see [iPad build and touch controls](ipad.md).
 
 Tests:
 
@@ -32,36 +33,36 @@ Super saves in Super and save a new copy before switching builds.
 
 ## Metal on macOS
 
-Super uses ANGLE's Metal backend when opened from Finder. It loads the matching
-`libEGL.dylib` and `libGLESv2.dylib` from its own `Contents/Frameworks`. The game issues OpenGL ES 3
-calls and ANGLE translates them and the shaders to Metal at runtime. No launch configuration is needed.
+The Apple builds use native Metal by default. The startup log identifies
+the GPU. The macOS and iPadOS targets share the MSL sources in
+`crates/smr-game/shaders`. Linux and Windows keep their OpenGL paths.
 
-To build the local Super app for the current Mac, supply a trusted, signed Metal-enabled ANGLE pair
-and its license notices. The build checks the architecture and signatures, bundles the files and
-signs the app. The libraries are executable code. Keep them out of Git.
+On macOS 14 and later, continuous Metal rendering follows the window’s
+display link, including during live resize. Move the window between screens
+and check that the logged display target follows the new screen’s maximum
+refresh rate. Older systems retain the Core Video fallback. To check frame
+pacing, add `--frames 600` to the screenshot command below. The summary
+measures time between game frames. A 120 Hz screen allows about 8.33 ms
+per frame. See [iPad timing](ipad.md#check-promotion-on-a-device) for
+on-device presentation measurements.
 
-```sh
-SMR_ANGLE_DIR=/absolute/path/to/angle SMR_ANGLE_NOTICES=/absolute/path/to/LICENSES.chromium.html \
-  sh packaging/build-macos.sh --super
-```
-
-Copy `target/super/Railroads-RE Extended (Super).app` to Applications. Open Options → Graphics to
-check the backend. The startup log should identify `ANGLE Metal Renderer` and the GPU.
-
-Ordinary Extended packages and Cargo builds default to Apple OpenGL. Super also uses OpenGL if
-either bundled library is missing. Set `SMR_ANGLE_DIR` to an empty value to force OpenGL, or to an
-absolute directory to override the bundled pair. An invalid explicit path fails at startup.
-A saved multisample count above the GPU's limit is reduced for the session.
-
-For a smoke test with installed game data, enable the desired effects in Options, then run
+This first version uses single-sample rendering, generates mipmaps from
+decoded DDS images and skips the optional OpenGL depth-resolve effects.
+The smoke scene runs without any game data. Tap or click to pause the train.
+The screenshot command needs a local game installation.
 
 ```sh
-SMR_ANGLE_DIR=/absolute/path/to/angle cargo run --release -p smr-game -- --screenshot /tmp/metal.png
+cargo run --release -p smr-game -- --metal-smoke --exit-after-smoke
+cargo run --release -p smr-game -- --scenario US_East --screenshot /tmp/metal.png
 cargo test --manifest-path vendor/miniquad/Cargo.toml --lib
 ```
 
 Check the scene, reflections and interface at Retina scale. Check the log for shader and framebuffer errors.
 The vendored miniquad tests run separately from workspace tests.
+
+Run `sh packaging/build-macos.sh --super` to build the native app for this
+Mac in `target/super/Railroads-RE Extended (Super).app`. It uses the system
+Metal frameworks and the same shaders as the Cargo build.
 
 ## Headless runs
 

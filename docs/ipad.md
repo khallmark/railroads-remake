@@ -1,0 +1,125 @@
+# Play Extended on iPad
+
+This is a landscape, single-window development build for arm64 iPads. The UIKit
+host drives an MTKView. Both Apple platforms use the same Metal shaders,
+Rust simulation and JSON save format.
+The iPad app contains no game data. Use the files from your own installation.
+
+## First run
+
+Choose **Import game data from Files** and select the **SMRailroadsData** folder
+itself. It should contain Assets and Resource, possibly in lowercase. Bring a
+local copy of that folder to Files first. Allow enough free space for an extra
+copy. The picker checks the folder, copies it into temporary storage, checks
+the copy, then moves it into the app's Documents folder. If a previous manual
+copy was incomplete, the importer keeps it under an Incomplete- name.
+
+A new game opens on Super’s regional US East layout with no competitors.
+Look for Dover near the bottom
+and Wilmington above it. There is already a short length of track at Dover.
+
+1. Tap **Track**, then the end of the starting track facing Wilmington. **Next end**
+   selects a nearby end. Tap near Wilmington to preview the extension.
+   Move the end until the price is acceptable, tap **Build**, then **Cancel** to
+   leave the construction tool.
+2. Tap **Station**, then tap the new track near Wilmington. Check the preview,
+   tap **Build**, then **Cancel**.
+3. Tap **Train**. With exactly two connected stations of your own, the route
+   editor suggests both stops and cars. Review or edit them and tap **Buy train**.
+4. Tap **Speed** once for 2×, again for ½× and again for 1×. **Pause** changes to **Play**. Watch the train
+   reach the next station and deliver its first load.
+5. **Save** replaces the quick save. **Load** asks before reloading it. A normal
+   launch resumes that save when available. Save before leaving the app.
+   Backgrounding pauses the display loop and cancels touches.
+
+Older saves retain their original city sites. Start a new game to test the
+regional placement. A regional save needs a build with Super’s version 4 reader.
+
+| Gesture | While exploring | While aiming a build |
+| --- | --- | --- |
+| Tap | Select an object or press a button | Set a preview point |
+| One-finger drag | Pan the map | Aim with the marker 55 points above your finger |
+| Pinch or twist | Zoom or turn around the fingers | Change view while keeping the target fixed in the world |
+| Two fingers moving together | Slide vertically to tilt | Pan the map |
+| Release | Finish the gesture | Keep the preview until **Build**, **Place** or **Cancel** |
+
+**North** resets the heading. Track height uses **Lower**, **Ground** and **Raise**.
+A finger lifting after a pinch cannot issue a tap. The initial pick of a track
+end uses a tap. Aiming begins after that pick. Desktop dialogs outside the
+first route still have small controls and keyboard-oriented interactions.
+
+## Build
+
+Use an Apple silicon Mac with Xcode, the iOS SDK, XcodeGen and the project's
+Rust toolchain. With rustup, install the targets from the repository root.
+
+```sh
+rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+xcodegen generate --spec packaging/ipad/project.yml
+open packaging/ipad/Railroads.xcodeproj
+```
+
+Xcode links Metal and MetalKit from the SDK. The game compiles its embedded
+Metal Shading Language sources on the device. The optional launch argument
+`--metal-smoke` exercises a textured train and touch input without a scenario.
+
+Select the Railroads scheme and an iPad destination. For hardware, configure
+your signing team and a unique bundle identifier. The deployment target is
+iPadOS 16. The tested simulator is an 11-inch iPad Pro (M5) on iPadOS 27.
+A hardware build without signing only checks compilation and packaging.
+
+To test alongside an existing install on a device, use a distinct bundle ID
+and name in the Railroads target. For example, add
+`PRODUCT_BUNDLE_IDENTIFIER=org.railroads-re.super.ipad RAILROADS_DISPLAY_NAME="Railroads Super"`
+to the device build command. Each app has its own game data and saves.
+Keep the default identifier for the simulator UI test.
+
+If using Homebrew Rust with matching Rust sources and no preinstalled iOS
+targets, the local development fallback is to append `SMR_BUILD_STD=1 RUSTC_BOOTSTRAP=1`
+to the xcodebuild invocation. This opts into Cargo's unstable build-std for
+that invocation only.
+
+## Check ProMotion on a device
+
+The game requests the current screen’s maximum refresh rate on launch and
+when the scene becomes active. The display link pauses in the background
+and during import. A 120 Hz display gives the renderer about 8.33 ms per
+frame. Power settings, temperature and scene complexity can reduce that rate.
+
+To measure a Release build, set the launch environment variable
+`SMR_REFRESH_TEST=1` in Xcode on a physical iPad. Keep the game in the
+foreground and leave the camera still. The test requests 60 FPS first,
+then the screen maximum. Each pass skips 90 presentations and records
+361 Metal presentation timestamps in seconds, giving 360 frame intervals.
+The app then stays at the maximum and stops recording. Simulator builds
+skip this probe.
+
+Retrieve `Library/Caches/baseline.json` and `Library/Caches/peak.json` from
+the app container. Check the modification dates to avoid reading an earlier
+run. Each file includes the requested rate, drawable dimensions and the
+`presented` array. Divide 360 by the elapsed seconds from first to last
+timestamp for the average displayed FPS. Check consecutive intervals for
+missed refreshes. Unset the variable for normal launches.
+
+## Verify a full touch session
+
+Install the app once, import the data and close the app. The simulator can
+also be seeded directly by copying SMRailroadsData into its Documents folder.
+Use the default bundle identifier and a booted 11-inch M5 simulator. The tap
+coordinates are specific to that landscape screen and the stock US East map.
+
+```sh
+xcodebuild -project packaging/ipad/Railroads.xcodeproj -scheme Railroads \
+  -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' \
+  -parallel-testing-enabled NO test
+home=$(xcrun simctl get_app_container booted org.railroads-re.extended.ipad data)
+SMR_IPAD_SAVE="$home/Documents/railroads-re-experimental/simulator-test.json" \
+  cargo test --locked -p smr-game --test ipad -- --ignored
+```
+
+XCTest taps the actual controls, checks that the track and station counts stay
+unchanged until confirmation, buys the train, waits for delivery, saves, terminates and relaunches.
+It uses a simulator-only save slot. The desktop test loads that file using the
+same original data and advances the train to another arrival. To transfer a
+personal save, copy `railroads-re-experimental/quick.json` from the app's
+Documents folder in Files. Keep data folders, saves and test captures local.

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the program for both processors of the Mac and packs it: Railroads-RE-macos.zip, on next
-# Railroads-RE-Extended-macos.zip. Use --super for a local native app with bundled ANGLE.
+# Railroads-RE-Extended-macos.zip. Use --super for a local native app using Metal.
 set -eu
 cd "$(dirname "$0")/.."
 . packaging/edition.sh
@@ -8,9 +8,6 @@ cd "$(dirname "$0")/.."
 export CARGO_ENCODED_RUSTFLAGS="$flags" MACOSX_DEPLOYMENT_TARGET=11.0
 target=${CARGO_TARGET_DIR:-target}
 if [ "${1:-}" = --super ]; then
-  : "${SMR_ANGLE_DIR:?Set SMR_ANGLE_DIR to the trusted ANGLE library directory}"
-  : "${SMR_ANGLE_NOTICES:?Set SMR_ANGLE_NOTICES to the matching license file}"
-  test -f "$SMR_ANGLE_NOTICES" || { echo "Missing ANGLE notices" >&2; exit 1; }
   name="Railroads-RE Extended (Super)"
   exe=Railroads-RE-Super
   id=io.github.khallmark.railroads-re-super
@@ -35,15 +32,6 @@ rm -rf "$target/AppIcon.iconset"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$target/AppIcon.iconset"
 if [ "${1:-}" = --super ]; then
   cp "$target/release/smr-game" "$app/Contents/MacOS/$exe"
-  mkdir "$app/Contents/Frameworks"
-  arch=$(lipo -archs "$target/release/smr-game")
-  for lib in libEGL.dylib libGLESv2.dylib; do
-    dest="$app/Contents/Frameworks/$lib"
-    cp "$SMR_ANGLE_DIR/$lib" "$dest"
-    lipo "$dest" -verify_arch "$arch"
-    codesign --verify --strict "$dest"
-  done
-  cp "$SMR_ANGLE_NOTICES" "$app/Contents/Resources/$(basename "$SMR_ANGLE_NOTICES")"
 else
   lipo -create -output "$app/Contents/MacOS/$exe" \
     "$target/aarch64-apple-darwin/release/smr-game" "$target/x86_64-apple-darwin/release/smr-game"

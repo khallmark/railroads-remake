@@ -44,8 +44,8 @@ pub(crate) fn upload(width: usize, height: usize, rgba: &[u8], repeat: bool, mip
 pub(crate) fn upload_levels(levels: &[dds::Rgba], repeat: bool) -> Texture2D {
     use miniquad::gl::*;
     let first = &levels[0];
-    let t = upload(first.width, first.height, &first.pixels, repeat, levels.len() == 1);
-    if levels.len() == 1 {
+    let t = upload(first.width, first.height, &first.pixels, repeat, levels.len() == 1 || cfg!(target_vendor = "apple"));
+    if levels.len() == 1 || cfg!(target_vendor = "apple") {
         return t;
     }
     // miniquad takes no smaller versions right
@@ -114,6 +114,9 @@ pub(crate) fn upload_dds(bytes: &[u8], repeat: bool) -> Result<Texture2D> {
 
 /// Does the card read pictures packed as in DDS files?
 fn reads_packed() -> bool {
+    if cfg!(target_vendor = "apple") {
+        return false;
+    }
     use miniquad::gl::*;
     // SAFETY: render thread; the names are the driver's own, which stay
     thread_local!(static READS: bool = unsafe {
@@ -156,6 +159,9 @@ fn begin_at(t: &Texture2D, level: i32) {
 /// Only advertise filtering the driver can apply to mipmapped textures.
 pub fn anisotropy_levels() -> &'static [u8] {
     use miniquad::gl::*;
+    if cfg!(target_vendor = "apple") {
+        return &[1];
+    }
     const LEVELS: &[u8] = &[1, 2, 4, 8, 16];
     // SAFETY: called on the render thread with the OpenGL context current.
     thread_local!(static MAX: i32 = unsafe {
@@ -515,7 +521,7 @@ struct Batch {
     meshes: Vec<Still>,
     /// The six textures (the first one in the unused slots), then the normal maps of the best
     /// shader, two to a texture.
-    images: Vec<u32>,
+    images: Vec<crate::direct::Picture>,
 }
 
 impl Batch {
@@ -539,7 +545,7 @@ fn pipeline(vertex: &str, fragment: &str, params: PipelineParams, images: &[&str
 struct Ground {
     line: Line,
     uniforms: GroundUniforms,
-    tint: u32,
+    tint: crate::direct::Picture,
     /// Stands in for the shadows where there are none.
     unshaded: Texture2D,
 }
@@ -558,10 +564,20 @@ struct GroundUniforms {
     modes_a: [f32; 4],
     modes_b: [f32; 2],
     slots: f32,
+    haze: [f32; 2],
 }
 
+// The Metal shader reads these rows as a packed array of floats.
+#[cfg(target_vendor = "apple")]
+const _: () = {
+    assert!(std::mem::offset_of!(GroundUniforms, cam) == 32 * size_of::<f32>());
+    assert!(std::mem::offset_of!(GroundUniforms, scale) == 38 * size_of::<f32>());
+    assert!(std::mem::offset_of!(GroundUniforms, slots) == 51 * size_of::<f32>());
+    assert!(std::mem::offset_of!(GroundUniforms, haze) == 52 * size_of::<f32>());
+};
+
 impl Ground {
-    fn new(vertex: &str, fragment: &str, bumps: bool, tint: &Texture2D, [shallow, deep]: [Vec3; 2]) -> Result<Self> {
+    fn new(vertex: &str, fragment: &str, bumps: bool, tint: &Texture2D, [shallow, deep]: [Vec3; 2], haze: [f32; 2]) -> Result<Self> {
         use UniformType as T;
         let mut images = vec!["S0", "S1", "S2", "S3", "S4", "S5"];
         images.extend(["N01", "N23", "N45"].iter().filter(|_| bumps));
@@ -577,6 +593,7 @@ impl Ground {
             ("modes_a", T::Float4),
             ("modes_b", T::Float2),
             ("slots", T::Float1),
+            ("haze", T::Float2),
         ];
         let line = pipeline(vertex, fragment, solid(), &images, &uniforms)?;
         let uniforms = GroundUniforms {
@@ -590,6 +607,7 @@ impl Ground {
             modes_a: [0.0; 4],
             modes_b: [0.0; 2],
             slots: 0.0,
+            haze,
         };
         Ok(Self { line, uniforms, tint: picture(tint), unshaded: Texture2D::from_rgba8(1, 1, &[255, 255, 255, 0]) })
     }
@@ -606,7 +624,16 @@ struct WaterUniforms {
     frame: f32,
     drift: [f32; 2],
     plain: f32,
+    haze: [f32; 2],
 }
+
+// The Metal shader reads these rows as a packed array of floats.
+#[cfg(target_vendor = "apple")]
+const _: () = {
+    assert!(std::mem::offset_of!(WaterUniforms, cam) == 48 * size_of::<f32>());
+    assert!(std::mem::offset_of!(WaterUniforms, plain) == 54 * size_of::<f32>());
+    assert!(std::mem::offset_of!(WaterUniforms, haze) == 55 * size_of::<f32>());
+};
 
 /// The water's surface.
 struct Water {
@@ -634,6 +661,7 @@ impl Water {
             ("frame", T::Float1),
             ("drift", T::Float2),
             ("plain", T::Float1),
+            ("haze", T::Float2),
         ];
         // the simple water lets the ground through
         let blend = BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::OneMinusValue(BlendValue::SourceAlpha));
@@ -654,6 +682,7 @@ impl Water {
                 frame: 0.0,
                 drift: [0.0; 2],
                 plain: 0.0,
+                haze: world.haze_bounds(),
             },
             tiles: (0..tiles_per_side(world.grid).pow(2)).map(|t| water_mesh(world, t).map(|m| Still::new(&m, 0.0))).collect(),
             frames: (1..=32).map(|k| load_dds(&dir.join(format!("water_{k:03}.dds")), true)).collect::<Result<_>>()?,
@@ -690,7 +719,13 @@ impl Waves {
         );
         let uniforms = [("Projection", UniformType::Mat4), ("time", UniformType::Float1)];
         Ok(Self {
-            line: pipeline(WAVE_VS, fragment, PipelineParams { color_blend: Some(blend), ..solid() }, &["Foam"], &uniforms)?,
+            line: pipeline(
+                WAVE_VS,
+                fragment,
+                PipelineParams { color_blend: Some(blend), depth_write: false, ..solid() },
+                &["Foam"],
+                &uniforms,
+            )?,
             meshes: wave_meshes(world, small).iter().map(|m| Still::new(m, 1000.0)).collect(),
             foam: load_dds(&dir.join("WaveCombined.dds"), true)?,
         })
@@ -771,11 +806,11 @@ impl Terrain3d {
             tint.extend(cube.chunks(side * 4).nth(r).map_or_else(|| vec![0; side * 4], <[u8]>::to_vec));
         }
         let tint = upload(world.grid + side, world.grid, &tint, false, false);
-        let [start, end] = world.haze_bounds();
         let level = format!(
             "#define QUALITY {quality}\n
+            uniform vec2 haze;
             vec3 landscape(vec3 rgb, vec2 p) {{
-                vec2 f = smoothstep(vec2({start:.3}), vec2({end:.3}), abs(p));
+                vec2 f = smoothstep(vec2(haze.x), vec2(haze.y), abs(p));
                 return mix(rgb, vec3({:.8}, {:.8}, {:.8}), 1.0 - (1.0-f.x)*(1.0-f.y));
             }}
         ",
@@ -795,7 +830,14 @@ impl Terrain3d {
             weights,
             by_name,
             tex_dir,
-            ground: Ground::new(&sized(TERRAIN_VS, world.grid, side), &shader(&sized(TERRAIN_FS, world.grid, side)), bumps, &tint, colors)?,
+            ground: Ground::new(
+                &sized(TERRAIN_VS, world.grid, side),
+                &shader(&sized(TERRAIN_FS, world.grid, side)),
+                bumps,
+                &tint,
+                colors,
+                world.haze_bounds(),
+            )?,
             water: Water::new(world, &water_dir, &shader(WATER_FS))?,
             waves: if quality > 0 { Some(Waves::new(world, &water_dir, &shader(WAVE_FS), quality > 1)?) } else { None },
             hide: pipeline(TERRAIN_VS, &shader(HIDE_FS), solid(), &[], &[("Projection", UniformType::Mat4)])?,
@@ -864,7 +906,7 @@ impl Terrain3d {
         self.shadow = Some(s.texture().clone());
     }
 
-    fn shade(&self) -> u32 {
+    fn shade(&self) -> crate::direct::Picture {
         picture(self.shadow.as_ref().unwrap_or(&self.ground.unshaded))
     }
 
@@ -922,7 +964,7 @@ impl Terrain3d {
                 u.slots = b.slots;
                 pen.numbers(&u);
                 // Six diffuse maps, up to three packed normals, then tint and shadow.
-                let mut images = [0; 11];
+                let mut images = [shade; 11];
                 let n = b.images.len();
                 images[..n].copy_from_slice(&b.images);
                 images[n..n + 2].copy_from_slice(&[self.ground.tint, shade]);
@@ -1001,11 +1043,7 @@ impl Terrain3d {
             pen.line(&w.line);
             pen.numbers(&uniforms);
             pen.pictures(&[picture(&w.foam)], 1);
-            // SAFETY: render thread; strips overlap, so they must not hide each other, and the
-            // mask is put back at once.
-            unsafe { mq::gl::glDepthMask(0) };
             w.meshes.iter().filter(|m| m.seen(&frustum)).for_each(|m| m.draw(pen));
-            unsafe { mq::gl::glDepthMask(1) };
         });
     }
 }

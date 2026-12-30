@@ -423,13 +423,13 @@ impl Default for TextureParams {
 pub struct ShaderId(usize);
 
 // Inner hence we can't have private data in enum fields
-#[derive(Clone, Debug, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum TextureIdInner {
     Managed(usize),
     Raw(RawId),
 }
 
-#[derive(Clone, Debug, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TextureId(TextureIdInner);
 
 impl TextureId {
@@ -1044,7 +1044,7 @@ pub enum ShaderSource<'a> {
     Msl { program: &'a str },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Hash, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Hash, Eq, PartialOrd, Ord)]
 pub enum RawId {
     OpenGl(crate::native::gl::GLuint),
     #[cfg(target_vendor = "apple")]
@@ -1099,6 +1099,13 @@ impl ContextInfo {
 
 pub trait RenderingBackend {
     fn info(&self) -> ContextInfo;
+
+    /// Synchronous, bottom-up readback of the current Metal drawable.
+    #[cfg(target_vendor = "apple")]
+    fn capture_rgba(&mut self) -> (u32, u32, Vec<u8>) {
+        unimplemented!("Metal drawable required")
+    }
+
     /// For metal context's ShaderSource should contain MSL source string, for GL - glsl.
     ///
     /// If in doubt, _most_ OpenGL contexts support "#version 100" glsl shaders.

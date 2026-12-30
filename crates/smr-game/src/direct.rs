@@ -11,6 +11,8 @@ use macroquad::texture::Texture2D;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+pub type Picture = u32;
+
 /// The first of our picture units, and the most pictures a shader takes.
 const UNIT: u32 = 16;
 const PICTURES: usize = 12;

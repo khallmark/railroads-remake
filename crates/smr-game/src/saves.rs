@@ -927,8 +927,13 @@ mod tests {
 
     #[test]
     fn the_tree_opens_down_to_a_folder() {
-        // not in the temp folder: its path can have a short name on Windows (RUNNER~1)
-        let base = std::env::current_exe().unwrap().with_file_name(format!("smr-saves-{}", std::process::id()));
+        // Hidden directories (including .worktrees) are intentionally absent from the tree.
+        // Windows temp paths can use short names (RUNNER~1), so keep the executable's directory there.
+        #[cfg(windows)]
+        let parent = std::env::current_exe().unwrap().parent().unwrap().to_owned();
+        #[cfg(not(windows))]
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let base = parent.join(format!("smr-saves-{}", std::process::id()));
         let deep = base.join("One").join("Two");
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::write(deep.join("a.json"), r#"{"version":1,"scenario":"US_East"}"#).unwrap();
