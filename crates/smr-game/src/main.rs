@@ -1737,16 +1737,21 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // the windows over the running game, and the one of them that the mouse is on
         windows::arrange(
             &[
-                (windows::PAUSED, paused && map_seen && !menu && !end_open, on_map && toolui::paused_at().0.contains(mouse)),
-                (windows::AUCTION, auction_open && map_seen, on_map && tradeui::auction_at().contains(mouse)),
-                (windows::LOG, log.open && map_seen, on_map && log.covers(mouse)),
-                (windows::CITIES, choosing && map_seen, on_map && city_list.as_ref().is_some_and(|c| c.covers(mouse))),
-                (windows::NAMING, naming.is_some() && map_seen, on_map && naming.as_ref().is_some_and(|n| n.covers(mouse))),
-                (windows::PAINT, painting, free_keys && customize_rects().0.contains(mouse)),
+                (windows::PAUSED, paused && !end_open, map_seen && !game_menu, on_map && toolui::paused_at().0.contains(mouse)),
+                (
+                    windows::AUCTION,
+                    game.auction.is_some() && !auction_small,
+                    auction_open && map_seen,
+                    on_map && tradeui::auction_at().contains(mouse),
+                ),
+                (windows::LOG, log.open, map_seen, on_map && log.covers(mouse)),
+                (windows::CITIES, choosing, map_seen, on_map && city_list.as_ref().is_some_and(|c| c.covers(mouse))),
+                (windows::NAMING, naming.is_some(), map_seen, on_map && naming.as_ref().is_some_and(|n| n.covers(mouse))),
+                (windows::PAINT, customize.is_some(), painting, free_keys && customize_rects().0.contains(mouse)),
             ]
             .into_iter()
             .filter(|w| w.1)
-            .map(|w| (w.0, w.2))
+            .map(|w| (w.0, w.2, w.3))
             .collect::<Vec<_>>(),
             is_mouse_button_pressed(MouseButton::Left) || is_mouse_button_pressed(MouseButton::Right),
         );
@@ -1759,8 +1764,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         TYPING.store(false, std::sync::atomic::Ordering::Relaxed);
         if on_map && let Some(n) = naming.as_mut() {
             let answer = n.answer(mouse, over == Some(windows::NAMING), front == Some(windows::NAMING));
-            // while it is in front all keys are its own
-            TYPING.store(windows::first(windows::NAMING), std::sync::atomic::Ordering::Relaxed);
+            // while it is in front all keys are its own, whatever lies over it
+            TYPING.store(front == Some(windows::NAMING), std::sync::atomic::Ordering::Relaxed);
             if let Some(naming::Answer::Name(new)) = &answer
                 && let Some(t) = game.trains.iter_mut().find(|t| t.id == n.train)
             {
@@ -2270,8 +2275,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     (flying, drag) = (None, None);
                 }
             }
-            if key(KeyCode::C) && customize.is_none() {
-                customize = Some(Customize { tool: tool != Tool::Look, ..Customize::new(i, game.trains[i].look()) });
+            if key(KeyCode::C) {
+                if customize.is_none() {
+                    customize = Some(Customize { tool: tool != Tool::Look, ..Customize::new(i, game.trains[i].look()) });
+                }
+                windows::raise(windows::PAINT);
             }
         }
         match action.or(pressed) {
@@ -2305,6 +2313,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             Some(ui::act::CITY) => {
                 city_list.get_or_insert_with(|| citylist::CityList::new(game.world.cities.iter().map(|c| c.name.as_str())));
                 log.list.focus = false;
+                windows::raise(windows::CITIES);
             }
             Some(a @ (ui::act::GOODS | ui::act::INDUSTRIES | ui::act::PATENTS)) => {
                 reports.toggle(match a {
@@ -2900,7 +2909,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 (Act::Rename, Some(i)) => {
                     // one at a time: open already, its name goes to this train
                     match &mut naming {
-                        Some(n) => n.train = game.trains[i].id,
+                        Some(n) => {
+                            n.train = game.trains[i].id;
+                            windows::raise(windows::NAMING);
+                        }
                         None => {
                             naming = Some(naming::Naming::new(game.trains[i].id, game.train_name(i)));
                         }
@@ -6462,9 +6474,8 @@ fn draw_customize(game: &Game, c: &Customize, mouse: Vec2, tex: &mut ui::UiTex, 
     focus::shy();
 }
 
-/// The question after a buyout: a 400×200 field in a window whose corner stands at
-/// 312/1024 and 100/768 of the screen, Liquidate at the left under the text, Merge at the right.
-/// The window that asks what becomes of a railroad that was bought (ours: the original's has no title).
+/// The window that asks what becomes of a railroad that was bought (ours: the original's has no title):
+/// a 400×200 field in a window whose corner stands at 312/1024 and 100/768 of the screen.
 const BUYOUT: &str = "Railroad Buyout";
 
 fn buyout_rects(game: &Game, bought: usize) -> (Rect, String, Rect, Rect) {

@@ -387,8 +387,8 @@ fn panel_hits(game: &Game, d: &BuyDialog, c: Rect) -> Vec<(Rect, RouteHit)> {
     let right = c.x + c.w - 16.0;
     v.push((ui::push_before(right, c.y + 75.0, "Clear"), RouteHit::Clear));
     v.push((Rect::new(c.x + 13.0, low, 34.0 + said(WAIT, S, Face::Normal), 30.0), RouteHit::Wait));
-    v.push((controls::tall(Rect::new(c.x + 16.0, low + 33.0, ui::push_width("Delete") - 6.0, 18.0)), RouteHit::Delete));
-    v.push((ui::push_before(right, low + 33.0, "Close"), RouteHit::Close));
+    v.push((controls::tall(Rect::new(c.x + 16.0, low + 35.0, ui::push_width("Delete") - 6.0, 18.0)), RouteHit::Delete));
+    v.push((ui::push_before(right, low + 35.0, "Close"), RouteHit::Close));
     v.push((c, RouteHit::Nothing));
     v
 }

@@ -168,7 +168,8 @@ impl Log {
             if y + r.h <= f.y || y >= f.y + f.h {
                 continue;
             }
-            crate::monkey::spot(Rect::new(f.x, y, f.w, r.h));
+            // (what is cut off lies under the title)
+            Rect::new(f.x, y, f.w, r.h).intersect(f).into_iter().for_each(crate::monkey::spot);
             if let Some(t) = tex.tga("mainingame/Int_Main_TrainGoods_Default.tga") {
                 let h = t.height() / 3.0;
                 let state = if over == Some(k) { h } else { 0.0 };
