@@ -4041,7 +4041,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if let Some((level, rules)) = choice {
                 game.change_rules(level, rules);
                 if game.rules != start {
-                    message = format!("Rules: {}", rulesui::name_of(&game.rules));
+                    message = smr_game::lang::filled("Rules: {}", rulesui::setup_name(&game.rules));
                 }
             }
         }

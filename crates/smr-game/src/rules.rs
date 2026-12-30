@@ -150,8 +150,9 @@ impl Scale {
         match self.unit {
             _ if v == 0.0 && !self.zero.is_empty() => self.zero.into(),
             None if v == 1.0 => "Normal".into(),
-            None => format!("x {}", (v * 100.0).round() / 100.0),
+            None => format!("x {}", crate::lang::tr(&((v * 100.0).round() / 100.0).to_string())),
             Some("years") if v == 1.0 => "1 year".into(),
+            Some("years") => crate::lang::filled("{} years", v),
             Some(unit) => format!("{v} {unit}").trim_end().into(),
         }
     }

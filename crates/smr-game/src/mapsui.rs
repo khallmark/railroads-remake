@@ -8,7 +8,7 @@ use crate::saves::{self, ROW};
 use crate::ui::{self, CHOSEN, UiTex};
 use crate::{Behind, ask, enter_pressed, focus, hold, is_key_pressed, is_mouse_button_pressed, mouse_position, popmenu};
 use macroquad::prelude::*;
-use smr_game::{installers, maps};
+use smr_game::{installers, lang, maps};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -46,7 +46,7 @@ pub async fn installers(install: &Path) {
 /// The path that stands for the install on the map `id` ([`maps::open`]). An archive is unpacked
 /// first; None when that fails, which a window has told.
 pub async fn place(install: &Path, id: &str) -> Option<PathBuf> {
-    let _plain = smr_game::lang::plain();
+    let _editor = lang::editor();
     if !id.starts_with(maps::PREFIX) {
         return Some(smr_game::files::base(install));
     }
@@ -72,7 +72,7 @@ pub async fn place(install: &Path, id: &str) -> Option<PathBuf> {
             let why = other
                 .map_or_else(|_| "The archive cannot be read.".to_string(), |r| r.map_or_else(|e| format!("{e:#}"), |_| String::new()));
             eprintln!("map {id}: {why}");
-            ask("File Error", &format!("Failed to open the map. {why}"), &["OK"], false).await;
+            ask("File Error", &format!("{} {}", lang::tr("Failed to open the map."), lang::tr(&why)), &["OK"], false).await;
             None
         }
     }
@@ -82,7 +82,7 @@ pub async fn place(install: &Path, id: &str) -> Option<PathBuf> {
 /// before. A button opens the folder they go to, and `all` is looked for again when the player comes
 /// back from there. None after Cancel.
 pub async fn choose(tex: &mut UiTex, all: &mut Vec<maps::Found>, now: Option<usize>) -> Option<usize> {
-    let _plain = smr_game::lang::plain();
+    let _editor = lang::editor();
     const MOST: usize = 32;
     const TITLE: &str = "Player Maps";
     let mut away = false;
@@ -103,11 +103,12 @@ pub async fn choose(tex: &mut UiTex, all: &mut Vec<maps::Found>, now: Option<usi
             chosen = was.and_then(|id| all.iter().position(|m| m.id == id));
         }
         away = !front;
-        let r = ui::centred(460.0, (screen_height() - 80.0).min(620.0));
+        let r = ui::centred(500.0, (screen_height() - 80.0).min(620.0));
         hold::drag(TITLE, hold::moved(TITLE, r), mouse);
         let r = hold::moved(TITLE, r);
         let c = ui::inside(r);
-        let line = Rect::new(c.x + 44.0, c.y + 4.0, c.w - 44.0, field::HEIGHT);
+        let indent = ui::said("Find:", 14., ui::Face::Bold) + 12.;
+        let line = Rect::new(c.x + indent, c.y + 4.0, c.w - indent, field::HEIGHT);
         let on = focus::on(line);
         // these keys go through the list, all others to the line
         let turned = [KeyCode::Up, KeyCode::Down, KeyCode::PageUp, KeyCode::PageDown].map(field::struck);
@@ -157,21 +158,23 @@ pub async fn choose(tex: &mut UiTex, all: &mut Vec<maps::Found>, now: Option<usi
             if chosen == Some(i) {
                 ui::bar(tex, row, 0);
             }
+            // A player can call their map "World" or "Money".
+            let _plain = lang::plain();
             saves::cell(&all[i].title, row.x + 8.0, row.y + 16.0, chosen == Some(i));
         }
         if all.is_empty() {
-            for (k, line) in
-                ["You have no player maps yet.", "Download maps made by players (.7z files)", "and put them in the mods folder."]
-                    .into_iter()
-                    .enumerate()
-            {
+            let help = "Download maps made by players (.7z files) and put them in the mods folder.";
+            let lines = crate::reports::wrap(help, area.w - 16., 14., ui::Face::Normal);
+            for (k, line) in std::iter::once("You have no player maps yet.").chain(lines.iter().map(String::as_str)).enumerate() {
                 saves::cell(line, area.x + 8.0, area.y + 16.0 + k as f32 * ROW, false);
             }
         }
         clip(None);
-        let [ok, cancel] = [125.0, 61.0].map(|x| Rect::new(c.x + c.w - x, c.y + c.h - 21.0, 58.0, 19.0));
-        let folder = Rect::new(c.x + 90.0, ok.y, ui::push_width(OPEN_FOLDER).ceil() - 6.0, ok.h);
-        ui::bright(&format!("{} of {}", rows.len(), all.len()), c.x + 4.0, ok.y + 14.0);
+        let cancel = ui::push_before(c.x + c.w - 3., c.y + c.h - 21., "Cancel");
+        let ok = ui::push_before(cancel.x - 6., cancel.y, "OK");
+        let folder = ui::push_before(ok.x - 10., ok.y, OPEN_FOLDER);
+        let count = format!("{} {} {}", rows.len(), lang::tr("of"), all.len());
+        ui::bright(&count, c.x + 4., ok.y + 14.);
         ui::button(folder, OPEN_FOLDER, mouse);
         ui::button_if(ok, "OK", chosen.is_some(), mouse);
         ui::button(cancel, "Cancel", mouse);

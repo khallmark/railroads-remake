@@ -199,11 +199,23 @@ fn target(top: &Path, name: &str) -> Option<PathBuf> {
     (KINDS.iter().any(|k| kind.eq_ignore_ascii_case(k)) && path.components().all(plain)).then(|| top.join(path))
 }
 
+/// Keep the English template and filename until the UI thread displays the worker's error.
+#[derive(Debug)]
+struct MapError(&'static str, String);
+
+impl std::fmt::Display for MapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::lang::filled(self.0, &self.1))
+    }
+}
+
+impl std::error::Error for MapError {}
+
 /// Unpacks an archive into `top`; `done` goes from 0 to 1000.
 fn unpack(archive: &Path, top: &Path, done: &AtomicU32) -> Result<()> {
     let mut reader = ArchiveReader::open(archive, Password::empty())?;
     let total: u64 = reader.archive().files.iter().map(|f| f.size).sum();
-    ensure!(total <= LARGEST, "{} is too large", archive.display());
+    ensure!(total <= LARGEST, MapError("{} is too large", archive.display().to_string()));
     let mut read = 0;
     let mut failed = None;
     reader.for_each_entries(|entry, data| {
@@ -290,16 +302,25 @@ pub fn open(install: &Path, id: &str, done: &AtomicU32) -> Result<PathBuf> {
         .iter()
         .find(|m| m.id.eq_ignore_ascii_case(id))
         .or_else(|| all.iter().find(same))
-        .with_context(|| format!("no map {} among the mods", &id[PREFIX.len()..]))?;
+        .with_context(|| MapError("no map {} among the mods", id[PREFIX.len()..].into()))?;
     let top = if is_archive(&map.place) { unpacked(&map.place, done)? } else { map.place.clone() };
     let scenario = top.join(map.scenario.replace('\\', "/"));
-    ensure!(scenario.is_file(), "{} is missing", scenario.display());
+    ensure!(scenario.is_file(), MapError("{} is missing", scenario.display().to_string()));
     Ok(Map::open(install, &top, &scenario))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn worker_errors_keep_the_map_name_and_use_the_ui_language() {
+        let error = std::thread::spawn(|| anyhow::Error::new(MapError("no map {} among the mods", "World".into()))).join().unwrap();
+        crate::lang::speak(&crate::world::install_dir(), "DEU");
+        let _editor = crate::lang::editor();
+        assert_eq!(format!("{error:#}"), "Die Karte World wurde in den Mods nicht gefunden.");
+    }
 
     #[test]
     fn names_of_maps() {

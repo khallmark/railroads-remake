@@ -6,6 +6,7 @@ use crate::tips;
 use crate::ui::{self, Face, UiTex};
 use macroquad::prelude::*;
 use smr_game::game::Game;
+use smr_game::lang::{filled, tr};
 use smr_game::players::money;
 use smr_game::producers::Owner;
 
@@ -59,10 +60,10 @@ impl Now {
         );
         let who = self.who;
         let trains = g.trains.iter().filter(|t| t.owner == who).count();
-        text(&format!("Cash {}, {trains} trains", money(g.players[who].cash)), 356.0, 0);
+        text(&format!("{}: {}    {}: {trains}", tr("Cash"), tr(&money(g.players[who].cash)), tr("Trains")), 356.0, 0);
         label("Cash", 1);
         for (k, by) in [-1_000_000, -100_000, 100_000, 1_000_000, 10_000_000].into_iter().enumerate() {
-            let name = if by < 0 { format!("- {}", money(-by)) } else { format!("+ {}", money(by)) };
+            let name = if by < 0 { format!("- {}", tr(&money(-by))) } else { format!("+ {}", tr(&money(by))) };
             if hit(at(110.0 + k as f32 * 124.0, 1, 116.0), &name, true, "Add cash or take it away.") {
                 g.players[who].cash += by;
             }
@@ -81,15 +82,15 @@ impl Now {
             "Adds a new rival with a depot in one of the cities.",
         ) {
             self.said = match g.new_rival() {
-                Some(p) => format!("{} has joined the game.", g.players[p].name),
+                Some(p) => filled("{} has joined the game.", tr(&g.players[p].name)),
                 None => "There is no room for another rival.".into(),
             };
         }
         if hit(at(234.0, 3, 116.0), "Remove", who > 0, "Removes the selected railroad. Its shareholders are paid for their shares.") {
-            self.said = format!("{} has left the game.", g.players[who].name);
+            self.said = filled("{} has left the game.", tr(&g.players[who].name));
             g.close_rival(who);
         } else if hit(at(358.0, 3, 116.0), "Take Over", who > 0, "Take over the selected railroad. If it is the last rival, you win.") {
-            self.said = format!("You have taken over {}.", g.players[who].name);
+            self.said = filled("You have taken over {}.", tr(&g.players[who].name));
             g.take_over(0, who);
         }
         // places
@@ -113,9 +114,9 @@ impl Now {
             if hit(at(540.0, 4 + k, 92.0), "Smaller", level > 0, "Shrinks by one level right away.") {
                 g.resize(place, false);
             }
-            if hit(at(640.0, 4 + k, 92.0), "Fill Storage", true, "Fills its storage with everything it supplies.") {
+            if hit(at(640.0, 4 + k, 150.0), "Fill Storage", true, "Fills its storage with everything it supplies.") {
                 g.fill_store(place);
-                self.said = format!("The storage of {} is full.", g.producers[place].name);
+                self.said = filled("The storage of {} is full.", tr(&g.producers[place].name));
             }
         }
         // what happens
@@ -164,14 +165,14 @@ impl Now {
             !busy,
             mouse,
         );
-        let free = Rect::new(p.x + 240.0, row(8), 200.0, 24.0);
+        let free = Rect::new(p.x + 240.0, row(8), ui::said("Unlimited money for you", 14., Face::Normal) + 34., 24.0);
         if press && !busy && free.contains(idle) {
             g.unlimited ^= true;
         }
         ui::check(tex, free, "Unlimited money for you", g.unlimited, idle);
         // what came of it
-        let now = format!("{} {}", MONTHS[(g.calendar.month as usize).clamp(1, 12) - 1], g.calendar.year);
-        text(&if self.said.is_empty() { now } else { format!("{now}: {}", self.said) }, 110.0, 9);
+        let now = format!("{} {}", tr(MONTHS[(g.calendar.month as usize).clamp(1, 12) - 1]), g.calendar.year);
+        text(&if self.said.is_empty() { now } else { format!("{now}: {}", tr(&self.said)) }, 110.0, 9);
         if busy {
             let way = Rect::new(p.x + 110.0, row(10), 612.0, 12.0);
             draw_rectangle(way.x - 1.0, way.y - 1.0, way.w + 2.0, way.h + 2.0, Color::new(0.0, 0.0, 0.0, 0.6));

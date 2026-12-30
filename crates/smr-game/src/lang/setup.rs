@@ -6,6 +6,18 @@ use super::{HashMap, LANGUAGES, key};
 // Columns after English follow LANGUAGES: German, Spanish, French, Italian, Dutch.
 type Row = (&'static str, [&'static str; LANGUAGES.len() - 1]);
 const TEXT: &[Row] = &[
+    ("Rules: {}", ["Regeln: {}", "Reglas: {}", "Règles : {}", "Regole: {}", "Regels: {}"]),
+    ("Game Rules", ["Spielregeln", "Reglas del juego", "Règles du jeu", "Regole di gioco", "Spelregels"]),
+    (
+        "Change the rules of this game, add cash, skip time and more.",
+        [
+            "Ändere die Spielregeln, füge Geld hinzu, überspringe Zeit und mehr.",
+            "Cambia las reglas de la partida, añade dinero, avanza el tiempo y mucho más.",
+            "Modifiez les règles, ajoutez de l’argent, avancez dans le temps et plus encore.",
+            "Cambia le regole, aggiungi denaro, avanza nel tempo e altro ancora.",
+            "Wijzig de spelregels, voeg geld toe, sla tijd over en meer.",
+        ],
+    ),
     ("Difficulty:", ["Schwierigkeit:", "Dificultad:", "Difficulté :", "Difficoltà:", "Moeilijkheid:"]),
     ("Customize...", ["Anpassen...", "Personalizar...", "Personnaliser...", "Personalizza...", "Aanpassen..."]),
     ("Map Size:", ["Kartengröße:", "Tamaño del mapa:", "Taille de la carte :", "Dimensioni mappa:", "Kaartgrootte:"]),

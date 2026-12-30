@@ -4,7 +4,9 @@
 //! English; a text is looked up only when it is written on the screen ([`tr`]), by the sentence of
 //! the original it was made from ([`SENTENCES`]).
 
+mod editor;
 mod setup;
+pub use editor::{editor, filled};
 pub use setup::preset;
 
 use crate::files::{Folder, file};
@@ -222,6 +224,7 @@ const SENTENCES: &[&str] = &[
 const MOST: usize = 20_000;
 
 struct Tongue {
+    editor: HashMap<&'static str, &'static str>,
     code: &'static str,
     /// The original's texts by the checksum of the English ones.
     texts: HashMap<u32, String>,
@@ -372,6 +375,11 @@ pub fn code() -> &'static str {
 /// lines may be several of the original's.
 pub fn tr(s: &str) -> Cow<'_, str> {
     let Some(t) = TONGUE.with(Cell::get).filter(|_| s.len() > 1) else { return Cow::Borrowed(s) };
+    if editor::active()
+        && let Some(&label) = t.editor.get(s)
+    {
+        return Cow::Borrowed(label);
+    }
     let lines = || {
         let all: Vec<_> = s.split('\n').map(|l| (l, t.whole(l))).collect();
         all.iter()
@@ -531,7 +539,7 @@ impl Tongue {
             SENTENCES.iter().map(|s| Sentence { capitals: s.starts_with('^'), parts: apart(s.trim_start_matches('^')) }).collect();
         let around = |p: &String| p.split_once("@CITY").map(|(a, b)| [(a.into(), b.into()), (a.to_uppercase(), b.to_uppercase())]);
         let places = places.iter().filter_map(around).collect();
-        Some(Self { code, texts, names, sentences, places, capitals })
+        Some(Self { code, editor: editor::dictionary(language), texts, names, sentences, places, capitals })
     }
 
     /// What `s` is here, when it is one text of the original.

@@ -168,6 +168,8 @@ pub struct Boxes {
     /// The list was down when this frame began: its click is not for what lies under it.
     busy: bool,
     all: Vec<(Rect, Vec<String>, usize, bool)>,
+    /// The open list has player names or already translated labels.
+    literal: bool,
 }
 
 impl Boxes {
@@ -175,6 +177,7 @@ impl Boxes {
     /// list is down.
     pub fn begin(&mut self, mouse: Vec2) -> Vec2 {
         self.all.clear();
+        self.literal = false;
         let Self { down, stood, .. } = self;
         self.busy = stood.is_some_and(|(r, all)| down.holds(r, all, mouse));
         if self.busy { Vec2::NEG_ONE } else { mouse }
@@ -183,6 +186,13 @@ impl Boxes {
     /// Has a list the click and the keys of this frame?
     pub fn busy(&self) -> bool {
         self.busy
+    }
+
+    /// Draw names verbatim, both in the box and later when the open list is drawn.
+    pub fn names(&mut self, tex: &mut UiTex, r: Rect, rows: Vec<String>, chosen: usize, live: bool, mouse: Vec2) {
+        let _plain = smr_game::lang::plain();
+        self.literal |= self.held == Some(self.all.len());
+        self.one(tex, r, rows, chosen, live, mouse);
     }
 
     /// The next box, with row `chosen` of `rows` in it.
@@ -202,6 +212,7 @@ impl Boxes {
     /// All else is drawn: the list that is down, and the box in which another row was taken.
     pub fn end(&mut self, tex: &mut UiTex, mouse: Vec2) -> Option<(usize, usize)> {
         if let Some((r, rows, ..)) = self.held.and_then(|k| self.all.get(k)) {
+            let _plain = self.literal.then(smr_game::lang::plain);
             let labels: Vec<&str> = rows.iter().map(String::as_str).collect();
             self.down.draw(tex, *r, &labels, mouse);
         }

@@ -207,7 +207,7 @@ impl List {
         let now = self.lines.iter().find(|l| Some(l.engine) == self.now).map(leaves);
         let route = self.on_route();
         let wanted = |l: &Line| {
-            let name = l.name.to_lowercase();
+            let name = smr_game::lang::tr(&l.name).to_lowercase();
             words.iter().all(|w| name.contains(w) || l.year.to_string() == *w)
                 && (f.from == 0 || l.year >= f.from)
                 && (f.to == 0 || l.year <= f.to)
@@ -241,7 +241,11 @@ impl List {
         let idle = |l: &Line| matches!(by, Column::Load | Column::Leaves) && l.fit.is_none();
         rows.sort_by(|&a, &b| {
             let (a, b) = (&self.lines[a], &self.lines[b]);
-            let first = if by == Column::Name { b.name.to_lowercase().cmp(&a.name.to_lowercase()) } else { value(a).total_cmp(&value(b)) };
+            let first = if by == Column::Name {
+                smr_game::lang::tr(&b.name).to_lowercase().cmp(&smr_game::lang::tr(&a.name).to_lowercase())
+            } else {
+                value(a).total_cmp(&value(b))
+            };
             // those that do nothing on the route last either way; of those alike the newest first, then by name
             idle(a).cmp(&idle(b)).then(if up { first } else { first.reverse() }).then(b.year.cmp(&a.year)).then_with(|| a.name.cmp(&b.name))
         });
@@ -274,7 +278,9 @@ impl List {
         let press = is_mouse_button_pressed(MouseButton::Left) && !self.boxes.busy();
         let mouse = Vec2::from(mouse_position());
         // the text
-        let line = Rect::new(r.x + 42.0, r.y + 1.0, 226.0, field::HEIGHT);
+        let indent = |label: &str| ui::said(label, 14., Face::Bold) + 10.;
+        let find = 4. + indent("Find");
+        let line = Rect::new(r.x + find, r.y + 1., 268. - find, field::HEIGHT);
         let on = focus::on(line) && !self.boxes.busy();
         let turned = [KeyCode::Up, KeyCode::Down, KeyCode::PageUp, KeyCode::PageDown].map(|k| on && field::struck(k));
         if on && !turned.contains(&true) && field::typed(&mut self.text, &mut self.sel, MOST) {
@@ -297,29 +303,39 @@ impl List {
         let label = |s: &str, x: f32, y: f32| ui::bright(s, r.x + x, r.y + y + 17.0);
         let end = r.w - 4.0;
         label("From", 284.0, 5.0);
-        label("Cargo", 530.0_f32.min(end - 250.0), 5.0);
+        let cargo = 530.0_f32.min(end - 260.);
+        label("Cargo", cargo, 5.0);
         label("Years", 4.0, 40.0);
-        label("to", 142.0, 40.0);
-        label("Min. Speed", 262.0, 40.0);
-        label("Max. Price", 468.0, 40.0);
-        let sources: Vec<String> = std::iter::once("Any".to_string()).chain(self.sources.iter().cloned()).collect();
+        let from = 4. + indent("Years");
+        let to = from + 94. + indent("to");
+        let speed_x = to + 98. + indent("Min. Speed");
+        let price_x = speed_x + 118. + indent("Max. Price");
+        label("to", from + 94., 40.);
+        label("Min. Speed", to + 98., 40.);
+        label("Max. Price", speed_x + 118., 40.);
+        let sources = ["Any", "Base Game"]
+            .into_iter()
+            .map(|s| smr_game::lang::tr(s).into_owned())
+            .chain(self.sources.iter().skip(1).cloned())
+            .collect();
         let source = self.sources.iter().position(|s| *s == f.source).map_or(0, |k| k + 1);
         let place = |all: &[i32], v: i32| all.iter().position(|&x| x == v).unwrap_or(0);
-        self.boxes.one(tex, at(326.0, 5.0, 190.0), sources, source, true, mouse);
+        let source_x = 284. + indent("From");
+        self.boxes.names(tex, at(source_x, 5., cargo - source_x - 14.), sources, source, true, mouse);
         self.boxes.one(
             tex,
-            at(576.0_f32.min(end - 204.0), 5.0, 200.0),
+            at(cargo + indent("Cargo"), 5., end - cargo - indent("Cargo")),
             CARGO.map(String::from).to_vec(),
             usize::from(f.cargo).min(2),
             true,
             mouse,
         );
         let years: Vec<String> = YEARS.iter().map(|y| any(y.to_string())).collect();
-        self.boxes.one(tex, at(48.0, 40.0, 84.0), years.clone(), place(&YEARS, f.from), true, mouse);
-        self.boxes.one(tex, at(164.0, 40.0, 84.0), years, place(&YEARS, f.to), true, mouse);
-        self.boxes.one(tex, at(350.0, 40.0, 104.0), SPEEDS.map(speed).to_vec(), place(&SPEEDS, f.speed), true, mouse);
+        self.boxes.one(tex, at(from, 40.0, 84.0), years.clone(), place(&YEARS, f.from), true, mouse);
+        self.boxes.one(tex, at(to, 40.0, 84.0), years, place(&YEARS, f.to), true, mouse);
+        self.boxes.one(tex, at(speed_x, 40.0, 104.0), SPEEDS.map(speed).to_vec(), place(&SPEEDS, f.speed), true, mouse);
         let prices = PRICES.iter().map(|&p| if p == 0 { "Any".to_string() } else { money(p) }).collect();
-        self.boxes.one(tex, at(556.0, 40.0, 116.0), prices, PRICES.iter().position(|&p| p == f.price).unwrap_or(0), true, mouse);
+        self.boxes.one(tex, at(price_x, 40.0, 116.0), prices, PRICES.iter().position(|&p| p == f.price).unwrap_or(0), true, mouse);
         // what counts on the route
         let route = self.on_route();
         if rules.is_none() {
@@ -393,12 +409,15 @@ impl List {
         if route {
             columns.push(Column::Leaves);
         }
-        let rest = area.w - columns.iter().map(|c| c.wide()).sum::<f32>();
+        let wide = |c: &Column| {
+            if rules.is_some() && *c != Column::Name { c.wide().max(ui::said(c.label(), 14., Face::Bold) + 20.) } else { c.wide() }
+        };
+        let rest = area.w - columns.iter().map(wide).sum::<f32>();
         let mut x = area.x;
         let columns: Vec<(Column, Rect)> = columns
             .into_iter()
             .map(|c| {
-                let w = if c == Column::Name { rest } else { c.wide() };
+                let w = if c == Column::Name { rest } else { wide(&c) };
                 x += w;
                 (c, Rect::new(x - w, table.y + 1.0, w, area.y - table.y - 1.0))
             })

@@ -21,7 +21,6 @@ const OWN: &str = "Custom";
 const TAB_H: f32 = 27.0;
 /// Ink of what only explains.
 const FAINT: Color = Color::new(0.8, 0.8, 0.78, 1.0);
-const LINE: f32 = 36.0;
 
 /// Where the rules are kept that the player gave a name.
 fn folder() -> PathBuf {
@@ -37,11 +36,6 @@ fn known() -> Vec<Known> {
     let dir = folder();
     let own = rules::saved(&dir).into_iter().filter_map(|n| Some((n.clone(), Rules::read(&rules::file(&dir, &n)).ok()?, true)));
     ready.chain(own).collect()
-}
-
-/// What these rules are called.
-pub fn name_of(r: &Rules) -> String {
-    known().into_iter().find(|k| k.1 == *r).map_or(OWN.into(), |k| k.0)
 }
 
 /// Only built-in presets have translations. Keep the names players gave their rules.
@@ -70,8 +64,11 @@ pub fn short(level: &str, rules: &Rules, name: &str, fits: impl Fn(&str) -> bool
 fn note(level: &str, name: &str, changes: usize) -> String {
     match changes {
         0 => level.into(),
-        1 => format!("{name} (based on {level}), 1 change"),
-        n => format!("{name} (based on {level}), {n} changes"),
+        n => {
+            let based = lang::filled("based on {}", lang::tr(level));
+            let count = if n == 1 { lang::tr("1 change").into_owned() } else { lang::filled("{} changes", n) };
+            format!("{name} ({based}), {count}")
+        }
     }
 }
 
@@ -152,9 +149,10 @@ impl Frame<'_> {
         // what it is about, where there is room for it
         let about = x + 332.0;
         let room = r.x + r.w - about;
-        if room > 200.0 {
-            let lines = reports::wrap(row.about, room, 14.0, Face::Normal);
-            let top = r.y + if lines.len() > 1 { 10.0 } else { 17.0 };
+        // A longer translation may need a third line. Fall back to a tooltip on shorter screens.
+        let lines = if room > 200. { reports::wrap(row.about, room, 14., Face::Normal) } else { Vec::new() };
+        if !lines.is_empty() && lines.len() as f32 * 15. <= r.h {
+            let top = r.y + 17.0 - 7.5 * lines.len().saturating_sub(1) as f32;
             for (k, line) in lines.iter().enumerate() {
                 ui::soft(line, about, top + k as f32 * 15.0, Face::Normal, FAINT, ui::SHADE);
             }
@@ -197,7 +195,7 @@ pub async fn choose(
     mut game: Option<&mut Game>,
 ) -> Option<(usize, Rules)> {
     let engines = world::engines(install).unwrap_or_default();
-    let _plain = smr_game::lang::plain();
+    let _editor = lang::editor();
     let mut draft = Draft::new(levels, start, game.is_some());
     let mut f = Filter::default();
     let mut all = known();
@@ -237,7 +235,8 @@ pub async fn choose(
                 0 => rules::ENGINES.iter().any(|r| r.changed(rules)) || rules.off.iter().any(|o| !o.is_empty()),
                 k => rules::PAGES.get(k - 1).is_some_and(|p| p.1.iter().any(|r| r.changed(rules))),
             };
-            let name = if star { format!("{name} *") } else { name.to_string() };
+            let name = lang::tr(name);
+            let name = if star { format!("{name} *") } else { name.into_owned() };
             let t = Rect::new(x, c.y + 34.0, ui::said(&name, 14.0, Face::Bold) + 27.0, TAB_H);
             x += t.w;
             ui::tab(frame.tex, t, &name, k == tab, idle);
@@ -252,12 +251,12 @@ pub async fn choose(
             let y = p.y + p.h - LOW + 10.0;
             // for all in sight at once
             let (seen, total) = list.count();
-            let mut at = p.x + 4.0;
-            for (side, who) in ["You:", "Rivals:"].into_iter().enumerate() {
+            for (side, who) in ["You", "Rivals"].into_iter().enumerate() {
+                let at = p.x + 4.0 + side as f32 * p.w / 2.;
                 let on = total - engines.iter().filter(|e| rules.off[side].contains(&e.name)).count();
-                ui::bright(&format!("{who} {on} of {total}"), at, y + 14.0);
-                at += ui::said(&format!("{who} {total} of {total}"), 14.0, Face::Bold) + 10.0;
-                let [tick, clear] = [Rect::new(at, y, 104.0, 19.0), Rect::new(at + 110.0, y, 104.0, 19.0)];
+                ui::bright(&format!("{}: {on} {} {total}", lang::tr(who), lang::tr("of")), at, y + 14.0);
+                let clear = ui::push_before(at + p.w / 2. - 14., y, "Clear All");
+                let tick = ui::push_before(clear.x - 6., y, "Select All");
                 if frame.button(tick, "Select All", seen > 0, "Select all engines listed above.") {
                     for id in list.ids_in_sight() {
                         rules.off[side].remove(id);
@@ -266,11 +265,10 @@ pub async fn choose(
                 if frame.button(clear, "Clear All", seen > 0, "Clear all engines listed above.") {
                     rules.off[side].extend(list.ids_in_sight().cloned());
                 }
-                at += 238.0;
             }
             let [every, years] = &rules::ENGINES;
             frame.rule(&mut list.boxes, every, Rect::new(p.x, y + 26.0, 290.0, 26.0), p.x + 290.0, rules);
-            frame.rule(&mut list.boxes, years, Rect::new(p.x + 330.0, y + 26.0, 440.0, 26.0), p.x + 450.0, rules);
+            frame.rule(&mut list.boxes, years, Rect::new(p.x + 330.0, y + 26.0, 440.0, 26.0), p.x + 490.0, rules);
         } else if let Some((_, rows)) = rules::PAGES.get(tab - 1) {
             let x = p.x + 215.0;
             // whose number stands where
@@ -280,48 +278,61 @@ pub async fn choose(
                 ui::bright("Rivals", x + 172.0, p.y + 12.0);
             }
             let top = p.y + if two { 22.0 } else { 6.0 };
+            let line = ((p.y + p.h - top) / rows.len() as f32).min(50.).floor();
             for (k, row) in rows.iter().enumerate() {
-                frame.rule(&mut boxes, row, Rect::new(p.x, top + k as f32 * LINE, p.w, ui::COMBO), x, rules);
+                frame.rule(&mut boxes, row, Rect::new(p.x, top + k as f32 * line, p.w, line), x, rules);
             }
         } else if let Some(g) = game.as_deref_mut() {
             now.show(frame.tex, &mut boxes, p, g, idle, mouse, press);
         }
         // all of them by a name
         let at = all.iter().position(|k| k.1 == *rules);
-        let mut rows: Vec<String> = all.iter().map(|k| k.0.clone()).collect();
+        let mut rows: Vec<String> = all.iter().map(|(name, _, own)| if *own { name.clone() } else { lang::preset(name).into() }).collect();
         if at.is_none() {
-            rows.push(OWN.into());
+            rows.push(lang::preset(OWN).into());
         }
         let used = if list_page { &mut list.boxes } else { &mut boxes };
         ui::bright("Level", c.x + 6.0, c.y + 18.0);
         let level = levels.get(draft.difficulty);
-        let b = Rect::new(c.x + 54.0, c.y + 1.0, 150.0, ui::COMBO);
+        let left = c.x + 14. + ui::said("Level", 14., Face::Bold);
+        let level_width = levels.iter().map(|d| ui::said(&d.name, 14., Face::Bold) + 40.).fold(150., f32::max);
+        let b = Rect::new(left, c.y + 1., level_width.min(205.), ui::COMBO);
         let labels = draft.levels.iter().map(|&k| levels[k].name.clone()).collect();
         let selected = draft.levels.iter().position(|&k| k == draft.difficulty).unwrap_or(0);
         used.one(frame.tex, b, labels, selected, draft.levels.len() > 1, mouse);
         tips::over(b, idle, level.map_or(tips::NOTHING, tips::difficulty));
         frame.slots.push(Slot::Level);
-        ui::bright("Rules", c.x + 222.0, c.y + 18.0);
-        used.one(frame.tex, Rect::new(c.x + 270.0, c.y + 1.0, 200.0, ui::COMBO), rows, at.unwrap_or(all.len()), true, mouse);
+        let mut right = c.x + c.w - 3.;
+        let [surprise_at, reset_at, delete_at, save_at] = ["Surprise Me", "Reset", "Delete", "Save As..."].map(|label| {
+            let button = ui::push_before(right, c.y + 4., label);
+            right = button.x - 6.;
+            button
+        });
+        let label = b.x + b.w + 12.;
+        ui::bright("Rules", label, c.y + 18.);
+        let start = label + ui::said("Rules", 14., Face::Bold) + 8.;
+        let presets = Rect::new(start, b.y, right - start - 6., ui::COMBO);
+        let rule_name = rows[at.unwrap_or(all.len())].clone();
+        used.names(frame.tex, presets, rows, at.unwrap_or(all.len()), true, mouse);
         frame.slots.push(Slot::Known);
         let own = at.filter(|&k| all[k].2);
-        let button = |k: usize| Rect::new(c.x + 486.0 + k as f32 * 97.0, c.y + 4.0, 91.0, 19.0);
-        let keep = frame.button(button(0), "Save As...", true, "Save these rules to use them in other games.");
-        let delete = frame.button(button(1), "Delete", own.is_some(), "Delete these saved rules.");
-        let reset = frame.button(button(2), "Reset", at != Some(0), "Go back to the standard rules.");
-        let surprise = frame.button(button(3), "Surprise Me", true, "Pick a few random rules. Click again for new ones.");
+        let keep = frame.button(save_at, "Save As...", true, "Save these rules to use them in other games.");
+        let delete = frame.button(delete_at, "Delete", own.is_some(), "Delete these saved rules.");
+        let reset = frame.button(reset_at, "Reset", at != Some(0), "Go back to the standard rules.");
+        let surprise = frame.button(surprise_at, "Surprise Me", true, "Pick a few random rules. Click again for new ones.");
         // what is left to say, and the way out
         let low = c.y + c.h - 21.0;
         let left = [0, 1].map(|side| engines.iter().any(|e| !rules.off[side].contains(&e.name)));
         let enough = left == [true; 2];
+        let cancel = ui::push_before(c.x + c.w - 3., low, "Cancel");
+        let ok = ui::push_before(cancel.x - 6., low, "OK");
         let note = if enough {
-            let text = note(level.map_or("", |d| &d.name), at.map_or(OWN, |k| &all[k].0), rules.changes());
-            ui::dotted(&text, c.w - 140.0, 14.0, Face::Bold)
+            let text = note(level.map_or("", |d| &d.name), &rule_name, rules.changes());
+            ui::dotted(&text, ok.x - c.x - 15., 14.0, Face::Bold)
         } else {
             "Select at least one engine for you and one for the rivals.".to_string()
         };
         ui::soft(&note, c.x + 6.0, low + 14.0, Face::Bold, if enough { WHITE } else { ui::CHOSEN }, ui::SHADE);
-        let [ok, cancel] = [125.0, 61.0].map(|x| Rect::new(c.x + c.w - x, low, 58.0, 19.0));
         ui::button_if(ok, "OK", enough, idle);
         ui::button(cancel, "Cancel", idle);
         let (done, gone) = (enough && frame.clicked(ok), frame.clicked(cancel));
@@ -352,13 +363,13 @@ pub async fn choose(
             let start = own.map_or(String::new(), |k| all[k].0.clone());
             if let Some(name) = name(tex, &start, &all).await {
                 if let Err(e) = draft.rules.write(&rules::file(&folder(), &name)) {
-                    crate::ask(TITLE, &format!("The rules could not be saved.\n{e}"), &["OK"], true).await;
+                    crate::ask(TITLE, &format!("{}\n{e}", lang::tr("The rules could not be saved.")), &["OK"], true).await;
                 }
                 all = known();
             }
         }
         if let Some(k) = own.filter(|_| delete)
-            && crate::ask_yes(TITLE, &format!("Do you want to delete the rules \"{}\"?", all[k].0)).await
+            && crate::ask_yes(TITLE, &lang::filled("Do you want to delete the rules \"{}\"?", &all[k].0)).await
         {
             let _ = std::fs::remove_file(rules::file(&folder(), &all[k].0));
             all = known();
@@ -394,7 +405,8 @@ async fn name(tex: &mut UiTex, start: &str, all: &[Known]) -> Option<String> {
         let r = hold::moved("Save Rules", ui::centred(420.0, 150.0));
         hold::drag("Save Rules", r, mouse);
         let c = ui::inside(r);
-        let line = Rect::new(c.x + 54.0, c.y + 4.0, c.w - 56.0, field::HEIGHT);
+        let indent = ui::said("Name", 14., Face::Bold) + 14.;
+        let line = Rect::new(c.x + indent, c.y + 4., c.w - indent - 2., field::HEIGHT);
         let on = focus::on(line);
         if on {
             field::typed(&mut text, &mut sel, MOST);
@@ -406,8 +418,14 @@ async fn name(tex: &mut UiTex, start: &str, all: &[Known]) -> Option<String> {
         focus::first(line);
         let name: String = text.chars().filter(|c| c.is_alphanumeric() || " -_()'".contains(*c)).collect();
         let name = name.trim().to_string();
-        let same = all.iter().find(|k| k.0.to_lowercase() == name.to_lowercase());
-        let taken = same.is_some_and(|k| !k.2) || name == OWN || TAKEN.contains(&name.to_lowercase().as_str());
+        let lower = name.to_lowercase();
+        let same = all.iter().find(|k| k.0.to_lowercase() == lower);
+        // Switching languages must not lock the player out of an existing file.
+        let reserved = |key: &str| lang::preset(key).to_lowercase() == lower;
+        let taken = same.is_some_and(|k| !k.2)
+            || name == OWN
+            || TAKEN.contains(&lower.as_str())
+            || same.is_none() && (reserved(OWN) || all.iter().any(|(key, _, own)| !own && reserved(key)));
         let note = if taken {
             "This name is taken. Choose another one."
         } else if same.is_some() {
@@ -415,8 +433,11 @@ async fn name(tex: &mut UiTex, start: &str, all: &[Known]) -> Option<String> {
         } else {
             ""
         };
-        ui::soft(note, c.x + 6.0, c.y + 58.0, Face::Normal, WHITE, ui::SHADE);
-        let [ok, cancel] = [125.0, 61.0].map(|x| Rect::new(c.x + c.w - x, c.y + c.h - 21.0, 58.0, 19.0));
+        for (k, text) in reports::wrap(note, c.w - 12., 14., Face::Normal).iter().enumerate() {
+            ui::soft(text, c.x + 6., c.y + 54. + 16. * k as f32, Face::Normal, WHITE, ui::SHADE);
+        }
+        let cancel = ui::push_before(c.x + c.w - 3., c.y + c.h - 21., "Cancel");
+        let ok = ui::push_before(cancel.x - 6., cancel.y, "OK");
         let live = !name.is_empty() && !taken;
         ui::button_if(ok, "OK", live, mouse);
         ui::button(cancel, "Cancel", mouse);
