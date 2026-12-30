@@ -212,7 +212,7 @@ impl ModelCache {
         let plain = [[128, 128, 255, 255], [0, 0, 0, 255], [0, 0, 0, 255]];
         let own = |k: usize| {
             (!key.0[k].is_empty())
-                .then(|| texture_of(assets, &key.0[k]))
+                .then(|| self.textures.get(&key.0[k]).cloned().or_else(|| texture_of(assets, &key.0[k])))
                 .flatten()
                 .unwrap_or_else(|| Texture2D::from_rgba8(1, 1, &plain[k]))
         };
@@ -290,6 +290,23 @@ impl ModelCache {
     /// The body of a tender, a wagon or an engine, `read` at the first look.
     pub fn body(&mut self, kfm: &str, read: impl FnOnce() -> Option<Body>) -> Option<Rc<Body>> {
         self.bodies.entry(kfm.to_string()).or_insert_with(|| read().map(Rc::new)).clone()
+    }
+
+    /// Steel cars share the game's KFM but have their own bodies and pictures at each length.
+    pub fn wagon(&mut self, assets: &Assets, kfm: &str, size: Option<crate::steel::Size>, by: [f32; 2]) -> Option<Rc<Body>> {
+        let read = || Body::load(assets, kfm, &crate::wagons::EVENTS);
+        let Some(size) = size else { return self.body(kfm, read) };
+        self.bodies
+            .entry(size.key(kfm))
+            .or_insert_with(|| {
+                let mut body = read()?;
+                crate::steel::replace(&mut body, size, by, |name, pixels| {
+                    use crate::wagon_model::{HEIGHT, WIDTH};
+                    self.textures.insert(name, crate::scene3d::upload(WIDTH, HEIGHT, &pixels, true, true));
+                });
+                Some(Rc::new(body))
+            })
+            .clone()
     }
 
     /// `nif`, read as `model`, to be posed. A tender or wagon has its train's logo; the skin is the
@@ -639,16 +656,16 @@ impl InstSet {
 
     /// Fill the buffer with the instances in view, of the cities `of` alone if it is given; their
     /// number.
-    fn cull(&self, f: &crate::frustum::Frustum, of: Option<&[bool]>) -> i32 {
+    fn cull(&self, f: &crate::frustum::Frustum, of: Option<&[bool]>, seen: &mut Vec<Copied>) -> i32 {
         let sees = |b: &Vec4| f.sees_sphere(b.truncate(), b.w);
-        let mut seen = Vec::new();
+        seen.clear();
         for (k, _) in self.blocks.iter().enumerate().filter(|(_, b)| sees(b)) {
             let these = k * BLOCK..self.all.len().min((k + 1) * BLOCK);
             let mine = |c: &Copied| of.is_none_or(|of| of.get(c.turned[2] as usize) == Some(&true));
             seen.extend(self.all[these.clone()].iter().zip(&self.balls[these]).filter(|(c, b)| mine(c) && sees(b)).map(|(c, _)| *c));
         }
         if !seen.is_empty() {
-            self.buffer.update(&seen);
+            self.buffer.update(seen);
         }
         seen.len() as i32
     }
@@ -682,13 +699,19 @@ pub struct Instanced {
     /// The city whose buildings are drawn as selected.
     pub chosen: Option<usize>,
     /// The view the buffers are filled for and the instances of each set in it.
-    seen: std::cell::RefCell<(Mat4, Vec<i32>)>,
+    seen: std::cell::RefCell<Visibility>,
     /// Kept alive for the bindings.
     _textures: Vec<Texture2D>,
     _maps: Vec<Maps>,
 }
 
-/// The pipeline instanced models are drawn with.
+#[derive(Default)]
+struct Visibility {
+    view: Option<Mat4>,
+    counts: Vec<i32>,
+    scratch: Vec<Copied>,
+}
+
 /// Pipelines of the instanced shader: as it is, depth only, and blended over what is there.
 fn instancing() -> Option<[Line; 3]> {
     let fs = [crate::light::FS_HEAD, crate::light::GLSL_LINEAR, crate::light::GLSL_OCTA, crate::light::GLSL_SHADE, INST_FS].concat();
@@ -827,15 +850,19 @@ impl Instanced {
 
     fn draw_pass(&self, view_proj: Mat4, eye: Vec3, pipeline: usize, solid: f32, of: Option<&[bool]>) {
         let mut seen = self.seen.borrow_mut();
-        if seen.0 != view_proj || seen.1.len() != self.sets.len() {
+        if of.is_some() || seen.view != Some(view_proj) {
             let frustum = crate::frustum::Frustum::new(view_proj);
-            *seen = (view_proj, self.sets.iter().map(|s| s.cull(&frustum, of)).collect());
+            // Filtered reflections must not replace the unfiltered visibility cache.
+            seen.view = of.is_none().then_some(view_proj);
+            let Visibility { counts, scratch, .. } = &mut *seen;
+            counts.clear();
+            counts.extend(self.sets.iter().map(|s| s.cull(&frustum, of, scratch)));
         }
         // the shader of cities is told minus the camera's place
         let cam = if self.mode > 0.5 { -eye } else { eye };
         direct::draw(|pen| {
             pen.line(&self.line[pipeline]);
-            for d in self.draws.iter().filter(|d| seen.1[d.group] > 0) {
+            for d in self.draws.iter().filter(|d| seen.counts[d.group] > 0) {
                 pen.pictures(&d.pictures, d.pictures.len());
                 pen.numbers(&InstUniforms {
                     mvp: view_proj,
@@ -846,7 +873,7 @@ impl Instanced {
                     solid,
                     chosen: self.chosen.map_or(-1.0, |c| c as f32),
                 });
-                pen.draw(d.far.as_ref().filter(|_| crate::far::out()).unwrap_or(&d.mesh), seen.1[d.group]);
+                pen.draw(d.far.as_ref().filter(|_| crate::far::out()).unwrap_or(&d.mesh), seen.counts[d.group]);
             }
         });
     }

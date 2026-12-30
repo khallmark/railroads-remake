@@ -192,6 +192,11 @@ pub struct AudioContext {
 
 impl AudioContext {
     pub fn new() -> AudioContext {
+        if crate::voice::disabled() {
+            return AudioContext {
+                mixer_ctrl: crate::mixer::MixerControl::disabled(),
+            };
+        }
         use crate::mixer::Mixer;
 
         let (mixer_builder, mixer_ctrl) = Mixer::new();

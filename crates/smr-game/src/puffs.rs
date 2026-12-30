@@ -45,7 +45,8 @@ uniform sampler2D Glow;
 uniform float glows;
 void main() {
     vec4 c = texture2D(Texture, uv) * col;
-    gl_FragColor = vec4(c.rgb + texture2D(Glow, still).rgb * glows, c.a);
+    if (glows > 0.0) c.rgb += texture2D(Glow, still).rgb;
+    gl_FragColor = c;
 }
 "#;
 
@@ -96,46 +97,60 @@ impl Painter {
         let mut all: Vec<_> = effects.puffs().collect();
         let far = |at: Vec3| (at - camera.position).dot(ahead);
         all.sort_by(|a, b| far(b.2).total_cmp(&far(a.2)));
+        let frustum = crate::frustum::Frustum::new(camera.matrix());
+        let mut active = None;
+        let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
         for (system, slide, _, puffs) in all {
             let Some(texture) = self.textures.get(&system.texture) else { continue };
             let glow = system.glow.as_ref().and_then(|g| self.textures.get(g));
-            let m = &self.materials[usize::from(system.adds)];
-            // samplers and uniforms are read when the batch is flushed
-            unsafe { get_internal_gl() }.flush();
-            m.set_texture("Glow", glow.unwrap_or(texture).clone());
-            m.set_uniform("glows", if glow.is_some() { 1.0f32 } else { 0.0 });
-            gl_use_material(m);
-            for puffs in puffs.chunks(AT_ONCE) {
-                draw_mesh(&cloud(puffs, slide, right, up, texture));
+            let key = (system.adds, glow.map(Texture2D::raw_miniquad_id));
+            for group in puffs.chunks(AT_ONCE) {
+                mesh.vertices.clear();
+                mesh.indices.clear();
+                for p in group {
+                    // The square's corners reach farther than its sides, even when rotated.
+                    if frustum.sees_sphere(p.at, p.radius.abs() * std::f32::consts::SQRT_2) {
+                        append(&mut mesh, p, slide, right, up);
+                    }
+                }
+                if mesh.indices.is_empty() {
+                    continue;
+                }
+                // Keep the back-to-front order. Macroquad batches ordinary textures but
+                // reads the custom glow sampler at flush time, so flush before rebinding.
+                if active != Some(key) {
+                    if active.is_some() {
+                        unsafe { get_internal_gl() }.flush();
+                    }
+                    let m = &self.materials[usize::from(system.adds)];
+                    m.set_texture("Glow", glow.unwrap_or(texture).clone());
+                    m.set_uniform("glows", if glow.is_some() { 1.0f32 } else { 0.0 });
+                    gl_use_material(m);
+                    active = Some(key);
+                }
+                mesh.texture = Some(texture.clone());
+                draw_mesh(&mesh);
             }
-            unsafe { get_internal_gl() }.flush();
+        }
+        if active.is_some() {
             gl_use_default_material();
         }
     }
 }
 
-/// Their pictures, turned to a camera with that right and up.
-fn cloud(puffs: &[Puff], slide: Rows, right: Vec3, up: Vec3, texture: &Texture2D) -> Mesh {
-    let mut mesh = Mesh {
-        vertices: Vec::with_capacity(puffs.len() * 4),
-        indices: Vec::with_capacity(puffs.len() * 6),
-        texture: Some(texture.clone()),
-    };
-    for p in puffs {
-        let (s, c) = p.angle.sin_cos();
-        let (r, u) = ((right * c + up * s) * p.radius, (up * c - right * s) * p.radius);
-        let n = mesh.vertices.len() as u16;
-        let color = p.color.map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8);
-        //
-        for (at, uv) in [(-r - u, [0.0, 1.0f32]), (r - u, [1.0, 1.0]), (r + u, [1.0, 0.0]), (u - r, [0.0, 0.0])] {
-            mesh.vertices.push(Vertex {
-                position: p.at + at,
-                uv: slide.map(|r| r[0] * uv[0] + r[1] * uv[1] + r[2]).into(),
-                color,
-                normal: vec4(uv[0], uv[1], 0.0, 0.0),
-            });
-        }
-        mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| n + i));
+fn append(mesh: &mut Mesh, p: &Puff, slide: Rows, right: Vec3, up: Vec3) {
+    let (s, c) = p.angle.sin_cos();
+    let (r, u) = ((right * c + up * s) * p.radius, (up * c - right * s) * p.radius);
+    let n = mesh.vertices.len() as u16;
+    let color = p.color.map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8);
+    //
+    for (at, uv) in [(-r - u, [0.0, 1.0f32]), (r - u, [1.0, 1.0]), (r + u, [1.0, 0.0]), (u - r, [0.0, 0.0])] {
+        mesh.vertices.push(Vertex {
+            position: p.at + at,
+            uv: slide.map(|r| r[0] * uv[0] + r[1] * uv[1] + r[2]).into(),
+            color,
+            normal: vec4(uv[0], uv[1], 0.0, 0.0),
+        });
     }
-    mesh
+    mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| n + i));
 }

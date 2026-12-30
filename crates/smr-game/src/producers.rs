@@ -41,6 +41,9 @@ pub struct Producer {
     pub share: [i64; 3],
     /// Purchase price.
     pub price: i64,
+    /// What a city took before it shrank: the rivals still count on it when they pick a run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub took: Vec<usize>,
 }
 
 impl Producer {
@@ -154,7 +157,7 @@ pub fn market_capacity(producers: &[Producer], goods: usize) -> Vec<f32> {
 
 impl Producer {
     pub fn new(owner: Owner, name: String, level: u32, in_city: bool, pos: [f32; 3], recipes: Vec<Recipe>) -> Self {
-        Self { owner, name, level, in_city, pos, recipes, growth: 0.0, holder: None, share: [0; 3], price: 0 }
+        Self { owner, name, level, in_city, pos, recipes, growth: 0.0, holder: None, share: [0; 3], price: 0, took: Vec::new() }
     }
 
     /// Per world tick score drift `x = f·(−0.05)`, f = L/3·0.25.
@@ -240,6 +243,11 @@ impl Producer {
 
     pub fn accepts(&self, good: usize) -> bool {
         self.recipes.iter().any(|r| r.input == Some(good))
+    }
+
+    /// It takes `good`, or did before it shrank.
+    pub fn took(&self, good: usize) -> bool {
+        self.accepts(good) || self.took.contains(&good)
     }
 
     /// Waiting output of `good` (Σ over recipes).
@@ -401,6 +409,7 @@ mod tests {
             holder: Some(0),
             share: [0; 3],
             price: 100_000,
+            took: Vec::new(),
         };
         assert_eq!(p.years_to_profit(3), "Never!");
         p.share = [5_000, 24_000, 29_000];

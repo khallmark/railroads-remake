@@ -98,6 +98,7 @@ use libopengl32::LibOpengl32;
 
 pub(crate) struct WindowsDisplay {
     fullscreen: bool,
+    hidden: bool,
     dpi_aware: bool,
     window_resizable: bool,
     cursor_grabbed: bool,
@@ -894,6 +895,7 @@ unsafe fn set_icon(wnd: HWND, icon: &Icon) {
 unsafe fn create_window(
     window_title: &str,
     fullscreen: bool,
+    hidden: bool,
     resizable: bool,
     width: i32,
     height: i32,
@@ -913,7 +915,11 @@ unsafe fn create_window(
     RegisterClassW(&wndclassw);
 
     let win_style: DWORD;
-    let win_ex_style: DWORD = WS_EX_APPWINDOW | WS_EX_WINDOWEDGE;
+    let win_ex_style: DWORD = if hidden {
+        0
+    } else {
+        WS_EX_APPWINDOW | WS_EX_WINDOWEDGE
+    };
     let mut rect = RECT {
         left: 0,
         top: 0,
@@ -921,7 +927,7 @@ unsafe fn create_window(
         bottom: 0,
     };
 
-    if fullscreen {
+    if fullscreen && !hidden {
         win_style = WS_POPUP | WS_SYSMENU | WS_VISIBLE;
         rect.right = GetSystemMetrics(SM_CXSCREEN);
         rect.bottom = GetSystemMetrics(SM_CYSCREEN);
@@ -977,7 +983,9 @@ unsafe fn create_window(
     let dc = GetDC(hwnd);
     assert!(!dc.is_null());
 
-    DragAcceptFiles(hwnd, TRUE);
+    if !hidden {
+        DragAcceptFiles(hwnd, TRUE);
+    }
 
     (hwnd, dc)
 }
@@ -1054,6 +1062,9 @@ impl WindowsDisplay {
     /// and window position from the window's rect.
     /// returns true if size or position has changed
     unsafe fn update_dimensions(&mut self, hwnd: HWND) -> bool {
+        if self.hidden {
+            return false;
+        }
         let mut d = crate::native_display().lock().unwrap();
         let mut rect: RECT = std::mem::zeroed();
 
@@ -1126,6 +1137,21 @@ impl WindowsDisplay {
 
     fn process_request(&mut self, request: Request) {
         use Request::*;
+        if self.hidden {
+            match request {
+                ScheduleUpdate => self.update_requested = true,
+                SetWindowSize {
+                    new_width,
+                    new_height,
+                } => {
+                    let mut d = crate::native_display().lock().unwrap();
+                    d.screen_width = new_width as i32;
+                    d.screen_height = new_height as i32;
+                }
+                _ => {}
+            }
+            return;
+        }
         match request {
             ScheduleUpdate => {
                 self.update_requested = true;
@@ -1162,18 +1188,21 @@ where
     F: 'static + FnOnce() -> Box<dyn EventHandler>,
 {
     unsafe {
-        if conf.high_dpi {
+        if conf.high_dpi && !conf.hidden {
             SetProcessDPIAware();
         }
         let (wnd, dc) = create_window(
             &conf.window_title,
             conf.fullscreen,
+            conf.hidden,
             conf.window_resizable,
             conf.window_width as _,
             conf.window_height as _,
         );
-        if let Some(icon) = &conf.icon {
-            set_icon(wnd, icon);
+        if !conf.hidden {
+            if let Some(icon) = &conf.icon {
+                set_icon(wnd, icon);
+            }
         }
 
         let libopengl32 = LibOpengl32::try_load().expect("Failed to load opengl32.dll.");
@@ -1181,6 +1210,7 @@ where
         let (msg_wnd, msg_dc) = create_msg_window();
         let mut display = WindowsDisplay {
             fullscreen: false,
+            hidden: conf.hidden,
             dpi_aware: false,
             window_resizable: conf.window_resizable,
             cursor_grabbed: false,
@@ -1202,13 +1232,17 @@ where
             modal_resizing_timer: 0,
             update_requested: true,
         };
-        display.init_dpi(conf.high_dpi);
+        if !conf.hidden {
+            display.init_dpi(conf.high_dpi);
+        }
 
         let (tx, rx) = std::sync::mpsc::channel();
         let clipboard = Box::new(clipboard::WindowsClipboard::new());
         crate::set_display(NativeDisplayData {
-            high_dpi: conf.high_dpi,
-            dpi_scale: display.window_scale,
+            high_dpi: if conf.hidden { false } else { conf.high_dpi },
+            dpi_scale: if conf.hidden { 1.0 } else { display.window_scale },
+            hidden: conf.hidden,
+            sample_count: conf.sample_count.max(1),
             blocking_event_loop: conf.platform.blocking_event_loop,
             ..NativeDisplayData::new(conf.window_width, conf.window_height, tx, clipboard)
         });
@@ -1219,29 +1253,31 @@ where
         let gl_ctx = wgl.create_context(
             &mut display,
             conf.sample_count,
-            conf.platform.swap_interval.unwrap_or(1),
+            conf.platform.swap_interval.unwrap_or(if conf.hidden { 0 } else { 1 }),
         );
 
         super::gl::load_gl_funcs(|proc| display.get_proc_address(proc));
 
-        // IMPORTANT: Show window AFTER WGL context is created
-        // This ensures IME initializes correctly when window gains focus
-        ShowWindow(wnd, SW_SHOW);
+        if !conf.hidden {
+            // IMPORTANT: Show window AFTER WGL context is created
+            // This ensures IME initializes correctly when window gains focus
+            ShowWindow(wnd, SW_SHOW);
 
-        // Register for raw mouse input (needed for raw_mouse_motion event)
-        let mut rawinputdevice: RAWINPUTDEVICE = std::mem::zeroed();
-        rawinputdevice.usUsagePage = HID_USAGE_PAGE_GENERIC;
-        rawinputdevice.usUsage = HID_USAGE_GENERIC_MOUSE;
-        rawinputdevice.hwndTarget = NULL as _;
-        let register_succeed = RegisterRawInputDevices(
-            &rawinputdevice as *const _,
-            1,
-            std::mem::size_of::<RAWINPUTDEVICE>() as _,
-        );
-        assert!(
-            register_succeed == 1,
-            "Win32: failed to register for raw mouse input!"
-        );
+            // Register for raw mouse input (needed for raw_mouse_motion event)
+            let mut rawinputdevice: RAWINPUTDEVICE = std::mem::zeroed();
+            rawinputdevice.usUsagePage = HID_USAGE_PAGE_GENERIC;
+            rawinputdevice.usUsage = HID_USAGE_GENERIC_MOUSE;
+            rawinputdevice.hwndTarget = NULL as _;
+            let register_succeed = RegisterRawInputDevices(
+                &rawinputdevice as *const _,
+                1,
+                std::mem::size_of::<RAWINPUTDEVICE>() as _,
+            );
+            assert!(
+                register_succeed == 1,
+                "Win32: failed to register for raw mouse input!"
+            );
+        }
 
         display.event_handler = Some(f());
 
@@ -1291,7 +1327,11 @@ where
                 display.event_handler.as_mut().unwrap().update();
                 display.event_handler.as_mut().unwrap().draw();
 
-                SwapBuffers(display.dc);
+                if conf.hidden {
+                    super::gl::glFlush();
+                } else {
+                    SwapBuffers(display.dc);
+                }
             }
             if crate::native_display().lock().unwrap().quit_requested {
                 PostMessageW(display.wnd, WM_CLOSE, 0, 0);

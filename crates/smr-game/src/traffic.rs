@@ -992,12 +992,30 @@ impl Game {
         }
     }
 
-    /// Length of train `t` when it has been seen to at its stop `k`.
-    fn long_after(&self, t: &Train, k: usize) -> f32 {
-        let Some(plan) = t.plan.get(k) else { return t.length() };
-        let long = t.engine_len() + plan.cars.iter().map(|&g| t.good_len(g)).sum::<f32>();
-        // (a rival's train gets another list as it comes in)
-        if t.owner == 0 { long } else { long.max(t.length()) }
+    /// Length after each stop in turn. A car dropped and added again gets today's length.
+    pub(crate) fn length_after<'a>(&'a self, t: &'a Train) -> impl FnMut(usize) -> f32 + 'a {
+        let mut coaches = Vec::new();
+        if self.rules.long_passenger_cars && t.engine.passenger_style(self.calendar.year) == crate::steel::STYLE
+            || t.cars.iter().any(|c| crate::steel::Size::of(c).is_some() && t.car_len(c) != t.good_len(c.good))
+        {
+            for g in (0..self.world.goods.len()).filter(|&g| self.standard_coach(g)) {
+                let lengths: Vec<_> = t.cars.iter().filter(|c| c.good == g).map(|c| t.car_len(c)).collect();
+                coaches.push((g, lengths, t.car_len(&self.new_car(&t.engine, g))));
+            }
+        }
+        move |k| {
+            let Some(plan) = t.plan.get(k) else { return t.length() };
+            let mut length = t.engine_len() + plan.cars.iter().map(|&g| t.good_len(g)).sum::<f32>();
+            // As in service, take the first surplus car off and add new ones at the back.
+            for (g, cars, new) in &mut coaches {
+                let count = plan.with_good(*g);
+                cars.drain(..cars.len().saturating_sub(count));
+                cars.resize(count, *new);
+                length += cars.iter().map(|len| len - t.good_len(*g)).sum::<f32>();
+            }
+            // (a rival's train gets another list as it comes in)
+            if t.owner == 0 { length } else { length.max(t.length()) }
+        }
     }
 
     /// How train `t` stands at its stop `k` on run `r`, `long` as it comes and as it goes: where the
@@ -1071,7 +1089,7 @@ impl Game {
         }
         let run = run_of(t.route()[at]);
         let x = t.starts_at(at);
-        let long = [long, self.long_after(t, t.leg)];
+        let long = [long, self.length_after(t)(t.leg)];
         let come = if t.serving.is_some() { t.dist } else { t.limit.max(t.dist) };
         let wait = if t.serving.is_some() || t.begun { t.left_to_stand() } else { t.pause() };
         let annex = matches!(self.net.stations[t.stations[1]].serves, Serves::Industry(_));
@@ -1143,8 +1161,9 @@ impl Game {
     fn longs(&self, i: usize, stops: &[usize]) -> Vec<f32> {
         let t = &self.trains[i];
         let at_stop = t.serving.is_some() || t.turned || t.opens(t.way_end(&self.net));
-        let first = if !at_stop || t.departing() { t.length() } else { self.long_after(t, t.leg).max(t.engine_len()) };
-        std::iter::once(first).chain(stops.iter().map(|&k| self.long_after(t, k))).collect()
+        let mut after = self.length_after(t);
+        let first = if !at_stop || t.departing() { t.length() } else { after(t.leg).max(t.engine_len()) };
+        std::iter::once(first).chain(stops.iter().copied().map(after)).collect()
     }
 
     /// The way of train `i` by the plan `legs`.

@@ -1116,8 +1116,10 @@ where
         let (tx, rx) = std::sync::mpsc::channel();
         let clipboard = Box::new(clipboard::WaylandClipboard::new(&mut display as *mut _));
         crate::set_display(NativeDisplayData {
-            high_dpi: conf.high_dpi,
+            high_dpi: if conf.hidden { false } else { conf.high_dpi },
             dpi_scale: 1., // At this point dpi_scale is not known to us
+            hidden: conf.hidden,
+            sample_count: conf.sample_count.max(1),
             blocking_event_loop: conf.platform.blocking_event_loop,
             ..NativeDisplayData::new(conf.window_width, conf.window_height, tx, clipboard)
         });
@@ -1168,7 +1170,11 @@ where
             panic!("eglMakeCurrent failed");
         }
 
-        if (libegl.eglSwapInterval)(egl_display, conf.platform.swap_interval.unwrap_or(1)) == 0 {
+        if (libegl.eglSwapInterval)(
+            egl_display,
+            conf.platform.swap_interval.unwrap_or(if conf.hidden { 0 } else { 1 }),
+        ) == 0
+        {
             eprintln!("eglSwapInterval failed");
         }
 
@@ -1177,45 +1183,48 @@ where
             (libegl.eglGetProcAddress)(name.as_ptr() as _)
         });
 
-        display.decorations = decorations::Decorations::new(&mut display, conf);
-        assert!(!display.xdg_toplevel.is_null());
+        // Hidden runs leave the surface without an xdg_toplevel role so the compositor never maps it.
+        if !conf.hidden {
+            display.decorations = decorations::Decorations::new(&mut display, conf);
+            assert!(!display.xdg_toplevel.is_null());
 
-        display.decorations.set_title(
-            &mut display.client,
-            display.xdg_toplevel,
-            conf.window_title.as_str(),
-        );
+            display.decorations.set_title(
+                &mut display.client,
+                display.xdg_toplevel,
+                conf.window_title.as_str(),
+            );
 
-        let wm_class = std::ffi::CString::new(conf.platform.linux_wm_class).unwrap();
-        wl_request!(
-            display.client,
-            display.xdg_toplevel,
-            extensions::xdg_shell::xdg_toplevel::set_app_id,
-            wm_class.as_ptr()
-        );
+            let wm_class = std::ffi::CString::new(conf.platform.linux_wm_class).unwrap();
+            wl_request!(
+                display.client,
+                display.xdg_toplevel,
+                extensions::xdg_shell::xdg_toplevel::set_app_id,
+                wm_class.as_ptr()
+            );
 
-        if !conf.window_resizable {
-            for set_size in [
-                extensions::xdg_shell::xdg_toplevel::set_max_size,
-                extensions::xdg_shell::xdg_toplevel::set_min_size,
-            ] {
-                wl_request!(
-                    display.client,
-                    display.xdg_toplevel,
-                    set_size,
-                    conf.window_width,
-                    conf.window_height
-                );
+            if !conf.window_resizable {
+                for set_size in [
+                    extensions::xdg_shell::xdg_toplevel::set_max_size,
+                    extensions::xdg_shell::xdg_toplevel::set_min_size,
+                ] {
+                    wl_request!(
+                        display.client,
+                        display.xdg_toplevel,
+                        set_size,
+                        conf.window_width,
+                        conf.window_height
+                    );
+                }
             }
-        }
 
-        if conf.fullscreen {
-            display.set_fullscreen(true);
-        }
+            if conf.fullscreen {
+                display.set_fullscreen(true);
+            }
 
-        wl_request!(display.client, display.surface, WL_SURFACE_COMMIT);
-        (display.client.wl_display_dispatch)(display.display);
-        (display.client.wl_display_dispatch)(display.display);
+            wl_request!(display.client, display.surface, WL_SURFACE_COMMIT);
+            (display.client.wl_display_dispatch)(display.display);
+            (display.client.wl_display_dispatch)(display.display);
+        }
 
         let mut event_handler = (f.take().unwrap())();
 
@@ -1225,6 +1234,21 @@ where
 
         while !crate::native_display().try_lock().unwrap().quit_ordered {
             while let Ok(request) = rx.try_recv() {
+                if conf.hidden {
+                    match request {
+                        Request::ScheduleUpdate => display.update_requested = true,
+                        Request::SetWindowSize {
+                            new_width,
+                            new_height,
+                        } => {
+                            let mut d = crate::native_display().lock().unwrap();
+                            d.screen_width = new_width as i32;
+                            d.screen_height = new_height as i32;
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
                 match request {
                     Request::SetFullscreen(full) => {
                         display.set_fullscreen(full);
@@ -1323,7 +1347,11 @@ where
                 display.update_requested = false;
                 event_handler.update();
                 event_handler.draw();
-                (libegl.eglSwapBuffers)(egl_display, egl_surface);
+                if conf.hidden {
+                    crate::native::gl::glFlush();
+                } else {
+                    (libegl.eglSwapBuffers)(egl_display, egl_surface);
+                }
             }
         }
     }

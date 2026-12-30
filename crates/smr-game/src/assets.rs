@@ -153,6 +153,18 @@ mod tests {
     use super::*;
     use crate::world::install_dir;
 
+    #[test]
+    fn an_unknown_car_style_uses_the_second_model_and_its_hookups() {
+        let files = ["Mail_Car_v2.kfm", "Mail_Car_dummies_v2.nif", "Mail_Car_local.kfm"];
+        let index = files.map(|file| (base_name(file), Source::Loose(file.into()))).into();
+        let assets = Assets { archives: vec![], index };
+        let car = |style| crate::world::car_variant(&assets, "Mail_Car.kfm", "Mail_Car_dummies.nif", style);
+        for style in ["_steel", "_unknown"] {
+            assert_eq!(car(style), (files[0].into(), files[1].into()));
+        }
+        assert_eq!(car("_local"), (files[2].into(), files[1].into()));
+    }
+
     /// An archive of small files: name, time and the bytes.
     fn archive(files: &[(&str, u64, &[u8])]) -> Vec<u8> {
         let mut head = [&4u32.to_le_bytes()[..], b"FPK_\0", &(files.len() as u32).to_le_bytes()].concat();

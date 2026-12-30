@@ -16,7 +16,7 @@ impl Display for Error {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod linux {
     use super::Error;
-    use libc::{dlclose, dlopen, dlsym, RTLD_LAZY, RTLD_LOCAL};
+    use libc::{dlopen, dlsym, RTLD_LAZY, RTLD_LOCAL};
     use std::{
         ffi::{c_void, CString},
         ptr::NonNull,
@@ -45,11 +45,8 @@ pub mod linux {
         }
     }
 
-    impl Drop for Module {
-        fn drop(&mut self) {
-            unsafe { dlclose(self.0.as_ptr()) };
-        }
-    }
+    // The library stays loaded: textures that live as long as the program are deleted after the
+    // window is gone, and that calls functions of it.
 }
 
 #[cfg(target_os = "windows")]

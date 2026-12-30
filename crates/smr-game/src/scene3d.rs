@@ -951,14 +951,24 @@ impl Terrain3d {
         seen.sort_by(|a, b| a.0.images.cmp(&b.0.images));
         direct::draw(|pen| {
             pen.line(&self.ground.line);
+            let mut previous: Option<&Batch> = None;
             for (b, mesh) in seen {
+                if previous.is_some_and(|last| last.images == b.images && last.slots == b.slots && last.modes == b.modes) {
+                    mesh.draw(pen);
+                    continue;
+                }
+                previous = Some(b);
                 let m = b.modes;
                 u.modes_a = [m[0], m[1], m[2], m[3]];
                 u.modes_b = [m[4], m[5]];
                 u.slots = b.slots;
                 pen.numbers(&u);
-                let images = [&b.images[..], &[self.ground.tint, shade]].concat();
-                pen.pictures(&images, images.len());
+                // Six diffuse maps, up to three packed normals, then tint and shadow.
+                let mut images = [shade; 11];
+                let n = b.images.len();
+                images[..n].copy_from_slice(&b.images);
+                images[n..n + 2].copy_from_slice(&[self.ground.tint, shade]);
+                pen.pictures(&images[..n + 2], n + 2);
                 mesh.draw(pen);
             }
         });

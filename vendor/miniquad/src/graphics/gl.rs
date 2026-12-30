@@ -418,8 +418,10 @@ impl Texture {
 
         let mut fbo = 0;
         unsafe {
-            let mut binded_fbo: i32 = 0;
-            glGetIntegerv(gl::GL_DRAW_FRAMEBUFFER_BINDING, &mut binded_fbo);
+            let mut draw_fbo: i32 = 0;
+            let mut read_fbo: i32 = 0;
+            glGetIntegerv(gl::GL_DRAW_FRAMEBUFFER_BINDING, &mut draw_fbo);
+            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &mut read_fbo);
             glGenFramebuffers(1, &mut fbo);
             glBindFramebuffer(gl::GL_FRAMEBUFFER, fbo);
             glFramebufferTexture2D(
@@ -440,7 +442,8 @@ impl Texture {
                 bytes.as_mut_ptr() as _,
             );
 
-            glBindFramebuffer(gl::GL_FRAMEBUFFER, binded_fbo as _);
+            glBindFramebuffer(gl::GL_DRAW_FRAMEBUFFER, draw_fbo as _);
+            glBindFramebuffer(gl::GL_READ_FRAMEBUFFER, read_fbo as _);
             glDeleteFramebuffers(1, &fbo);
         }
     }
@@ -529,6 +532,156 @@ impl Textures {
         }
     }
 }
+const GL_DEPTH24_STENCIL8: GLenum = 0x88F0;
+const GL_DEPTH_STENCIL_ATTACHMENT: GLenum = 0x821A;
+const GL_MAX_SAMPLES: GLenum = 0x8D57;
+const GL_READ_FRAMEBUFFER_BINDING: GLenum = 0x8CAA;
+
+// Offscreen default framebuffer for hidden windows so pixel ownership and readback work on every platform.
+struct HiddenTarget {
+    draw_fb: GLuint,
+    resolve_fb: Option<GLuint>,
+    color_rb: GLuint,
+    depth_rb: GLuint,
+    resolve_rb: GLuint,
+    width: i32,
+    height: i32,
+    samples: i32,
+}
+
+impl HiddenTarget {
+    unsafe fn new(width: i32, height: i32, sample_count: i32) -> Self {
+        let mut max_samples = 1;
+        glGetIntegerv(GL_MAX_SAMPLES, &mut max_samples);
+        let samples = sample_count.clamp(1, max_samples.max(1));
+
+        let mut draw_fb = 0;
+        let mut color_rb = 0;
+        let mut depth_rb = 0;
+        glGenFramebuffers(1, &mut draw_fb);
+        glGenRenderbuffers(1, &mut color_rb);
+        glGenRenderbuffers(1, &mut depth_rb);
+
+        let (resolve_fb, resolve_rb) = if samples > 1 {
+            let (mut fb, mut rb) = (0, 0);
+            glGenFramebuffers(1, &mut fb);
+            glGenRenderbuffers(1, &mut rb);
+            (Some(fb), rb)
+        } else {
+            (None, 0)
+        };
+
+        let mut target = Self {
+            draw_fb,
+            resolve_fb,
+            color_rb,
+            depth_rb,
+            resolve_rb,
+            width: 0,
+            height: 0,
+            samples,
+        };
+        target.resize(width, height);
+        target
+    }
+
+    unsafe fn resize(&mut self, width: i32, height: i32) {
+        let width = width.max(1);
+        let height = height.max(1);
+        if self.width == width && self.height == height {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+
+        glBindFramebuffer(GL_FRAMEBUFFER, self.draw_fb);
+        glBindRenderbuffer(GL_RENDERBUFFER, self.color_rb);
+        if self.samples > 1 {
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, self.samples, GL_RGBA8, width, height);
+        } else {
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, width, height);
+        }
+        glFramebufferRenderbuffer(
+            GL_FRAMEBUFFER,
+            GL_COLOR_ATTACHMENT0,
+            GL_RENDERBUFFER,
+            self.color_rb,
+        );
+
+        glBindRenderbuffer(GL_RENDERBUFFER, self.depth_rb);
+        if self.samples > 1 {
+            glRenderbufferStorageMultisample(
+                GL_RENDERBUFFER,
+                self.samples,
+                GL_DEPTH24_STENCIL8,
+                width,
+                height,
+            );
+        } else {
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
+        }
+        glFramebufferRenderbuffer(
+            GL_FRAMEBUFFER,
+            GL_DEPTH_STENCIL_ATTACHMENT,
+            GL_RENDERBUFFER,
+            self.depth_rb,
+        );
+
+        let status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        assert_eq!(
+            status, GL_FRAMEBUFFER_COMPLETE,
+            "hidden framebuffer incomplete: {status:#x}"
+        );
+
+        if let Some(resolve_fb) = self.resolve_fb {
+            glBindFramebuffer(GL_FRAMEBUFFER, resolve_fb);
+            glBindRenderbuffer(GL_RENDERBUFFER, self.resolve_rb);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, width, height);
+            glFramebufferRenderbuffer(
+                GL_FRAMEBUFFER,
+                GL_COLOR_ATTACHMENT0,
+                GL_RENDERBUFFER,
+                self.resolve_rb,
+            );
+            let status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+            assert_eq!(
+                status, GL_FRAMEBUFFER_COMPLETE,
+                "hidden resolve framebuffer incomplete: {status:#x}"
+            );
+        }
+        glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    }
+
+    unsafe fn resolve(&self) {
+        if let Some(resolve_fb) = self.resolve_fb {
+            glDisable(GL_SCISSOR_TEST);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, self.draw_fb);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolve_fb);
+            glBlitFramebuffer(
+                0,
+                0,
+                self.width,
+                self.height,
+                0,
+                0,
+                self.width,
+                self.height,
+                GL_COLOR_BUFFER_BIT,
+                GL_NEAREST,
+            );
+        }
+    }
+
+    unsafe fn bind_default(&self) {
+        if let Some(resolve_fb) = self.resolve_fb {
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, self.draw_fb);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, resolve_fb);
+        } else {
+            glBindFramebuffer(GL_FRAMEBUFFER, self.draw_fb);
+        }
+    }
+}
+
 pub struct GlContext {
     shaders: ResourceManager<ShaderInternal>,
     pipelines: ResourceManager<PipelineInternal>,
@@ -536,6 +689,7 @@ pub struct GlContext {
     buffers: ResourceManager<Buffer>,
     textures: Textures,
     default_framebuffer: GLuint,
+    hidden_target: Option<HiddenTarget>,
     pub(crate) cache: GlCache,
     pub(crate) info: ContextInfo,
 }
@@ -559,8 +713,22 @@ impl GlContext {
             glGenVertexArrays(1, &mut vao as *mut _);
             glBindVertexArray(vao);
             let info = gl_info();
+            let (hidden, sample_count) = {
+                let d = crate::native_display().lock().unwrap();
+                (d.hidden, d.sample_count)
+            };
+            let hidden_target = if hidden {
+                let (w, h) = window::screen_size();
+                let target = HiddenTarget::new(w as i32, h as i32, sample_count);
+                default_framebuffer = target.draw_fb;
+                target.bind_default();
+                Some(target)
+            } else {
+                None
+            };
             GlContext {
                 default_framebuffer,
+                hidden_target,
                 shaders: ResourceManager::default(),
                 pipelines: ResourceManager::default(),
                 passes: ResourceManager::default(),
@@ -569,6 +737,14 @@ impl GlContext {
                 info,
                 cache: GlCache::new(),
             }
+        }
+    }
+
+    unsafe fn bind_default_framebuffer(&self) {
+        if let Some(target) = &self.hidden_target {
+            target.bind_default();
+        } else {
+            glBindFramebuffer(GL_FRAMEBUFFER, self.default_framebuffer);
         }
     }
 
@@ -1175,7 +1351,7 @@ impl RenderingBackend for GlContext {
                     glDrawBuffers(1, attachments.as_ptr() as _);
                 }
             }
-            glBindFramebuffer(GL_FRAMEBUFFER, self.default_framebuffer);
+            self.bind_default_framebuffer();
         }
         let pass = RenderPassInternal {
             gl_fb,
@@ -1671,6 +1847,9 @@ impl RenderingBackend for GlContext {
         let (framebuffer, w, h) = match pass {
             None => {
                 let (screen_width, screen_height) = window::screen_size();
+                if let Some(target) = self.hidden_target.as_mut() {
+                    unsafe { target.resize(screen_width as i32, screen_height as i32) };
+                }
 
                 (
                     self.default_framebuffer,
@@ -1738,8 +1917,10 @@ impl RenderingBackend for GlContext {
                         );
                     }
                 }
+            } else if let Some(target) = &self.hidden_target {
+                target.resolve();
             }
-            glBindFramebuffer(GL_FRAMEBUFFER, self.default_framebuffer);
+            self.bind_default_framebuffer();
             self.cache.bind_buffer(GL_ARRAY_BUFFER, 0, None);
             self.cache.bind_buffer(GL_ELEMENT_ARRAY_BUFFER, 0, None);
 

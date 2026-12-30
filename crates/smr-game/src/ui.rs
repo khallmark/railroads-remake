@@ -48,7 +48,12 @@ impl UiTex {
         self.coming = Some(coming);
         std::thread::spawn(move || {
             for part in ["mainingame", "mainingame/alerts", "auction", "report", "routing", "routing/stops", "GoodIcons", ""] {
-                for file in root.all().iter().flat_map(|d| std::fs::read_dir(d.join(part)).into_iter().flatten().flatten()) {
+                for file in root
+                    .all()
+                    .iter()
+                    .flat_map(|d| smr_game::files::cased(d, part))
+                    .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+                {
                     let name = file.file_name().to_string_lossy().into_owned();
                     let key = tga_key(&if part.is_empty() { name.clone() } else { format!("{part}/{name}") });
                     let img = if key.ends_with(".tga") { std::fs::read(file.path()).ok().and_then(|raw| decode_tga(&raw)) } else { None };

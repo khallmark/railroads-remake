@@ -1,4 +1,4 @@
-# Used by the two build scripts: options for the compiler that keep the folders of this computer out of the program.
+# Used by the build scripts: options for the compiler that keep the folders of this computer out of the program.
 # Cargo separates the options in CARGO_ENCODED_RUSTFLAGS by the character 0x1f, so a folder may hold spaces.
 sep=$(printf '\037')
 native() { if command -v cygpath > /dev/null; then cygpath -w "$1"; else printf '%s' "$1"; fi; }

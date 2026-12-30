@@ -155,29 +155,16 @@ impl Now {
                 self.said.clear();
             }
         }
-        // how hard it is
-        label("Difficulty", 8);
-        let table = g.level().train_table;
-        let levels: Vec<usize> = (0..g.world.difficulties.len()).filter(|&k| table || !g.world.difficulties[k].train_table).collect();
-        let names = levels.iter().map(|&k| g.world.difficulties[k].name.clone()).collect();
+        label("Routing", 8);
         boxes.one(
             tex,
-            Rect::new(p.x + 110.0, row(8), 230.0, ui::COMBO),
-            names,
-            levels.iter().position(|&k| k == g.difficulty).unwrap_or(0),
-            !busy && !table,
-            mouse,
-        );
-        boxes.one(
-            tex,
-            Rect::new(p.x + 482.0, row(8), 116.0, ui::COMBO),
+            Rect::new(p.x + 110.0, row(8), 116.0, ui::COMBO),
             ROUTING.map(String::from).to_vec(),
             usize::from(g.routing > 0),
             !busy,
             mouse,
         );
-        ui::bright("Routing", p.x + 356.0, row(8) + 18.0);
-        let free = Rect::new(p.x + 612.0, row(8), 200.0, 24.0);
+        let free = Rect::new(p.x + 240.0, row(8), 200.0, 24.0);
         if press && !busy && free.contains(idle) {
             g.unlimited ^= true;
         }
@@ -211,12 +198,8 @@ impl Now {
             0 => self.who = (0..g.players.len()).filter(|&k| !g.players[k].out).nth(v).unwrap_or(0),
             1 => self.city = v,
             2 => self.industry = v,
-            3 => {
-                g.difficulty =
-                    (0..g.world.difficulties.len()).filter(|&k| !g.world.difficulties[k].train_table).nth(v).unwrap_or(g.difficulty)
-            }
-            4 => g.routing = v as u8,
-            _ => return Some((k - 5, v)),
+            3 => g.routing = v as u8,
+            _ => return Some((k - 4, v)),
         }
         None
     }

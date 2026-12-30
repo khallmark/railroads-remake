@@ -186,12 +186,46 @@ struct Town {
     works: usize,
     plan: CityPlan,
     plot: Plot,
+    /// Cells kept free in the last layout, before any buildings went in.
+    blocked: Vec<bool>,
     /// Cells with the city's stones on them.
     paved: Vec<bool>,
-    /// The buildings of its stations. The ground of one that is gone stays empty until the game is
-    /// loaded again.
+    /// Station footprints for the next layout. Loading drops those of stations that are gone.
     stations: Vec<Building>,
     placed: Vec<Placed>,
+}
+
+/// One bit per cell of a city's 32 by 32 grid.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Rows([u32; SIDE]);
+
+impl Rows {
+    fn from_cells(cells: &[bool]) -> Self {
+        let mut rows = [0; SIDE];
+        for (k, &taken) in cells.iter().enumerate() {
+            if taken {
+                rows[k / SIDE] |= 1 << (k % SIDE);
+            }
+        }
+        Self(rows)
+    }
+
+    fn cells(&self) -> Vec<bool> {
+        self.0.iter().flat_map(|row| (0..SIDE).map(move |c| row & (1 << c) != 0)).collect()
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct SavedTown {
+    large_seed: u32,
+    blocked: Rows,
+    paved: Rows,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Saved {
+    rng: u32,
+    cities: Vec<SavedTown>,
 }
 
 /// The yard of an industry outside the cities.
@@ -223,6 +257,10 @@ impl Towns {
     /// Of a new game, or of one just loaded with this track and these stations.
     pub fn new(install: &Path, world: &World, net: &Network) -> Result<Self> {
         let models = CityModels::load(install, world.files.cities.as_deref().unwrap_or(Path::new("")))?;
+        Ok(Self::with_models(world, net, models, footings(install, world)?))
+    }
+
+    fn with_models(world: &World, net: &Network, models: CityModels, footings: HashMap<String, Footing>) -> Self {
         let mut rng = Lcg(0);
         // a city minds track that passes this close
         let far = models.spacing / CITY_SCALE * 16.0 * SQRT_2 * 2.2;
@@ -234,6 +272,7 @@ impl Towns {
                 Grid { at: city.pos, turn: city.turn, scale: CITY_SCALE, side: SIDE, step: models.spacing / CITY_SCALE, around: 1 },
                 far,
             ),
+            blocked: Vec::new(),
             paved: vec![false; SIDE * SIDE],
             stations: Vec::new(),
             placed: Vec::new(),
@@ -246,7 +285,6 @@ impl Towns {
             plot: Plot::new(industries::yard_grid(i.pos), industries::YARD_REACH),
         };
         let yards = outside.map(yard).collect();
-        let footings = footings(install, world)?;
         let mut out = Self {
             models,
             footings,
@@ -262,7 +300,16 @@ impl Towns {
             plot.mark_track(world, net);
         }
         out.see_stations(net, true);
-        Ok(out)
+        out
+    }
+
+    pub(crate) fn save(&self) -> Saved {
+        let city = |t: &Town| SavedTown {
+            large_seed: t.plan.large_seed,
+            blocked: Rows::from_cells(&t.blocked),
+            paved: Rows::from_cells(&t.paved),
+        };
+        Saved { rng: self.rng.0, cities: self.list.iter().map(city).collect() }
     }
 
     /// How many buildings stand in city `c`.
@@ -362,14 +409,25 @@ impl Towns {
     /// Lay out again the cities and the yards something has changed in. Returns the ground this
     /// repainted.
     pub fn tick(&mut self, world: &mut World, net: &Network) -> Option<Rect> {
+        self.tick_with(world, net, None)
+    }
+
+    pub(crate) fn tick_with(&mut self, world: &mut World, net: &Network, saved: Option<&Saved>) -> Option<Rect> {
+        if let Some(s) = saved {
+            self.rng = Lcg(s.rng);
+            // Rural buildings and their yards are already in the saved industries.
+            for y in &mut self.yards {
+                y.plot.stale = false;
+            }
+        }
         self.hear(world, net);
         self.see_stations(net, false);
-        let rect = union(self.tick_cities(world), self.tick_yards(world));
+        let rect = union(self.tick_cities(world, saved), self.tick_yards(world));
         self.heights.copy_from_slice(&world.source);
         rect
     }
 
-    fn tick_cities(&mut self, world: &mut World) -> Option<Rect> {
+    fn tick_cities(&mut self, world: &mut World, saved: Option<&Saved>) -> Option<Rect> {
         let mut works = vec![Vec::new(); self.list.len()];
         for (k, ind) in world.industries.iter().enumerate() {
             if let Some(of) = ind.city.and_then(|c| works.get_mut(c)) {
@@ -399,12 +457,22 @@ impl Towns {
                 town.plot.ground =
                     town.plot.cells.iter().map(|&p| world.near_shore(p, SPACING) || world.facing_over(heights, p)[2] < steep).collect();
             }
-            let mut taken = town.plot.taken();
-            for (t, &p) in taken.iter_mut().zip(&town.plot.cells) {
-                *t = *t || town.stations.iter().any(|b| stands_over(b, half, p));
+            // Growth draws the large buildings anew. The slopes and station footprints
+            // seen then can differ from those on the finished map.
+            let saved = saved.and_then(|s| s.cities.get(i));
+            if let Some(s) = saved {
+                town.plan.draw_large(&self.models, counts, &mut Lcg(s.large_seed));
+                town.blocked = s.blocked.cells();
+                town.paved = s.paved.cells();
+            } else {
+                town.blocked = town.plot.taken();
+                for (t, &p) in town.blocked.iter_mut().zip(&town.plot.cells) {
+                    *t = *t || town.stations.iter().any(|b| stands_over(b, half, p));
+                }
             }
+            let mut taken = town.blocked.clone();
             let placed = cities::layout(&self.models, &town.plan, counts, self.models.landmark(&city), works.len(), &mut taken);
-            if full {
+            if full && saved.is_none() {
                 rect = union(rect, self.pave(i, &city, &taken, world));
             }
             for p in &placed {
@@ -524,6 +592,132 @@ mod tests {
     use crate::game::Game;
     use crate::landscape::Layout;
     use crate::world::install_dir;
+
+    fn town_world() -> World {
+        let n = 65 * 65;
+        let city = City {
+            name: "Town".into(),
+            tag: String::new(),
+            level: 0,
+            first_level: 0,
+            pos: [0.0; 2],
+            landmark: None,
+            start: true,
+            turn: 0.0,
+            songs: Vec::new(),
+        };
+        let kind = |size| cities::CityType { size, buildings: [1, 0, 12], ..Default::default() };
+        let works = |ty| industries::Industry { ty, pos: city.pos, yaw: 0.0, level: 0, city: Some(0), site: vec![], lot: None, called: 0 };
+        let factory = industries::IndustryType { in_city: true, ..Default::default() };
+        let farm = industries::Industry { city: None, pos: [1300.0, 0.0], ..works(2) };
+        World {
+            grid: 65,
+            heights: vec![120.0; n],
+            source: vec![10; n],
+            blend: vec![0; n],
+            water: vec![0; n],
+            material: vec![[0; 3]; n],
+            tint: vec![[255; 3]; n],
+            turns_per_month: smr_sim::MONTH_TICKS,
+            city_types: vec![kind(0), kind(1)],
+            industry_types: vec![factory.clone(), factory, Default::default()],
+            industries: vec![works(0), works(1), farm],
+            cities: vec![city],
+            ..Default::default()
+        }
+    }
+
+    fn open(g: &mut Game) {
+        use cities::Kind::{Large, Small};
+        let model = |kind, side| cities::BuildingModel { nif: String::new(), kind, height: 1, w: side, h: side, class: 0 };
+        let models = CityModels {
+            spacing: 100.0,
+            models: vec![model(Large, 1), model(Large, 3), model(Small, 1)],
+            large: vec![0, 1],
+            small: vec![2],
+            ..Default::default()
+        };
+        let depot = Footing { raised: [[0.0, -120.0, 340.0, 120.0]; 2], standing: [0.0, -120.0, 120.0, 120.0] };
+        g.towns = Some(Towns::with_models(&g.world, &g.net, models, HashMap::from([("Depot".into(), depot)])));
+        g.tend_towns();
+    }
+
+    fn reload(g: &Game, name: &str, old: bool) -> Game {
+        let path = format!("{name}-{}.json", std::process::id());
+        let path = Path::new(&path);
+        g.save_game(path).unwrap();
+        if old {
+            let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            // Also check that a reader that doesn't know the field ignores it.
+            file["unknown"] = file.as_object_mut().unwrap().remove("towns").unwrap();
+            std::fs::write(path, serde_json::to_vec(&file).unwrap()).unwrap();
+        }
+        assert_eq!(Game::bad_save(path), None);
+        let mut loaded = Game::load_game(town_world(), path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(serde_json::to_value(&loaded.world.industries).unwrap(), serde_json::to_value(&g.world.industries).unwrap());
+        open(&mut loaded);
+        loaded
+    }
+
+    fn same_town(g: &Game, loaded: &Game) {
+        let places = |g: &Game| g.world.industries.iter().map(|i| (i.pos, i.stands())).collect::<Vec<_>>();
+        assert_eq!(places(loaded), places(g));
+        let (before, after) = (g.towns.as_ref().unwrap(), loaded.towns.as_ref().unwrap());
+        assert_eq!(after.list[0].placed, before.list[0].placed);
+        assert_eq!(serde_json::to_value(after.save()).unwrap(), serde_json::to_value(before.save()).unwrap());
+        assert_eq!(serde_json::to_value(&loaded.net).unwrap(), serde_json::to_value(&g.net).unwrap());
+        assert_eq!(loaded.world.material, g.world.material);
+        for (a, b) in loaded.producers.iter().zip(&g.producers) {
+            assert_eq!(a.pos, b.pos);
+        }
+    }
+
+    #[test]
+    fn factories_stay_put_after_a_city_grows_and_is_loaded() {
+        let mut g = Game::new(town_world());
+        open(&mut g);
+        let first = g.world.industries[0].stands();
+        g.set_city_level(0, 1);
+        g.tend_towns();
+        assert_ne!(g.world.industries[0].stands(), first);
+        let loaded = reload(&g, "growth", false);
+        same_town(&g, &loaded);
+        same_town(&loaded, &reload(&loaded, "growth", false));
+
+        // Without the plan a grown city starts its draws over, as before.
+        let old = reload(&g, "growth", true);
+        assert_eq!(old.world.industries[0].stands(), first);
+        same_town(&old, &reload(&old, "growth", false));
+    }
+
+    #[test]
+    fn a_depot_keeps_the_room_it_had_when_built() {
+        let mut g = Game::new(town_world());
+        open(&mut g);
+        g.net.build_station_for(&g.world, [150.0, 500.0], 0.0, Serves::City(0)).unwrap();
+        g.towns.as_mut().unwrap().laid(&g.net.pieces[0].curve, &[], true);
+        g.tend_towns();
+        let curve = &g.net.pieces[0].curve;
+        let depot = g.towns.as_ref().unwrap().list[0].stations[0];
+        assert!(under(&g, 0).iter().all(|&p| !stands_over(&depot, 0.0, p) && nearest_point(curve, p).1 > 85.0));
+        let loaded = reload(&g, "depot", false);
+        same_town(&g, &loaded);
+        same_town(&loaded, &reload(&loaded, "depot", false));
+        let old = reload(&g, "depot", true);
+        assert_ne!(under(&old, 0), under(&g, 0));
+    }
+
+    #[test]
+    fn track_being_planned_at_save_time_moves_neither_factory_nor_farm_on_load() {
+        let mut g = Game::new(town_world());
+        open(&mut g);
+        let curve = Curve::new([-600.0, 200.0, 120.0], 0.0, [1900.0, 200.0, 120.0], 0.0).unwrap();
+        g.plan_towns(&[(curve, vec![])], None);
+        g.tend_towns();
+        assert_ne!(g.world.industries[2].at(), g.world.industries[2].pos);
+        same_town(&g, &reload(&g, "planned", false));
+    }
 
     /// The cells the buildings of city `i` stand on: those round the middle of each.
     fn under(g: &Game, i: usize) -> Vec<[f32; 2]> {

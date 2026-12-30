@@ -885,6 +885,15 @@ mod speed_tests {
         g.demo("Wilmington", "Dover").unwrap();
         let cars = g.default_consist(0, 1);
         g.buy_train(0, 1, &cars).unwrap();
+        while g.trains[0].arrivals == 0 {
+            g.step();
+        }
+        // it is timed as its work at the stop begins, a tick after it has come in: the share price
+        // of the tick between does not know of the record yet
+        let load = g.trains[0].load;
+        assert!(g.trains[0].best == 0.0 && load > 40.0);
+        g.step();
+        assert!(g.trains[0].best > 0.0);
         for _ in 0..4000 {
             g.step();
         }

@@ -181,6 +181,19 @@ mod tests {
     use crate::world::install_dir;
 
     #[test]
+    fn city_placement_only_changes_fixed_scenario_sites() {
+        let current = Layout::default();
+        let original = current.with_original_sites("US_East", true);
+        assert_eq!(original, Layout { manhattan: false, regional: false, ..current });
+        assert_eq!(current.with_original_sites("US_East", false), current);
+        assert_eq!(current.with_original_sites("Santa", true), current);
+        for layout in [Layout { cities: true, ..current }, Layout { land: true, ..current }] {
+            assert_eq!(layout.with_original_sites("US_East", true), layout);
+        }
+        assert_eq!(serde_json::from_value::<Layout>(serde_json::to_value(original).unwrap()).unwrap(), original);
+    }
+
+    #[test]
     fn saves_before_manhattan_keep_the_original_site() {
         let old: Layout = serde_json::from_str(r#"{"seed":1830,"land":false,"cities":false,"size":2}"#).unwrap();
         assert!(!old.manhattan && !Layout::old().manhattan);
@@ -193,7 +206,12 @@ mod tests {
         let install = install_dir();
         let ny = |w: &World| w.cities.iter().find(|c| c.tag == "TAG_US_NORTHEAST_NAME_NEW_YORK").unwrap().pos;
         for size in 0..SIZES {
-            let w = World::load_layout(&install, "US_East", Layout { size, ..Layout::default() }).unwrap();
+            let layout = Layout { size, ..Layout::default() };
+            let w = World::load_layout(&install, "US_East", layout.with_original_sites("US_East", false)).unwrap();
+            let original = World::load_layout(&install, "US_East", layout.with_original_sites("US_East", true)).unwrap();
+            let [x, y] = original.to_grid(ny(&original));
+            assert!((x - 419.2 * original.spread()).abs() < 0.001);
+            assert!((y - 216.0 * original.spread()).abs() < 0.001);
             let k = w.spread();
             let pos = ny(&w);
             assert_eq!(w.to_grid(pos), [448.0 * k, 156.0 * k]);

@@ -89,30 +89,59 @@ fn bits(game: &Game, tex: &mut UiTex, line: &[Bit], x: f32, y: f32, figures: f32
     }
 }
 
-/// Prefer the centre just below the site. Try above and beside it before
-/// moving further away. All coordinates here are screen pixels.
+/// The closest free rectangle either sits at the preferred point or touches
+/// an obstacle. Sweep those rows, sliding left or right past blocked intervals.
 fn place(site: Vec2, size: Vec2, screen: Vec2, occupied: &[Rect], sites: &[Rect]) -> Option<Rect> {
-    if size.x > screen.x || size.y > screen.y {
+    let limit = (screen - size).floor();
+    if limit.min_element() < 0.0 {
         return None;
     }
-    let mut fallback = None;
-    let half = size * 0.5;
-    for gap in [8.0, 40.0, 72.0] {
-        let dx = half.x + gap;
-        let dy = half.y + gap;
-        for offset in [vec2(0., dy), vec2(0., -dy), vec2(dx, 0.), vec2(-dx, 0.), vec2(dx, dy), vec2(-dx, dy), vec2(dx, -dy), vec2(-dx, -dy)]
-        {
-            let top = (site + offset - half).round().clamp(Vec2::ZERO, screen - size);
-            let rect = Rect::new(top.x, top.y, size.x, size.y);
-            if !occupied.iter().any(|r| r.overlaps(&rect)) {
-                if !sites.iter().any(|r| r.overlaps(&rect)) {
-                    return Some(rect);
-                }
-                fallback.get_or_insert(rect);
+    let preferred = vec2(site.x - size.x * 0.5, site.y + 8.).round().clamp(Vec2::ZERO, limit);
+    let rect = |x, y| Rect::new(x, y, size.x, size.y);
+    let first = rect(preferred.x, preferred.y);
+    if !occupied.iter().chain(sites).any(|r| r.overlaps(&first)) {
+        return Some(first);
+    }
+    let mut blocked: Vec<_> = occupied.iter().chain(sites).collect();
+    blocked.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
+    let mut best = None;
+    let mut score = f32::INFINITY;
+    let rows = blocked.iter().flat_map(|r| [(r.y - size.y - 1.).floor(), r.bottom().ceil() + 1.]);
+    for y in [preferred.y, (site.y - size.y - 8.).round(), 0., limit.y].into_iter().chain(rows) {
+        if y < 0. || y > limit.y {
+            continue;
+        }
+        let dy = (site.y - site.y.clamp(y, y + size.y)).abs();
+        if dy * dy > score {
+            continue;
+        }
+        let mut left = 0.0_f32;
+        let mut consider = |lo: f32, hi: f32| {
+            if lo > hi {
+                return;
+            }
+            let x = preferred.x.clamp(lo, hi);
+            let dx = site.x - site.x.clamp(x, x + size.x);
+            // Prefer a centred name when both positions are near the site.
+            let cost = dx * dx + dy * dy + 0.08 * (x - preferred.x).powi(2);
+            if cost < score {
+                score = cost;
+                best = Some(rect(x, y));
+            }
+        };
+        for r in &blocked {
+            if r.bottom() < y || r.y > y + size.y {
+                continue;
+            }
+            consider(left, limit.x.min((r.x - size.x - 1.).floor()));
+            left = left.max(r.right().ceil() + 1.);
+            if left > limit.x {
+                break;
             }
         }
+        consider(left, limit.x);
     }
-    fallback
+    best
 }
 
 /// The names of the cities, and all about the place pointed at or chosen.
@@ -123,7 +152,7 @@ pub fn names(game: &Game, tex: &mut UiTex, eye: &Eye, pointed: Option<usize>, ch
     };
     let offer = game.events.mayor.as_ref();
     let mut sites = Vec::new();
-    let mut occupied = panels.to_vec();
+
     let mut visible = Vec::new();
     for p in 0..game.producers.len() {
         let is_city = matches!(game.producers[p].owner, Owner::City(_));
@@ -143,34 +172,52 @@ pub fn names(game: &Game, tex: &mut UiTex, eye: &Eye, pointed: Option<usize>, ch
     visible.sort_by_key(|&(_, _, about, mission)| (about.is_none(), about != pointed, mission.is_none()));
     let screen = vec2(screen_width(), screen_height());
     // Use smaller type on compact views when many names share the screen.
-    let font = if visible.len() > 15 { (screen.y / 48.).round().clamp(16., 22.) } else { 22. };
-    let name_height = font + 2.;
-    for (p, site, about, mission) in visible {
-        let name = &game.producers[p].name;
-        let color = if mission.is_some() && about.is_none() { YELLOW } else { WHITE };
-        let rows = about.map(|a| details(game, p, a, chosen, mission)).unwrap_or_default();
-        let mut size = vec2(said(name, font, Face::City), name_height);
-        for row in &rows {
-            let (w, h) = match row {
-                Row::Text(t) => (said(t, 12., Face::City), LINE),
-                Row::Icons(bits, f) => (bits.iter().map(|b| b.width(*f)).sum(), ICONS),
-            };
-            size.x = size.x.max(w);
-            size.y += h;
+    let base = if visible.len() > 15 { (screen.y / 48.).round().clamp(16., 22.) } else { 22. };
+    let mut occupied = panels.to_vec();
+    let mut layout = Vec::new();
+    // Retry the whole layout at a smaller size if it cannot fit. Details
+    // yield to names on very small screens.
+    for (font, show_details) in [(base, true), (base.min(14.), true), (12., true), (12., false), (10., false), (8., false)] {
+        occupied.truncate(panels.len());
+        layout.clear();
+        for &(p, site, about, mission) in &visible {
+            let name = &game.producers[p].name;
+            let color = if mission.is_some() && about.is_none() { YELLOW } else { WHITE };
+            let rows = about.filter(|_| show_details).map(|a| details(game, p, a, chosen, mission)).unwrap_or_default();
+            let name_height = font + 2.;
+            let mut size = vec2(said(name, font, Face::City), name_height);
+            for row in &rows {
+                let (w, h) = match row {
+                    Row::Text(t) => (said(t, 12., Face::City), LINE),
+                    Row::Icons(bits, f) => (bits.iter().map(|b| b.width(*f)).sum(), ICONS),
+                };
+                size.x = size.x.max(w);
+                size.y += h;
+            }
+            // Include the shadow and a gutter around the entire block.
+            size += vec2(10., 6.);
+            let Some(rect) = place(site, size, screen, &occupied, &sites) else { break };
+            occupied.push(rect);
+            layout.push((site, rect, name, font, color, rows));
         }
-        // Include the shadow and a gutter around the entire block.
-        size += vec2(10., 6.);
-        let Some(rect) = place(site, size, screen, &occupied, &sites) else { continue };
-        occupied.push(rect);
+        if layout.len() == visible.len() {
+            break;
+        }
+    }
+    // Draw leaders behind the type. The dot marks the actual ground point,
+    // including when another name or a HUD panel pushed the text aside.
+    for &(site, rect, _, _, color, _) in &layout {
+        let end = site.clamp(vec2(rect.x, rect.y), vec2(rect.right(), rect.bottom()));
+        draw_line(site.x, site.y, end.x, end.y, 3., Color::new(0., 0., 0., 0.65));
+        draw_line(site.x, site.y, end.x, end.y, 1., color);
+        draw_circle(site.x, site.y, 3., BLACK);
+        draw_circle(site.x, site.y, 2., color);
+    }
+    for (_, rect, name, font, color, rows) in layout {
         let x = rect.x + rect.w * 0.5;
         let mut y = rect.y + 3.;
-        let end = site.clamp(vec2(rect.x, rect.y), vec2(rect.right(), rect.bottom()));
-        if end.distance(site) > 10. {
-            draw_line(site.x, site.y, end.x, end.y, 2., BLACK);
-            draw_line(site.x, site.y, end.x, end.y, 1., WHITE);
-        }
         city(name, x, y + (font * 0.77).round(), font, color);
-        y += name_height;
+        y += font + 2.;
         for row in rows {
             match row {
                 Row::Text(t) => {
@@ -469,5 +516,18 @@ mod tests {
             used.push(r);
         }
         assert!(place(screen * 0.5, vec2(120., 30.), screen, &[Rect::new(0., 0., 800., 600.)], &[]).is_none());
+    }
+
+    #[test]
+    fn maximum_zoom_cluster_keeps_all_names_and_anchors_clear() {
+        let screen = vec2(1280., 720.);
+        let sites: Vec<_> = (0..52).map(|n| Rect::new(130. + (n % 8) as f32 * 12., 390. + (n / 8) as f32 * 12., 8., 8.)).collect();
+        let mut used = vec![Rect::new(0., 502., 375., 218.), Rect::new(746., 0., 534., 42.)];
+        for site in &sites {
+            let r = place(vec2(site.x + 4., site.y + 4.), vec2(132., 24.), screen, &used, &sites).unwrap();
+            assert!(used.iter().chain(&sites).all(|other| !r.overlaps(other)));
+            assert!(r.x >= 0. && r.y >= 0. && r.right() <= screen.x && r.bottom() <= screen.y);
+            used.push(r);
+        }
     }
 }

@@ -223,6 +223,10 @@ pub struct Conf {
     /// Defaults to `false`.
     pub fullscreen: bool,
 
+    /// If `true`, create a window that is never shown, takes no focus, and renders into an
+    /// offscreen framebuffer of the requested pixel size. Defaults to `false`.
+    pub hidden: bool,
+
     /// MSAA sample count.
     /// Defaults to `1`.
     pub sample_count: i32,
@@ -281,6 +285,7 @@ impl Default for Conf {
             window_height: 600,
             high_dpi: false,
             fullscreen: false,
+            hidden: false,
             sample_count: 1,
             window_resizable: true,
             icon: Some(Icon::miniquad_logo()),
@@ -298,6 +303,7 @@ impl Default for Conf {
             window_height: 600,
             high_dpi: true,
             fullscreen: true, //
+            hidden: false,
             sample_count: 1,
             window_resizable: false, //
             icon: Some(Icon::miniquad_logo()),

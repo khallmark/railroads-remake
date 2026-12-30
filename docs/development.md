@@ -63,3 +63,24 @@ The vendored miniquad tests run separately from workspace tests.
 Run `sh packaging/build-macos.sh --super` to build the native app for this
 Mac in `target/super/Railroads-RE Extended (Super).app`. It uses the system
 Metal frameworks and the same shaders as the Cargo build.
+
+## Headless runs
+
+Pass `--headless` to run automated checks without opening a window, taking focus, opening sound, or
+showing message boxes. Every frame counts a fixed 1/60 s and draws at full speed into an offscreen
+target of the exact `--size` in pixels. Settings, saves and reports stay in a fresh temporary folder
+unless `--user-dir DIR` is given (reading a save named with `--load` still works).
+
+`--headless` requires an option that ends the run, such as `--shots`, `--frames`, `--screenshot`, or
+`--script`. Take several frames of a scripted run in one launch:
+
+```sh
+cargo run --release -p smr-game -- --headless --demo --size 1280x720 --shots 60,240,900 /tmp/shots
+```
+
+This writes `/tmp/shots/f000060.png`, `/tmp/shots/f000240.png` and `/tmp/shots/f000900.png` and exits
+with code 0. Run a saved game for a fixed number of frames in its own folder:
+
+```sh
+cargo run --release -p smr-game -- --headless --load /path/to/save.json --user-dir /tmp/run --frames 180
+```
