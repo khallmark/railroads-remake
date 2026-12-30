@@ -11,6 +11,7 @@ use crate::tips;
 use crate::ui::{self, Face, Fill};
 use crate::updates;
 use smr_game::goals::Era;
+use smr_game::landscape::Layout;
 use smr_game::{maps, world};
 use std::path::{Path, PathBuf};
 
@@ -21,13 +22,11 @@ pub struct Setup {
     /// Routing Difficulty Level: 0 Easy, 1 Medium.
     pub routing: u8,
     pub rivals: usize,
-    /// Map size (ours): 0 the scenario's own, 1 large, 2 huge.
-    pub size: u8,
+    /// The exact layout shown in Scenario Setup, including the generation seed.
+    pub layout: Layout,
     /// Start (month, year) and End Year, from the eras.
     pub start: Option<(u32, u32)>,
     pub end_year: Option<u32>,
-    /// Randomize landscape, Randomize city locations.
-    pub random: [bool; 2],
     /// Test mode: unlimited cash (ours).
     pub unlimited: bool,
     /// What the game goes by (ours).
@@ -38,7 +37,6 @@ struct Entry {
     folder: String,
     place: PathBuf,
     name: String,
-    thumb: Option<Texture2D>,
     eras: Vec<Era>,
     /// szSubtitle of the scenario.
     subtitle: String,
@@ -53,16 +51,11 @@ impl Entry {
         let files = world::ScenarioFiles::find(install, &folder).ok()?;
         let tree = world::read_xml(&files.xml).ok()?.tree;
         let name = tree.value("szMapName").filter(|n| !n.is_empty()).unwrap_or(&folder).to_string();
-        let thumb = files.thumbnail().and_then(|p| std::fs::read(p).ok()).and_then(|b| smr_game::dds::decode(&b).ok()).map(|img| {
-            let t = Texture2D::from_rgba8(img.width as u16, img.height as u16, &img.pixels);
-            t.set_filter(FilterMode::Linear);
-            t
-        });
         let eras = smr_game::goals::parse_eras(&tree, &[]);
         let text = |k: &str| tree.value(k).map(str::to_string).unwrap_or_default();
         let (subtitle, description) = (text("szSubtitle"), text("szDescription").trim().to_string());
         let currency = world::currency(&tree);
-        Some(Self { folder, place: install.to_path_buf(), name, thumb, eras, subtitle, description, currency })
+        Some(Self { folder, place: install.to_path_buf(), name, eras, subtitle, description, currency })
     }
 }
 
@@ -99,6 +92,7 @@ enum Combo {
     Routing,
     Ai,
     Size,
+    Placement,
 }
 
 /// Scenario Setup (live screenshot of the original, 1920×1080; unscaled, centred): on brushed
@@ -108,7 +102,8 @@ enum Combo {
 /// boxes) and Ok / Cancel. Last choices are kept like the original's Settings.ini Last*.
 /// The eras chosen last are kept even with Cancel.
 /// `None` = Cancel (back to the main menu).
-pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
+pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<Setup> {
+    let mut preview = crate::map_preview::Preview::default();
     // the tutorial has a button of its own in the main menu
     let own = world::scenarios(install).into_iter().filter(|s| s.0 != "Tutorial");
     let mut list: Vec<Entry> = own.filter_map(|(folder, _)| Entry::new(install, folder)).collect();
@@ -135,6 +130,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
     let mut routing = opts.last_routing.min(1);
     let mut rivals = opts.last_ai.min(smr_game::players::MAX_RIVALS);
     let mut size = (opts.last_size as usize).min(2);
+    let mut original_sites = opts.last_original_sites;
     let mut random = [opts.last_land, opts.last_cities];
     let mut unlimited = false;
     let mut rules = opts.last_rules.clone().tidy();
@@ -236,13 +232,10 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         let frame_r = at(485.0, 0.0, 549.0, 547.0);
         reports::skin(tex, "featuretrain/topwindow.tga", frame_r, [51.0; 4], Fill::Tile, WHITE);
         let map = at(501.0, 16.0, 517.0, 515.0);
-        let any = if random[0] { tex.get("map_random_thumbnail.dds") } else { None };
-        match any.as_ref().or(e.thumb.as_ref()) {
-            Some(t) => {
-                draw_texture_ex(t, map.x, map.y, WHITE, DrawTextureParams { dest_size: Some(vec2(map.w, map.h)), ..Default::default() })
-            }
-            None => draw_rectangle(map.x, map.y, map.w, map.h, DARKGRAY),
-        }
+        let layout = Layout { seed, land: random[0], cities: random[1], size: size as u8, ..Layout::default() }
+            .with_original_sites(&e.folder, original_sites);
+        let pointer = if down.is_down() { Vec2::NEG_ONE } else { mouse };
+        let ready = preview.draw(&e.place, &e.folder, layout, map, pointer);
         // the controls bar
         let bar = at(0.0, 550.0, 1034.0, 121.0);
         for (x, w) in [(0.0, 238.0), (238.0, 467.0), (705.0, 329.0)] {
@@ -272,6 +265,16 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         let ais: Vec<String> = (0..=smr_game::players::MAX_RIVALS).map(|i| i.to_string()).collect();
         let sizes: Vec<String> =
             ["Original", "Large (1.5x)", "Huge (2x)"].into_iter().take(if own { 1 } else { 3 }).map(String::from).collect();
+        let enhanced = Layout::has_enhanced_sites(&e.folder);
+        let fixed = !random[0] && !random[1];
+        let placement = if !fixed {
+            vec!["Randomized map".to_string()]
+        } else if !enhanced {
+            vec!["Original city placement".to_string()]
+        } else {
+            vec!["Original city placement".to_string(), "Enhanced city placement".to_string()]
+        };
+        let selected = usize::from(fixed && enhanced && !original_sites);
         let combos = [
             (Combo::Start, at(77.0, 579.0, 84.0, ui::COMBO), start_years, first),
             (Combo::End, at(77.0, 636.0, 84.0, ui::COMBO), end_years, last),
@@ -279,8 +282,20 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
             (Combo::Routing, at(282.0, 636.0, 162.0, ui::COMBO), routes, routing),
             (Combo::Ai, at(525.0, 579.0, 137.0, ui::COMBO), ais, rivals),
             (Combo::Size, at(525.0, 636.0, 137.0, ui::COMBO), sizes, size),
+            (Combo::Placement, at(738.0, 554.0, 261.0, ui::COMBO), placement, selected),
         ];
-        let live = |k: usize| !combos[k].2.is_empty() && !(train_table && matches!(combos[k].0, Combo::Start | Combo::End | Combo::Ai));
+        let live = |k: usize| {
+            !combos[k].2.is_empty()
+                && match combos[k].0 {
+                    Combo::Placement => enhanced && fixed,
+                    Combo::Start | Combo::End | Combo::Ai => !train_table,
+                    _ => true,
+                }
+        };
+        if held.is_some_and(|k| !live(k)) {
+            held = None;
+            down = DropList::SHUT;
+        }
         let was_down = held.is_some_and(|k| down.holds(combos[k].1, combos[k].2.len(), mouse));
         let idle = if was_down { Vec2::NEG_ONE } else { mouse };
         for (k, (kind, r, items, sel)) in combos.iter().enumerate() {
@@ -300,12 +315,8 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
                 ui::combo(tex, *r, plain, how);
             }
         }
-        // the original's two stand in the middle of the panel, as wide as the longer one
-        let wide =
-            ["Randomize landscape", "Randomize city locations"].map(|s| ui::said(s, 14.0, Face::Normal)).into_iter().fold(0.0, f32::max)
-                + 34.0;
-        let boxes = [("Randomize landscape", 573.0), ("Randomize city locations", 611.0), ("Test mode: unlimited money", 649.0)]
-            .map(|(label, y)| (label, at(705.0 + ((329.0 - wide) * 0.5).round(), y - 15.0, wide.max(207.0), 30.0)));
+        let boxes = [("Randomize landscape", 581.), ("Randomize city locations", 610.), ("Test mode: unlimited money", 639.)]
+            .map(|(label, y)| (label, at(738., y, 261., 29.)));
         for (k, (label, r)) in boxes.iter().enumerate() {
             let on = if k == 2 { &mut unlimited } else { &mut random[k] };
             if !was_down && clicked(*r) {
@@ -339,6 +350,14 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
             ] {
                 tips::over(b, mouse, tip);
             }
+            let placement_tip = if !enhanced {
+                "This map uses its original city sites."
+            } else if !fixed {
+                "Turn off both random options to choose city placement."
+            } else {
+                "Original uses scenario coordinates. Enhanced corrects city locations and adds regional towns on larger maps where available."
+            };
+            tips::over(combos[6].1, mouse, tips::says(placement_tip));
             tips::over(more, mouse, tips::says("Play a map made by another player."));
             tips::over(change, mouse, tips::says("Change engines, prices, trains, rivals and other rules."));
         }
@@ -359,6 +378,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
                 Combo::Routing => routing = i,
                 Combo::Ai => rivals = i,
                 Combo::Size => size = i,
+                Combo::Placement => original_sites = i == 0,
             }
             match combos[k].0 {
                 Combo::Start => last = end_for(&e.eras, first, last),
@@ -422,16 +442,16 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
                 (opts.last_difficulty, opts.last_routing, opts.last_ai) = (difficulty, routing, rivals);
                 (opts.last_land, opts.last_cities) = (random[0], random[1]);
                 opts.last_size = size as u8;
+                opts.last_original_sites = original_sites;
                 opts.save();
                 return Some(Setup {
                     folder: e.folder.clone(),
                     difficulty,
                     routing: routing as u8,
                     rivals,
-                    size: size as u8,
+                    layout,
                     start: e.eras.get(first).map(|x| x.begin),
                     end_year: e.eras.get(last).map(|x| x.end.1),
-                    random,
                     unlimited,
                     rules,
                 });
@@ -439,7 +459,8 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         }
         frame += 1;
         if let Some(p) = &shot
-            && frame == crate::shown_frame(&args)
+            && frame >= crate::shown_frame(&args)
+            && ready
         {
             crate::screen_picture().export_png(p);
             crate::headless::exit(0);
@@ -570,7 +591,7 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
         if check.is_some() && crate::quit::take() {
             return Choice::Exit;
         }
-        crate::screen::fill(opts.full_screen && !crate::monkey::on(), opts.window);
+        crate::screen::fill(opts.full_screen && !crate::monkey::on(), opts.window, opts.ui_scale);
         let mouse = Vec2::from(mouse_position());
         let reel = film.get_or_insert_with(|| {
             let film = Reel::new(install, "RR_Menu", true, &opts);

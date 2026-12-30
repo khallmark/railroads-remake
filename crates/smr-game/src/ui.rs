@@ -255,13 +255,18 @@ impl Hud {
 
     /// Is the mouse over any part of the HUD, the end of the closed side panel with it?
     pub fn covers(&self, m: Vec2) -> bool {
-        self.panels().iter().any(|r| r.contains(m)) || Rect::new(344.0, screen_height() - 187.0, 31.0, 183.0).contains(m)
+        self.panels().iter().any(|r| r.contains(m))
     }
 
-    /// The minimap's panel and the two bars at the top.
-    pub fn panels(&self) -> [Rect; 3] {
+    /// The minimap, closed side panel and the two bars at the top.
+    pub fn panels(&self) -> [Rect; 4] {
         let h = screen_height();
-        [Rect::new(0.0, h - 218.0, 344.0, 219.0), Rect::new(0.0, 0.0, 233.0, 43.0), Rect::new(screen_width() - 534.0, 0.0, 535.0, 42.0)]
+        [
+            Rect::new(0.0, h - 218.0, 344.0, 219.0),
+            Rect::new(344.0, h - 187.0, 31.0, 183.0),
+            Rect::new(0.0, 0.0, 233.0, 43.0),
+            Rect::new(screen_width() - 534.0, 0.0, 535.0, 42.0),
+        ]
     }
 
     fn cell(t: &Texture2D, src: Rect, dst: Rect) {

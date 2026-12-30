@@ -1,9 +1,12 @@
 // a program with a window, not one with a console
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod atmosphere;
 mod finder;
 mod headless;
+mod map_preview;
 mod menu;
+mod optics;
 mod options;
 mod sound;
 mod trainsound;
@@ -979,6 +982,15 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         Some(sound::MenuSong::new(install, opts.gains()[sound::MUSIC]))
     };
     let mut film = None;
+    let seed = if headless::on() {
+        0
+    } else {
+        monkey::draw()
+            .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize))
+    };
+    let map_seed = args.iter().position(|a| a == "--map-seed").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
+    // Choose the map seed before previewing so generated towns survive launch.
+    let fresh = map_seed.unwrap_or(seed as u32);
     let setup = loop {
         let choice = if menu_load.is_some() {
             None
@@ -994,13 +1006,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             Some(menu::Choice::Exit) => return After::Quit,
             Some(menu::Choice::Tutorial) => Some(menu::Setup {
                 folder: "Tutorial".into(),
+                layout: Layout { seed: fresh, ..Layout::default() },
                 difficulty: 1,
                 routing: 1,
                 rivals: 0,
-                size: 0,
                 start: None,
                 end_year: None,
-                random: [false; 2],
                 unlimited: false,
                 rules: Default::default(),
             }),
@@ -1021,7 +1032,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             Some(menu::Choice::SinglePlayer) => {
                 film = None;
                 use_mods(install, &mut uitex).await;
-                match menu::new_game(install, &mut uitex).await {
+                match menu::new_game(install, &mut uitex, fresh).await {
                     Some(s) => Some(s),
                     None => continue,
                 }
@@ -1056,12 +1067,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         uitex = ui::UiTex::new(install);
     }
     ui::goods_of(install);
-    let seed = if headless::on() {
-        0
-    } else {
-        monkey::draw()
-            .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize))
-    };
     // `--loading-shot <png>`: save the loading screen (`--loading-screen N`: the N-th) and quit (check)
     let loading_shot = args.iter().position(|a| a == "--loading-shot").and_then(|i| args.get(i + 1)).cloned();
     let loading = loading::Loading::new(
@@ -1082,16 +1087,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     }
     // `--land`, `--cities`: the Randomize boxes; `--map-seed N`: the same map again;
     // `--map-size 0|1|2`: original, large, huge
-    let map_seed = args.iter().position(|a| a == "--map-seed").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
     let has = |f: &str| args.iter().any(|a| a == f);
-    let random = setup.as_ref().map_or([has("--land"), has("--cities")], |s| s.random);
-    let fresh = if setup.is_some() { seed as u32 } else { Layout::default().seed };
-    let cli_size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let size = setup.as_ref().map_or(cli_size, |s| s.size);
-    let mut layout = Layout { seed: map_seed.unwrap_or(fresh), land: random[0], cities: random[1], size, ..Layout::default() };
-    if let Some((_, l)) = saved {
-        layout = l;
-    }
+    let layout = saved.map(|(_, layout)| layout).or_else(|| setup.as_ref().map(|s| s.layout)).unwrap_or_else(|| {
+        let size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
+        Layout { seed: map_seed.unwrap_or(Layout::default().seed), land: has("--land"), cities: has("--cities"), size, ..Layout::default() }
+            .with_original_sites(&folder, has("--original-city-placement"))
+    });
     loading.step(&mut uitex, 0).await;
     let w = match World::load_layout(install, &folder, layout) {
         Ok(w) => w,
@@ -1182,6 +1183,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // options: current; the main menu may have changed them
     let mut opts = options::Options::load();
     smr_game::scene3d::set_texture_quality(opts.textures);
+    smr_game::scene3d::set_anisotropy(opts.anisotropy);
     loading.step(&mut uitex, 2).await;
     let t0 = std::time::Instant::now();
     let mut terrain = match Terrain3d::new(&game.world, install, opts.shaders) {
@@ -1204,6 +1206,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // the time the wind has blown and the clouds have drifted (`--sky`: at the start)
     let mut wind = args.iter().position(|a| a == "--sky").and_then(|i| args.get(i + 1)?.parse().ok()).unwrap_or(0.0f32);
     // the clouds' own time, and the moment they are shown at
+    let mut optics = optics::Lens::default();
+    let mut atmosphere = atmosphere::Sky::default();
     let (mut sky, mut clouds_at) = (wind, wind);
     // the plan the ground is drawn for: its key, what it changed, since when
     let mut plan_ground: (u64, Option<smr_game::earthworks::Rect>, f64) = (plan_key(&[]), None, 0.0);
@@ -1810,6 +1814,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let mods = held();
         let track = tool.track_stage();
         let train_selected = sel_train.is_some();
+        let reports_open = !game.level().train_table && !game.players[0].out;
         let camera_down = |id| {
             if !camera_keys {
                 return false;
@@ -1817,7 +1822,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             let Some(c) = keys::bound(id, true) else { return false };
             key_itself(c.key, macroquad::input::is_key_down)
                 && !focus::takes(c.key)
-                && keys::camera_modifiers(id, c, mods, |chord| keys::occupied(chord, train_selected, track))
+                && keys::camera_modifiers(id, c, mods, |chord| {
+                    keys::camera_alias(chord, cmd, on_map, free_keys && no_buy && reports_open)
+                        || keys::occupied(chord, train_selected, track)
+                })
         };
         let (movement, yaw, tilt, zoom) = camera_input(camera_down);
         let arrows = camera_down(KeyCode::F24) as i32 - camera_down(KeyCode::F23) as i32;
@@ -1884,7 +1892,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // an F key, or on a Mac its Command twin; also over the report screen, which they turn (Alt+F4 closes the window)
         let f_key = |f, twin| free_keys && no_buy && (is_key_pressed(f) || cmd && !shift && is_own_key_pressed(twin));
         // the keys of the reports, not in Train Table nor when you are out
-        let reports_open = !game.level().train_table && !game.players[0].out;
         let report_key = |f, twin| reports_open && f_key(f, twin);
         let cmd_shift = |k| cmd && shift && is_own_key_pressed(k);
         // Ctrl+S, Ctrl+L: saved games by name; F9, F12: the quick save
@@ -2120,10 +2127,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             opts.mute = !opts.mute;
             opts.save();
         }
-        screen::fill(opts.full_screen && !monkey::on(), opts.window);
+        screen::fill(opts.full_screen && !monkey::on(), opts.window, opts.ui_scale);
         // what the options say of the graphics shows at once (the original wants a new game for
         // the shaders and shadows)
         smr_game::scene3d::set_texture_quality(opts.textures);
+        smr_game::scene3d::set_anisotropy(opts.anisotropy);
         if opts.shaders != terrain.quality() {
             match Terrain3d::new(&game.world, install, opts.shaders) {
                 Ok(t) => terrain = t,
@@ -2580,10 +2588,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if on_map && track.allows_speed(ctrl) {
             let speed_key = |k| {
                 is_ctrl_key_pressed(k)
-                    || ctrl
-                        && is_own_key_pressed(k)
-                        && !keys::occupied(keys::Chord { key: k, held: mods }, train_selected, track)
-                        && keys::bound(k, true).is_some_and(|c| c.key == k && c.held == [false; 3])
+                    || !typing()
+                        && !caught()
+                        && key_itself(k, macroquad::input::is_key_pressed)
+                        && keys::speed_alias(keys::Chord { key: k, held: mods }, train_selected, track)
             };
             if speed_key(KeyCode::Equal) || speed_key(KeyCode::KpAdd) {
                 time_scale = (time_scale * 2.0).min(16.0);
@@ -3517,6 +3525,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
         }
         let mut meshes = Vec::new();
+        let sun = atmosphere.advance(&opts, if held { 0.0 } else { dt });
+        if sun != atmosphere.previous {
+            shadows.forget();
+            atmosphere.previous = sun;
+        }
+        smr_game::light::set_direction(sun);
         // station buildings and signals
         let mut small: Vec<(String, Mat4)> = Vec::new();
         let mut stand: Vec<(usize, Mat4)> = Vec::new();
@@ -3627,6 +3641,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let (water, level) = (terrain.quality() > 0 && terrain.water_in(matrix), game.world.water_level(0, 0));
         let mirrors = opts.reflections && water;
         if let Some(m) = models.as_mut().filter(|_| mirrors) {
+            mirror.resolution(opts.mirror_quality);
             mirror.over(matrix, level, |view| m.draw_mirrored(view, camera.position, &game, &terrain, clutter.as_ref()));
         }
         terrain.set_mirror(mirrors.then_some(&mirror));
@@ -3640,6 +3655,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             terrain.set_bed(&bed);
         }
         perf::mark("mirror");
+        // A minimap mosaic spans several frames. Give every tile the same light.
+        smr_game::light::set_direction(smr_game::light::SUN);
         // the original draws the map anew whenever it is marked as changed
         {
             use std::hash::{Hash, Hasher};
@@ -3671,8 +3688,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 smr_game::passes::ground_picture(2048, routeui::shown(&game), draw)
             }));
         }
+        smr_game::light::set_direction(sun);
         // so the edge of the map shows, and through the edges of the gravel
-        clear_background(Color::from_rgba(107, 115, 52, 255));
+        clear_background(smr_game::scene3d::HAZE);
         set_camera(&camera);
         perf::mark("maps");
         if let Some(m) = models.as_mut() {
@@ -3764,6 +3782,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         // ---------- 2D overlay ----------
         set_default_camera();
+        smr_game::light::set_direction(smr_game::light::SUN);
+        optics.draw(&opts, &camera, sun, if opts.no_clouds { &clear_sky } else { &clouds.picture }, clouds_at, dt);
+        atmosphere.draw(&opts, &game, &matrix);
         // what the painting window covers does not see the mouse
         let pointer = mouse;
         let mouse = if on_paint { vec2(-1.0, -1.0) } else { mouse };
@@ -3773,7 +3794,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let chosen = place.or(selected.and_then(|s| game.station_producers(s).first().copied()));
         let camera_at = Vec3::from(camera.position);
         let eye = labels::Eye { matrix: &matrix, at: camera_at, ahead: (camera.target - camera_at).normalize() };
-        labels::names(&game, &mut uitex, &eye, focus, chosen);
+        let mut panels = hud.panels().to_vec();
+        panels.push(list.rect(&game));
+        panels.extend(
+            top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window | TopButton::North).then_some(rect)),
+        );
+        labels::names(&game, &mut uitex, &eye, focus, chosen, &panels);
         // the places it trades with, after a moment of pointing
         let trade = chosen
             .or(pointed.filter(|p| get_time() - p.1 >= labels::PATIENCE || shot.is_some()).map(|p| p.0))
@@ -4908,7 +4934,7 @@ impl Models {
     /// A picture of the window's size to draw a scene of its own into, and its camera: at `eye`
     /// towards `along`, `corner` degrees from the middle to a corner.
     fn stage(&mut self, eye: Vec3, along: Vec3, corner: f32) -> RenderTarget {
-        let (w, h) = (screen_width() as u32, screen_height() as u32);
+        let (w, h) = screen::pixels();
         if self.stage.as_ref().is_none_or(|s| (s.texture.width() as u32, s.texture.height() as u32) != (w, h)) {
             // as many samples as the window has
             let sample_count = screen::card_number(screen::SAMPLES).max(1);

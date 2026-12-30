@@ -524,6 +524,23 @@ impl World {
         self.half() * SPACING * 0.7
     }
 
+    /// Only the unused margin fades. Finish before the outermost terrain samples.
+    pub(crate) fn haze_bounds(&self) -> [f32; 2] {
+        let edge = self.half() * SPACING;
+        [edge * 0.80, edge * 0.99]
+    }
+
+    /// Match the terrain shader's smoothstep along both axes, including corners.
+    pub(crate) fn scenery_visibility(&self, pos: [f32; 2]) -> f32 {
+        let [start, end] = self.haze_bounds();
+        pos.into_iter()
+            .map(|v| {
+                let t = ((v.abs() - start) / (end - start)).clamp(0.0, 1.0);
+                1.0 - t * t * (3.0 - 2.0 * t)
+            })
+            .product()
+    }
+
     /// Which of [`Self::ages`] a year is in; after them all the last one goes on.
     pub fn age(&self, year: u32) -> usize {
         self.ages.iter().position(|a| year <= a.stop).unwrap_or(self.ages.len().saturating_sub(1))
@@ -575,7 +592,27 @@ impl World {
         let names = Names::load(install, Some(&files));
         let cities_file = files.cities.as_ref().ok_or_else(|| anyhow::anyhow!("{folder}: no cities"))?;
         let cities_xml = read_xml(cities_file)?;
-        let city_types = crate::cities::types(install, cities_file)?;
+        let defaults = if layout.inherit_city_types {
+            crate::lists::city_defaults(install)?
+        } else if (layout.regional || layout.manhattan) && folder.eq_ignore_ascii_case("Santa") {
+            // Early Super saves applied the holiday city list twice, changing the spacing
+            // of random towns. Extended saves lack both placement flags.
+            crate::lists::with_scenario(install, "RRT_Cities.xml", Some(&cities_xml.tree))?
+        } else {
+            tree(install, "RRT_Cities.xml")?
+        };
+        let city_types = crate::cities::types_from(&defaults, &cities_xml.tree)?;
+        let region = if layout.regional
+            && layout.manhattan
+            && !layout.land
+            && !layout.cities
+            && grid == GRID
+            && crate::files::map(install).is_none()
+        {
+            crate::geography::region(folder)
+        } else {
+            None
+        };
         let mut cities = Vec::new();
         for node in cities_xml.tree.named("City") {
             let Some(tag) = node.value("szName") else {
@@ -584,7 +621,21 @@ impl World {
             let (Some(x), Some(y)) = (node.number::<i32>("StartX")?, node.number::<i32>("StartY")?) else {
                 continue;
             };
-            let Ok(pos) = smr_map::city_world_xy_single([x, y], SPACING) else { continue };
+            let Ok(mut pos) = smr_map::city_world_xy_single([x, y], SPACING) else { continue };
+            if let Some(grid) = region.and_then(|r| r.site(tag, [x, y])) {
+                pos = crate::geography::position(grid);
+            } else if !layout.regional
+                && layout.manhattan
+                && !layout.land
+                && !layout.cities
+                && folder.eq_ignore_ascii_case("US_East")
+                && grid == GRID
+                && tag == "TAG_US_NORTHEAST_NAME_NEW_YORK"
+                && [x, y] == [299, 45]
+            {
+                // Saves between the Manhattan correction and the regional audit.
+                pos = crate::geography::position([448, 156]);
+            }
             // (a kind that is not listed counts as the smallest)
             let level = node.value("Type").and_then(|k| city_types.iter().find(|t| t.name.eq_ignore_ascii_case(k))).map_or(0, |t| t.size);
             cities.push(City {
@@ -674,6 +725,11 @@ impl World {
         }
         let listed = world.cities.len();
         if layout.size > 0 {
+            let region = region.filter(|r| r.has_regional_towns());
+            let mut towns = crate::cities::Lcg(layout.seed ^ 0xB166);
+            if let Some(r) = region {
+                r.populate(&mut world, &mut towns);
+            }
             let grid = crate::bigmap::grid_of(layout.size);
             crate::bigmap::stretch(&mut world, grid);
             world.rebuild_heights()?;
@@ -681,7 +737,9 @@ impl World {
             for c in &mut world.cities {
                 c.pos = [c.pos[0] * k, c.pos[1] * k];
             }
-            crate::bigmap::add_cities(&mut world, install, &mut crate::cities::Lcg(layout.seed ^ 0xB166));
+            if region.is_none() {
+                crate::bigmap::add_cities(&mut world, install, &mut towns);
+            }
         }
         if layout.cities {
             crate::landscape::randomize_cities(&mut world, &mut rng);
@@ -1152,6 +1210,28 @@ mod tests {
 
     #[test]
     #[ignore = "needs the Mac game"]
+    fn old_random_holiday_saves_keep_their_city_sites() {
+        let install = install_dir();
+        if !crate::locate::mac_version(&install) {
+            return;
+        }
+        let old: Layout = serde_json::from_str(
+            r#"{"seed":1830,"land":false,"cities":true,"exact":true,"apart":true,"last_try":true,"manhattan":true,"regional":true}"#,
+        )
+        .unwrap();
+        assert!(!old.inherit_city_types);
+        let extended = Layout { regional: false, manhattan: false, ..old };
+        for (layout, expected) in
+            [(old, [-716.8, -460.8]), (extended, [-460.8, -768.0]), (Layout { cities: true, ..Layout::default() }, [-460.8, -768.0])]
+        {
+            let w = World::load_layout(&install, "Santa", layout).unwrap();
+            let city = w.cities.iter().find(|c| c.tag == "TAG_SANTA_NAME_JULEMANDEN").unwrap();
+            assert!((city.pos[0] - expected[0]).abs() < 0.01 && (city.pos[1] - expected[1]).abs() < 0.01, "{:?}", city.pos);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the Mac game"]
     fn holiday_scenario_uses_its_own_lists() {
         let install = install_dir();
         if !crate::locate::mac_version(&install) {
@@ -1183,6 +1263,14 @@ mod tests {
         let cities = ScenarioFiles::find(&install, "Santa").unwrap().cities.unwrap();
         let models = crate::cities::CityModels::load(&install, &cities).unwrap();
         assert!(models.models.iter().any(|m| m.nif.eq_ignore_ascii_case("SantaTree.nif")));
+        let mut game = crate::game::Game::new(w);
+        game.start_depot(0, workshop).unwrap();
+        for _ in 0..1500 {
+            game.step();
+        }
+        let (waiting, per_car) = game.people(0);
+        assert!(waiting > 0 && per_car > 0);
+        assert!(crate::files::map(&install).is_none());
     }
 
     #[test]

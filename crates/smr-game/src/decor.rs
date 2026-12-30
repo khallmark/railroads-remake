@@ -145,6 +145,7 @@ impl Decor {
             for &(col, row, turn, scale) in &k.spots {
                 // (some players' maps have places that are not numbers of this world)
                 let Ok(p) = smr_map::city_world_xy_single([col, row], SPACING) else { continue };
+                let p = p.map(|v| v * world.spread());
                 places.push(Place {
                     kind,
                     at: [p[0], p[1], world.surface_at(p).0],

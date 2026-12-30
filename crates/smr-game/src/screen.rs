@@ -110,7 +110,7 @@ pub fn fitting(window: (u32, u32), screen: (u32, u32)) -> (u32, u32) {
 /// Size of the window's inside.
 pub fn window_size() -> (u32, u32) {
     let (w, h) = window::screen_size();
-    let k = if cfg!(target_os = "macos") { window::dpi_scale() } else { 1.0 };
+    let k = if cfg!(target_os = "macos") { window::native_dpi_scale() } else { 1.0 };
     ((w / k).round() as u32, (h / k).round() as u32)
 }
 
@@ -349,11 +349,43 @@ pub fn hold_pointer() {
 
 thread_local!(static FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
-/// Full screen, or a window that big, when it is not so already.
-pub fn fill(full: bool, window: (u32, u32)) {
+/// Actual drawable dimensions, including Retina backing pixels.
+pub fn pixels() -> (u32, u32) {
+    let (w, h) = window::screen_size();
+    (w as u32, h as u32)
+}
+
+pub const SCALES: [u16; 12] = [0, 75, 100, 110, 125, 150, 175, 200, 225, 250, 275, 300];
+
+fn scale((w, h): (u32, u32), percent: u16) -> f32 {
+    // Keep fixed-size dialogs accessible. Auto targets a comfortable HUD on
+    // large displays and preserves the original layout on small windows.
+    let fit = (w as f32 / 1024.0).min(h as f32 / 768.0);
+    let wanted = if percent == 0 { (w as f32 / 1280.0).min(h as f32 / 800.0).clamp(1.0, 3.0) } else { percent as f32 / 100.0 };
+    wanted.min(fit).max(0.625)
+}
+
+#[test]
+fn scale_respects_fixed_dialogs() {
+    assert_eq!(scale((1728, 1117), 0), 1.35);
+    assert_eq!(scale((1280, 900), 100), 1.0);
+    assert_eq!(scale((1024, 768), 200), 1.0);
+    assert_eq!(scale((3456, 2234), 0), 2.7);
+    assert_eq!(scale((640, 480), 0), 0.625);
+}
+
+pub fn ui_scale(percent: u16) -> f32 {
+    let (w, h) = window::screen_size();
+    let dpi = window::native_dpi_scale();
+    scale(((w / dpi) as u32, (h / dpi) as u32), percent)
+}
+
+/// Apply settings each frame so resizes and display changes update layout.
+pub fn fill(full: bool, window: (u32, u32), percent: u16) {
     if crate::headless::on() {
         return;
     }
+    window::set_ui_scale(if crate::monkey::on() { 1.0 } else { ui_scale(percent) });
     if FULL.replace(full) != full {
         window::set_fullscreen(full);
         // on Windows it would keep the size of the screen

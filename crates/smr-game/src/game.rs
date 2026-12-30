@@ -250,6 +250,17 @@ struct SaveFile {
 }
 
 impl SaveFile {
+    fn city_layout_matches(&self, world: &World) -> bool {
+        world.cities.iter().enumerate().all(|(i, city)| {
+            let Some(p) = self.producers.get(i) else { return false };
+            // Extra towns on enlarged maps come from other scenarios and can have
+            // levels that were never defined by the holiday scenario.
+            p.owner == Owner::City(i)
+                && p.pos[..2] == city.pos
+                && (!city.tag.starts_with("TAG_SANTA_") || world.city_type(p.level).is_some())
+        })
+    }
+
     /// The file appears whole or not at all: an older one stays until the new one is written.
     fn write(&self, path: &std::path::Path) -> Result<()> {
         if let Some(dir) = path.parent() {
@@ -317,7 +328,14 @@ fn world_start(world: &World) -> Calendar {
 /// Train Table mode: the human's cash every tick.
 pub const TABLE_CASH: i64 = 99_999_999;
 
-const SAVE_VERSION: u32 = 2;
+// Version 2 readers silently ignore the placement flags and rebuild the wrong map.
+const LEGACY_VERSION: u32 = 2;
+const PLACEMENT_VERSION: u32 = 3;
+const CITY_TYPES_VERSION: u32 = 4;
+
+fn supported_version(version: u32) -> bool {
+    matches!(version, LEGACY_VERSION | PLACEMENT_VERSION | CITY_TYPES_VERSION)
+}
 
 /// Auction length in world ticks (30 s) and the minimum left after a bid.
 pub const AUCTION_TICKS: i32 = 120;
@@ -572,7 +590,15 @@ impl Game {
 
     fn save_file(&self) -> SaveFile {
         SaveFile {
-            version: SAVE_VERSION,
+            version: if self.world.layout.inherit_city_types
+                || self.world.layout.manhattan
+                || self.world.layout.regional
+                || self.world.files.folder.eq_ignore_ascii_case("Santa")
+            {
+                CITY_TYPES_VERSION
+            } else {
+                LEGACY_VERSION
+            },
             scenario: self.world.name.clone(),
             folder: self.world.files.folder.clone(),
             layout: self.world.layout,
@@ -617,13 +643,15 @@ impl Game {
     pub fn saved_map(install: &std::path::Path, path: &std::path::Path) -> Result<(String, Layout)> {
         #[derive(serde::Deserialize)]
         struct Head {
+            version: u32,
             scenario: String,
             #[serde(default)]
             folder: String,
             #[serde(default = "Layout::old")]
             layout: Layout,
         }
-        let h: Head = serde_json::from_slice(&std::fs::read(path)?)?;
+        let bytes = std::fs::read(path)?;
+        let h: Head = serde_json::from_slice(&bytes)?;
         if h.folder.starts_with(crate::maps::PREFIX) {
             return Ok((h.folder, h.layout));
         }
@@ -633,7 +661,16 @@ impl Game {
             .find(|(f, n)| *n == h.scenario || *f == h.scenario)
             .with_context(|| format!("no map {}", h.scenario))?
             .0;
-        Ok((folder, h.layout))
+        let mut layout = h.layout;
+        // Two early Super builds wrote version 3 without marking which city sizes they used.
+        // Fixed maps can have identical sites but require different city levels.
+        if h.version == PLACEMENT_VERSION && !layout.inherit_city_types && folder.eq_ignore_ascii_case("Santa") {
+            let file: SaveFile = serde_json::from_slice(&bytes)?;
+            if !file.city_layout_matches(&World::load_layout(install, &folder, layout)?) {
+                layout.inherit_city_types = true;
+            }
+        }
+        Ok((folder, layout))
     }
 
     /// Why the file `path` cannot be loaded, in the original's words; None when it can.
@@ -647,7 +684,7 @@ impl Game {
         let bytes = std::fs::read(path).unwrap_or_default();
         match serde_json::from_slice::<Head>(&bytes) {
             Err(_) => Some("The file type is incorrect."),
-            Ok(h) if h.version != SAVE_VERSION => Some("The file version is invalid."),
+            Ok(h) if !supported_version(h.version) => Some("The file version is invalid."),
             Ok(_) => serde_json::from_slice::<SaveFile>(&bytes).is_err().then_some("File version may be incorrect."),
         }
     }
@@ -655,8 +692,12 @@ impl Game {
     /// Load a game saved by [`Game::save_game`] onto freshly loaded scenario data.
     pub fn load_game(mut world: World, path: &std::path::Path) -> Result<Self> {
         let mut f: SaveFile = serde_json::from_slice(&std::fs::read(path)?)?;
-        ensure!(f.version == SAVE_VERSION, "Save version {} is not supported", f.version);
+        ensure!(supported_version(f.version), "Save version {} is not supported", f.version);
         ensure!(f.scenario == world.name, "Save is for {}, not {}", f.scenario, world.name);
+        if f.version == PLACEMENT_VERSION && (f.layout.cities || world.files.folder.eq_ignore_ascii_case("Santa")) {
+            ensure!(f.city_layout_matches(&world), "Saved city positions or levels do not match this map");
+            f.layout.inherit_city_types = world.layout.inherit_city_types;
+        }
         ensure!(f.layout == world.layout, "Save is for another map of {}", world.name);
         ensure!(f.producers.len() == world.cities.len() + f.industries.len(), "Save does not match the map");
         // the numbers of its goods today
@@ -3443,6 +3484,20 @@ pub(crate) mod tests {
         assert!((40_000..=200_000).contains(&track), "track cost {track}");
         assert_eq!(g.players[0].cash, START_CASH - 2 * 50_000 - track);
         assert!(g.net.route(0, 1).is_some());
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn passenger_platforms_follow_cargo_class() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        let station = 0;
+        let people = g.people(station);
+        assert!(people.1 > 0);
+        let passenger = g.world.goods.iter_mut().find(|g| g.name == "Passengers").unwrap();
+        passenger.name = "Elves".into();
+        assert_eq!(g.people(station), people);
+        assert!(!g.world.goods.iter().find(|g| g.name == "Mail").unwrap().is_passenger());
     }
 
     #[test]
@@ -6565,7 +6620,7 @@ pub(crate) mod tests {
         if !install.exists() {
             return;
         }
-        let layout = crate::landscape::Layout { seed: 0x29E1_300E, apart: false, ..Default::default() };
+        let layout = crate::landscape::Layout::original(0x29E1_300E);
         let mut g = Game::new(World::load_layout(&install, "US_East", layout).unwrap());
         g.set_difficulty(1);
         g.start_cities(g.world.cities.iter().position(|c| c.name == "Dover"));
@@ -7011,6 +7066,107 @@ pub(crate) mod tests {
         assert_eq!(there(&g, k), (true, true));
         g.sell_train(1).unwrap();
         assert_eq!(there(&g, k), (false, false));
+    }
+
+    #[test]
+    #[ignore = "needs the Mac game"]
+    fn fixed_santa_saves_recover_city_levels_and_growth() {
+        let install = install_dir();
+        if !crate::locate::mac_version(&install) {
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("smr-santa-fixed-{}.json", std::process::id()));
+        let game = Game::new(World::load_scenario(&install, "Santa").unwrap());
+        let mut file = serde_json::to_value(game.save_file()).unwrap();
+        file["version"] = 3.into();
+        file["layout"].as_object_mut().unwrap().remove("inherit_city_types");
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let (folder, layout) = Game::saved_map(&install, &path).unwrap();
+        assert!(layout.inherit_city_types);
+        let wrong = Layout { inherit_city_types: false, ..layout };
+        assert!(Game::load_game(World::load_layout(&install, &folder, wrong).unwrap(), &path).is_err());
+        let mut loaded = Game::load_game(World::load_layout(&install, &folder, layout).unwrap(), &path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let workshop = loaded.world.cities.iter().find(|c| c.name == "Santa's Workshop").unwrap();
+        assert_eq!(workshop.level, 3);
+        assert!(loaded.world.city_type(workshop.level).is_some());
+        let town = loaded.world.cities.iter().position(|c| c.level == 1).unwrap();
+        loaded.set_city_level(town, 2);
+        assert_eq!(loaded.world.cities[town].level, 2);
+    }
+
+    #[test]
+    #[ignore = "needs the Mac game"]
+    fn randomized_santa_saves_match_their_depots() {
+        let install = install_dir();
+        if !crate::locate::mac_version(&install) {
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("smr-santa-{}.json", std::process::id()));
+        for inherit_city_types in [false, true] {
+            let layout = Layout { cities: true, inherit_city_types, ..Layout::default() };
+            let mut game = Game::new(World::load_layout(&install, "Santa", layout).unwrap());
+            let town = game.world.cities.iter().position(|c| c.tag == "TAG_SANTA_NAME_JULEMANDEN").unwrap();
+            game.start_depot(0, town).unwrap();
+            let mut file = serde_json::to_value(game.save_file()).unwrap();
+            assert_eq!(file["version"], 4);
+            file["version"] = 3.into();
+            file["layout"].as_object_mut().unwrap().remove("inherit_city_types");
+            std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+            let (folder, saved) = Game::saved_map(&install, &path).unwrap();
+            assert_eq!(saved, layout);
+            let loaded = Game::load_game(World::load_layout(&install, &folder, saved).unwrap(), &path).unwrap();
+            assert_eq!(loaded.net.station_centre(0), game.net.station_centre(0));
+            assert_eq!(loaded.world.cities[town].pos, game.world.cities[town].pos);
+            let copy = loaded.save_file();
+            assert_eq!(copy.version, 4);
+            assert_eq!(copy.layout, layout);
+            let wrong = Layout { inherit_city_types: !inherit_city_types, ..layout };
+            assert!(Game::load_game(World::load_layout(&install, &folder, wrong).unwrap(), &path).is_err());
+            copy.write(&path).unwrap();
+            let (_, saved_again) = Game::saved_map(&install, &path).unwrap();
+            assert_eq!(saved_again, layout);
+            let reloaded = Game::load_game(World::load_layout(&install, &folder, saved_again).unwrap(), &path).unwrap();
+            assert_eq!(reloaded.net.station_centre(0), game.net.station_centre(0));
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn saves_protect_city_placement_and_load_older_layouts() {
+        let install = install_dir();
+        let path = std::env::temp_dir().join(format!("smr-layout-{}.json", std::process::id()));
+        for (manhattan, regional, version) in [(false, false, 2), (true, false, 4), (true, true, 4)] {
+            let layout = Layout { manhattan, regional, inherit_city_types: regional, ..Layout::default() };
+            let g = Game::new(World::load_layout(&install, "US_East", layout).unwrap());
+            g.save_game(&path).unwrap();
+            let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(file["version"], version);
+            let check = || {
+                assert_eq!(Game::bad_save(&path), None);
+                let (folder, saved) = Game::saved_map(&install, &path).unwrap();
+                assert_eq!(saved, layout);
+                let loaded = Game::load_game(World::load_layout(&install, &folder, saved).unwrap(), &path).unwrap();
+                assert_eq!(loaded.world.layout, layout);
+            };
+            check();
+            // Original Extended omitted the flags. Early Super builds wrote them in version 2.
+            if version == 2 {
+                let fields = file["layout"].as_object_mut().unwrap();
+                fields.remove("manhattan");
+                fields.remove("regional");
+                fields.remove("inherit_city_types");
+            }
+            file["version"] = 2.into();
+            std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+            check();
+            file["version"] = 5.into();
+            std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+            assert_eq!(Game::bad_save(&path), Some("The file version is invalid."));
+            assert!(Game::load_game(g.world, &path).is_err());
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
